@@ -143,6 +143,15 @@ A target's format is **Generic** (a POST with `status` and `reason`) or
 schedule, so the Sentry monitor is created on the first check-in. They have no
 failure URL.
 
+Every check-in also carries the monitor's **failure threshold** (failed or
+missed check-ins in a row before Sentry opens an issue) and **recovery
+threshold** (good check-ins in a row before Sentry resolves it), both 1 to 60
+and 1 by default. Robin Admin sets them on every check-in, so change them in
+Robin Admin rather than in Sentry, where an edit is overwritten by the next
+check-in. A failure threshold of 2 rides out a single failed check-in, such as
+a database restart during an unattended package upgrade, while still reporting
+a real outage one interval later.
+
 Heartbeat URLs are encrypted at rest and are never returned by the management
 API. Delivery is HTTPS-only, DNS-pinned to public addresses, does not follow
 redirects, has a 10-second deadline and a bounded response body. A failed

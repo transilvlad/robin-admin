@@ -51,10 +51,13 @@ describe('Sentry DSN and URLs', () => {
     expect(isSentryCronCheckInUrl('http://o1.ingest.sentry.io/api/2/cron/x/abc/')).toBe(false);
   });
 
-  it('builds an interval check-in whose monitor needs no extra thresholds', () => {
-    expect(sentryCronCheckIn('error', 90)).toEqual({
+  it('builds an interval check-in that carries the configured thresholds', () => {
+    expect(sentryCronCheckIn('error', 90, { failure: 1, recovery: 1 })).toEqual({
       status: 'error',
       monitor_config: { schedule: { type: 'interval', value: 2, unit: 'minute' }, checkin_margin: 3, failure_issue_threshold: 1, recovery_threshold: 1 },
+    });
+    expect(sentryCronCheckIn('ok', 60, { failure: 3, recovery: 2 })).toMatchObject({
+      monitor_config: { failure_issue_threshold: 3, recovery_threshold: 2 },
     });
   });
 });

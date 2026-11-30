@@ -33,6 +33,9 @@ const HEALTH_CACHE_MS = envMs('ROBIN_HEARTBEAT_HEALTH_CACHE_MS', 10000, 0, 300_0
 const SCHEDULER_STALE_MS = envMs('ROBIN_HEARTBEAT_SCHEDULER_STALE_MS', 10000, 1000, 3_600_000);
 const ALERT_STALE_MIN_MS = envMs('ROBIN_HEARTBEAT_ALERT_STALE_MS', 120000, 1000, 3_600_000);
 const MAX_HEARTBEATS = 10;
+// Sentry Crons accepts larger thresholds, but past an hour of one-minute
+// check-ins an outage would go unreported for longer than is useful.
+const MAX_THRESHOLD = 60;
 const REASON_CODES = ['database', 'monitoring_disabled', 'scheduler_lag', 'alert_backlog', 'locations'] as const;
 type HeartbeatReason = typeof REASON_CODES[number];
 
@@ -46,6 +49,8 @@ interface HeartbeatRow {
   encrypted_failure_url: string | null;
   interval_seconds: number;
   minimum_fresh_locations: number;
+  failure_threshold: number;
+  recovery_threshold: number;
   enabled: boolean;
   last_attempt_at: Date | null;
   last_result: string | null;
@@ -58,6 +63,10 @@ export interface HeartbeatTarget {
   format: HeartbeatFormat;
   intervalSeconds: number;
   minimumFreshLocations: number;
+  /** Sentry Crons only: failed or missed check-ins in a row before Sentry opens an issue. */
+  failureThreshold: number;
+  /** Sentry Crons only: good check-ins in a row before Sentry resolves the issue. */
+  recoveryThreshold: number;
   enabled: boolean;
   pingUrlConfigured: boolean;
   failureUrlConfigured: boolean;
@@ -87,6 +96,8 @@ function publicTarget(row: HeartbeatRow): HeartbeatTarget {
     format: row.format,
     intervalSeconds: row.interval_seconds,
     minimumFreshLocations: row.minimum_fresh_locations,
+    failureThreshold: row.failure_threshold,
+    recoveryThreshold: row.recovery_threshold,
     enabled: row.enabled,
     pingUrlConfigured: Boolean(row.encrypted_ping_url),
     failureUrlConfigured: Boolean(row.encrypted_failure_url),
@@ -122,6 +133,8 @@ export async function saveHeartbeatTarget(input: {
   failureUrl?: unknown;
   intervalSeconds?: unknown;
   minimumFreshLocations?: unknown;
+  failureThreshold?: unknown;
+  recoveryThreshold?: unknown;
   enabled?: unknown;
 }): Promise<HeartbeatTarget> {
   if (typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 100 || /[\r\n\x00]/.test(input.name)) {
@@ -143,6 +156,13 @@ export async function saveHeartbeatTarget(input: {
   if (typeof minimumFreshLocations !== 'number' || !Number.isInteger(minimumFreshLocations)
     || minimumFreshLocations < 0 || minimumFreshLocations > 128) {
     throw new MonitoringInputError('minimumFreshLocations must be an integer between 0 and 128');
+  }
+  const failureThreshold = input.failureThreshold ?? existing?.failure_threshold ?? 1;
+  const recoveryThreshold = input.recoveryThreshold ?? existing?.recovery_threshold ?? 1;
+  for (const [field, value] of [['failureThreshold', failureThreshold], ['recoveryThreshold', recoveryThreshold]] as const) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > MAX_THRESHOLD) {
+      throw new MonitoringInputError(`${field} must be an integer between 1 and ${MAX_THRESHOLD}`);
+    }
   }
   const pingUrlValue = input.pingUrl === undefined && existing ? null : validateHeartbeatUrl(input.pingUrl, 'pingUrl', true)!;
   if (format === 'sentry_crons') {
@@ -167,16 +187,20 @@ export async function saveHeartbeatTarget(input: {
   const result = input.id === undefined
     ? await query<HeartbeatRow>(
       `INSERT INTO monitoring_heartbeats
-         (name, encrypted_ping_url, encrypted_failure_url, interval_seconds, minimum_fresh_locations, enabled, format)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-      [input.name.trim(), pingUrl, failureUrl, intervalSeconds, minimumFreshLocations, input.enabled ?? true, format],
+         (name, encrypted_ping_url, encrypted_failure_url, interval_seconds, minimum_fresh_locations, enabled, format,
+          failure_threshold, recovery_threshold)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      [input.name.trim(), pingUrl, failureUrl, intervalSeconds, minimumFreshLocations, input.enabled ?? true, format,
+        failureThreshold, recoveryThreshold],
     )
     : await query<HeartbeatRow>(
       `UPDATE monitoring_heartbeats
        SET name = $2, encrypted_ping_url = $3, encrypted_failure_url = $4,
-           interval_seconds = $5, minimum_fresh_locations = $6, enabled = $7, format = $8, updated_at = CURRENT_TIMESTAMP
+           interval_seconds = $5, minimum_fresh_locations = $6, enabled = $7, format = $8,
+           failure_threshold = $9, recovery_threshold = $10, updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 RETURNING *`,
-      [input.id, input.name.trim(), pingUrl, failureUrl, intervalSeconds, minimumFreshLocations, input.enabled ?? existing!.enabled, format],
+      [input.id, input.name.trim(), pingUrl, failureUrl, intervalSeconds, minimumFreshLocations, input.enabled ?? existing!.enabled, format,
+        failureThreshold, recoveryThreshold],
     );
   if (!result.rows[0]) throw new MonitoringInputError('Heartbeat target not found');
   return publicTarget(result.rows[0]);
@@ -292,12 +316,19 @@ export async function getHeartbeatHealth(): Promise<HeartbeatHealth> {
   return refreshHealth(0);
 }
 
-async function deliver(row: Pick<HeartbeatRow, 'format' | 'interval_seconds'>, url: string, status: 'ok' | 'fail' | 'test', reason: string | null): Promise<boolean> {
+async function deliver(
+  row: Pick<HeartbeatRow, 'format' | 'interval_seconds' | 'failure_threshold' | 'recovery_threshold'>,
+  url: string,
+  status: 'ok' | 'fail' | 'test',
+  reason: string | null,
+): Promise<boolean> {
   const response = await sendAlertWebhook({
     adapter: 'generic',
     webhookUrl: url,
     payload: row.format === 'sentry_crons'
-      ? sentryCronCheckIn(status === 'fail' ? 'error' : 'ok', row.interval_seconds)
+      ? sentryCronCheckIn(status === 'fail' ? 'error' : 'ok', row.interval_seconds, {
+        failure: row.failure_threshold, recovery: row.recovery_threshold,
+      })
       : { status, ...(reason ? { reason } : {}) },
     notificationId: randomUUID(),
     timeoutMs: 10000,

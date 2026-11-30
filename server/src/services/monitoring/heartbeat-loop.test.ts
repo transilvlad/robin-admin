@@ -25,7 +25,7 @@ import { runHeartbeatsOnce } from './heartbeat.js';
 
 function heartbeatRow(overrides: Record<string, unknown> = {}) {
   return {
-    id: 1, enabled: true, interval_seconds: 60, minimum_fresh_locations: 0, last_attempt_at: null,
+    id: 1, enabled: true, interval_seconds: 60, minimum_fresh_locations: 0, failure_threshold: 1, recovery_threshold: 1, last_attempt_at: null,
     encrypted_ping_url: 'enc:https://ping.example.test/ok', encrypted_failure_url: 'enc:https://ping.example.test/fail',
     ...overrides,
   };
@@ -109,5 +109,16 @@ describe('heartbeat delivery loop', () => {
     await runHeartbeatsOnce();
     expect(sendMock).toHaveBeenLastCalledWith(expect.objectContaining({ webhookUrl: sentryUrl, payload: expect.objectContaining({ status: 'error' }) }));
     expect(lastResult()).toEqual([1, 'failure_sent', 'scheduler_lag']);
+  });
+
+  it('sends the heartbeat\'s own thresholds with every Sentry Cron check-in', async () => {
+    const sentryUrl = 'https://o1.ingest.us.sentry.io/api/2/cron/robin-admin-heartbeat/abc123/';
+    wireQueries(heartbeatRow({
+      format: 'sentry_crons', encrypted_ping_url: `enc:${sentryUrl}`, encrypted_failure_url: null, failure_threshold: 2, recovery_threshold: 3,
+    }));
+    await runHeartbeatsOnce();
+    expect(sendMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ monitor_config: expect.objectContaining({ failure_issue_threshold: 2, recovery_threshold: 3 }) }),
+    }));
   });
 });

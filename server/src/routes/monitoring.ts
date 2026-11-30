@@ -313,14 +313,17 @@ router.get('/heartbeats/health', requireAdmin, async (_req: Request, res: Respon
 
 router.post('/heartbeats', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const allowed = ['name', 'format', 'pingUrl', 'failureUrl', 'intervalSeconds', 'minimumFreshLocations', 'enabled'];
+    const allowed = ['name', 'format', 'pingUrl', 'failureUrl', 'intervalSeconds', 'minimumFreshLocations', 'failureThreshold', 'recoveryThreshold', 'enabled'];
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).some(key => !allowed.includes(key))) {
       throw new MonitoringInputError('Heartbeat contains unsupported settings');
     }
     const target = await saveHeartbeatTarget(req.body);
     await logAudit(req, 'monitoring.heartbeat_create', {
       entityType: 'monitoring_heartbeat', entityId: String(target.id),
-      newValues: { name: target.name, intervalSeconds: target.intervalSeconds, minimumFreshLocations: target.minimumFreshLocations, failureUrlConfigured: target.failureUrlConfigured },
+      newValues: {
+        name: target.name, intervalSeconds: target.intervalSeconds, minimumFreshLocations: target.minimumFreshLocations,
+        failureThreshold: target.failureThreshold, recoveryThreshold: target.recoveryThreshold, failureUrlConfigured: target.failureUrlConfigured,
+      },
     });
     res.status(201).json({ success: true, data: target });
   } catch (error) { routeError(res, 'Failed to save monitoring heartbeat', error); }
@@ -328,14 +331,17 @@ router.post('/heartbeats', requireAdmin, async (req: Request, res: Response) => 
 
 router.put('/heartbeats/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const allowed = ['name', 'format', 'pingUrl', 'failureUrl', 'intervalSeconds', 'minimumFreshLocations', 'enabled'];
+    const allowed = ['name', 'format', 'pingUrl', 'failureUrl', 'intervalSeconds', 'minimumFreshLocations', 'failureThreshold', 'recoveryThreshold', 'enabled'];
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).some(key => !allowed.includes(key))) {
       throw new MonitoringInputError('Heartbeat contains unsupported settings');
     }
     const target = await saveHeartbeatTarget({ ...req.body, id: parseRouteId(req) });
     await logAudit(req, 'monitoring.heartbeat_update', {
       entityType: 'monitoring_heartbeat', entityId: String(target.id),
-      newValues: { name: target.name, intervalSeconds: target.intervalSeconds, minimumFreshLocations: target.minimumFreshLocations, failureUrlConfigured: target.failureUrlConfigured },
+      newValues: {
+        name: target.name, intervalSeconds: target.intervalSeconds, minimumFreshLocations: target.minimumFreshLocations,
+        failureThreshold: target.failureThreshold, recoveryThreshold: target.recoveryThreshold, failureUrlConfigured: target.failureUrlConfigured,
+      },
     });
     res.json({ success: true, data: target });
   } catch (error) { routeError(res, 'Failed to save monitoring heartbeat', error); }
@@ -351,9 +357,9 @@ router.post('/heartbeats/:id/test', requireAdmin, async (req: Request, res: Resp
 
 router.delete('/heartbeats/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const id = routeParam(req, 'id');
-    if (!(await deleteHeartbeatTarget(parseNumber(id, 'id', 1, 2_147_483_647)!))) { res.status(404).json({ success: false, error: 'Heartbeat not found' }); return; }
-    await logAudit(req, 'monitoring.heartbeat_delete', { entityType: 'monitoring_heartbeat', entityId: id });
+    const id = parseRouteId(req);
+    if (!(await deleteHeartbeatTarget(id))) { res.status(404).json({ success: false, error: 'Heartbeat not found' }); return; }
+    await logAudit(req, 'monitoring.heartbeat_delete', { entityType: 'monitoring_heartbeat', entityId: String(id) });
     res.json({ success: true });
   } catch (error) { routeError(res, 'Failed to delete monitoring heartbeat', error); }
 });

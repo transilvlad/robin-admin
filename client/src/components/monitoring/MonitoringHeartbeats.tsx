@@ -8,7 +8,7 @@ import { Input } from '../ui/Input';
 
 const emptyForm = {
   name: '', format: 'generic' as MonitoringHeartbeatFormat, pingUrl: '', failureUrl: '',
-  intervalSeconds: 60, minimumFreshLocations: 0, enabled: true, clearFailureUrl: false,
+  intervalSeconds: 60, minimumFreshLocations: 0, failureThreshold: 1, recoveryThreshold: 1, enabled: true, clearFailureUrl: false,
 };
 
 export function MonitoringHeartbeats() {
@@ -44,6 +44,7 @@ export function MonitoringHeartbeats() {
       format: form.format,
       intervalSeconds: Number(form.intervalSeconds),
       minimumFreshLocations: Number(form.minimumFreshLocations),
+      ...(sentry ? { failureThreshold: Number(form.failureThreshold), recoveryThreshold: Number(form.recoveryThreshold) } : {}),
       enabled: form.enabled,
       ...(form.pingUrl ? { pingUrl: form.pingUrl } : {}),
       ...(sentry ? {} : form.clearFailureUrl ? { failureUrl: null } : form.failureUrl ? { failureUrl: form.failureUrl } : {}),
@@ -72,6 +73,8 @@ export function MonitoringHeartbeats() {
       format: target.format,
       intervalSeconds: target.intervalSeconds,
       minimumFreshLocations: target.minimumFreshLocations,
+      failureThreshold: target.failureThreshold,
+      recoveryThreshold: target.recoveryThreshold,
       enabled: target.enabled,
     });
     setError(''); setMessage('');
@@ -117,7 +120,7 @@ export function MonitoringHeartbeats() {
         {targets.map(target => <li key={target.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
             <p className="font-medium">{target.name} <span className={target.enabled ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{target.enabled ? 'Enabled' : 'Disabled'}</span></p>
-            <p className="text-xs text-gray-500">{target.format === 'sentry_crons' ? 'Sentry Crons' : 'Generic'} · every {target.intervalSeconds}s · {target.minimumFreshLocations || 'No'} fresh locations required · ping URL {target.pingUrlConfigured ? 'configured' : 'missing'}{target.format === 'sentry_crons' ? '' : ` · failure URL ${target.failureUrlConfigured ? 'configured' : 'not configured'}`}</p>
+            <p className="text-xs text-gray-500">{target.format === 'sentry_crons' ? 'Sentry Crons' : 'Generic'} · every {target.intervalSeconds}s · {target.minimumFreshLocations || 'No'} fresh locations required · ping URL {target.pingUrlConfigured ? 'configured' : 'missing'}{target.format === 'sentry_crons' ? ` · issue after ${target.failureThreshold} failed, resolve after ${target.recoveryThreshold} good` : ` · failure URL ${target.failureUrlConfigured ? 'configured' : 'not configured'}`}</p>
             <p className="text-xs text-gray-500">Last attempt: {target.lastAttemptAt ? new Date(target.lastAttemptAt).toLocaleString() : 'Never'}{target.lastResult ? ` · ${target.lastResult}` : ''}{target.lastReason ? ` · ${target.lastReason}` : ''}</p>
           </div>
           <div className="flex gap-2">
@@ -148,11 +151,17 @@ export function MonitoringHeartbeats() {
           placeholder={form.format === 'sentry_crons' ? 'https://o<org>.ingest.sentry.io/api/<project>/cron/<monitor>/<key>/' : undefined}
           onChange={event => setForm({ ...form, pingUrl: event.target.value })}
         />
+        {form.format === 'sentry_crons' && <>
+          <Input label="Failed check-ins before Sentry opens an issue" type="number" min={1} max={60} required value={form.failureThreshold} onChange={event => setForm({ ...form, failureThreshold: Number(event.target.value) })} />
+          <Input label="Good check-ins before Sentry resolves it" type="number" min={1} max={60} required value={form.recoveryThreshold} onChange={event => setForm({ ...form, recoveryThreshold: Number(event.target.value) })} />
+        </>}
         {form.format !== 'sentry_crons' && <Input label="Failure URL (optional; leave blank to keep current)" type="url" value={form.failureUrl} onChange={event => setForm({ ...form, failureUrl: event.target.value, clearFailureUrl: false })} />}
       </div>
       {form.format === 'sentry_crons' && <p className="text-sm text-gray-600 dark:text-gray-300">
         Sends Sentry Cron check-ins: <code>ok</code> while Robin Admin is healthy, <code>error</code> with the same URL when it is not.
         The Sentry monitor is created on the first check-in, so any monitor slug in the URL works.
+        Every check-in also sets the monitor's thresholds, so change them here rather than in Sentry.
+        A failure threshold of 2 rides out a single failed check-in, such as a brief database restart.
       </p>}
       {editing !== null && form.format !== 'sentry_crons' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.clearFailureUrl} onChange={event => setForm({ ...form, clearFailureUrl: event.target.checked, failureUrl: '' })} />Remove the configured failure URL</label>}
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.enabled} onChange={event => setForm({ ...form, enabled: event.target.checked })} />Enabled</label>

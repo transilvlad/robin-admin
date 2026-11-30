@@ -2197,13 +2197,15 @@ export const monitoringApi = {
     request<ApiResponse<MonitoringHeartbeatHealth>>('/monitoring/heartbeats/health'),
 
   createHeartbeat: (data: {
-    name: string; format?: MonitoringHeartbeat['format']; pingUrl: string; failureUrl?: string | null; intervalSeconds: number; minimumFreshLocations?: number; enabled?: boolean;
+    name: string; format?: MonitoringHeartbeat['format']; pingUrl: string; failureUrl?: string | null; intervalSeconds: number; minimumFreshLocations?: number;
+    failureThreshold?: number; recoveryThreshold?: number; enabled?: boolean;
   }) => request<ApiResponse<MonitoringHeartbeat>>('/monitoring/heartbeats', {
     method: 'POST', body: JSON.stringify(data),
   }),
 
   updateHeartbeat: (id: number, data: Partial<{
-    name: string; format: MonitoringHeartbeat['format']; pingUrl: string; failureUrl: string | null; intervalSeconds: number; minimumFreshLocations: number; enabled: boolean;
+    name: string; format: MonitoringHeartbeat['format']; pingUrl: string; failureUrl: string | null; intervalSeconds: number; minimumFreshLocations: number;
+    failureThreshold: number; recoveryThreshold: number; enabled: boolean;
   }>) => request<ApiResponse<MonitoringHeartbeat>>(`/monitoring/heartbeats/${id}`, {
     method: 'PUT', body: JSON.stringify(data),
   }),

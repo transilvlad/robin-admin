@@ -2304,6 +2304,14 @@ export async function initializeSchema(): Promise<void> {
     await client.query(`ALTER TABLE monitoring_heartbeats DROP CONSTRAINT IF EXISTS valid_monitoring_heartbeat_minimum_locations`);
     await client.query(`ALTER TABLE monitoring_heartbeats ADD CONSTRAINT valid_monitoring_heartbeat_minimum_locations
       CHECK (minimum_fresh_locations BETWEEN 0 AND 128)`);
+    // Sentry Crons monitor thresholds, sent with every check-in.
+    await client.query(`ALTER TABLE monitoring_heartbeats
+      ADD COLUMN IF NOT EXISTS failure_threshold INTEGER NOT NULL DEFAULT 1`);
+    await client.query(`ALTER TABLE monitoring_heartbeats
+      ADD COLUMN IF NOT EXISTS recovery_threshold INTEGER NOT NULL DEFAULT 1`);
+    await client.query(`ALTER TABLE monitoring_heartbeats DROP CONSTRAINT IF EXISTS valid_monitoring_heartbeat_thresholds`);
+    await client.query(`ALTER TABLE monitoring_heartbeats ADD CONSTRAINT valid_monitoring_heartbeat_thresholds
+      CHECK (failure_threshold BETWEEN 1 AND 60 AND recovery_threshold BETWEEN 1 AND 60)`);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS monitoring_observations (

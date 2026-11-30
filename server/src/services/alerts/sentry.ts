@@ -55,21 +55,28 @@ export function sentryApiBase(dsn: DsnComponents): string {
 }
 
 /**
- * A heartbeat check-in that creates or updates the Cron monitor on first use,
- * with no extra failure or recovery thresholds: Robin Admin already decided
- * whether it is healthy. Sentry measures the margin from the minute the last
+ * A heartbeat check-in that creates or updates the Cron monitor on every
+ * check-in, so the monitor settings in Sentry always follow the heartbeat's.
+ * The failure threshold is how many failed or missed check-ins in a row open an
+ * issue, and the recovery threshold how many good ones resolve it; raising the
+ * failure threshold rides out a brief blip, such as a database restart during
+ * an unattended upgrade. Sentry measures the margin from the minute the last
  * check-in fell in, and check-ins go out a few seconds after each interval, so
  * the margin carries one spare minute to keep that drift from counting as missed.
  */
-export function sentryCronCheckIn(status: 'ok' | 'error', intervalSeconds: number): JsonRecord {
+export function sentryCronCheckIn(
+  status: 'ok' | 'error',
+  intervalSeconds: number,
+  thresholds: { failure: number; recovery: number },
+): JsonRecord {
   const minutes = Math.max(1, Math.ceil(intervalSeconds / 60));
   return {
     status,
     monitor_config: {
       schedule: { type: 'interval', value: minutes, unit: 'minute' },
       checkin_margin: minutes + 1,
-      failure_issue_threshold: 1,
-      recovery_threshold: 1,
+      failure_issue_threshold: thresholds.failure,
+      recovery_threshold: thresholds.recovery,
     },
   };
 }

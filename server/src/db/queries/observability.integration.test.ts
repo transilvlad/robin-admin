@@ -51,7 +51,16 @@ describe.skipIf(process.env.OBSERVABILITY_IT_DB !== '1')('generic observability 
       expect(publicJson).not.toContain(failureToken);
       expect(await saveHeartbeatTarget({ id: created.id, name: 'Renamed heartbeat' })).toMatchObject({
         name: 'Renamed heartbeat', pingUrlConfigured: true, failureUrlConfigured: true, intervalSeconds: 60,
+        failureThreshold: 1, recoveryThreshold: 1,
       });
+      expect(await saveHeartbeatTarget({ id: created.id, name: 'Renamed heartbeat', failureThreshold: 2, recoveryThreshold: 3 }))
+        .toMatchObject({ failureThreshold: 2, recoveryThreshold: 3 });
+      // Omitted thresholds keep the stored values.
+      expect(await saveHeartbeatTarget({ id: created.id, name: 'Renamed again' })).toMatchObject({ failureThreshold: 2, recoveryThreshold: 3 });
+      for (const bad of [0, 61, 1.5, '2']) {
+        await expect(saveHeartbeatTarget({ id: created.id, name: 'Renamed again', failureThreshold: bad }))
+          .rejects.toThrow('failureThreshold must be an integer between 1 and 60');
+      }
     } finally {
       await deleteHeartbeatTarget(created.id);
     }

@@ -463,7 +463,7 @@ describe('monitoring route permissions', () => {
 });
 
 describe('numeric route ids', () => {
-  it('accepts path ids for location updates and heartbeat tests, and rejects non-numeric ids', async () => {
+  it('accepts path ids for location updates and heartbeat tests and deletes, and rejects non-numeric ids', async () => {
     authState.admin = true;
     const location = { id: 9, name: 'Remote', region: null, locationType: 'remote', enabled: true, shadow: true, probeConcurrency: 4 };
     vi.mocked(monitoringProbes.listMonitoringProbeLocations).mockResolvedValue([location] as never);
@@ -476,9 +476,14 @@ describe('numeric route ids', () => {
     expect((await fetch(`${baseUrl}/monitoring/heartbeats/3/test`, { method: 'POST' })).status).toBe(200);
     expect(heartbeat.sendHeartbeatTest).toHaveBeenCalledWith(3);
 
+    vi.mocked(heartbeat.deleteHeartbeatTarget).mockResolvedValue(true as never);
+    expect((await fetch(`${baseUrl}/monitoring/heartbeats/3`, { method: 'DELETE' })).status).toBe(200);
+    expect(heartbeat.deleteHeartbeatTarget).toHaveBeenCalledWith(3);
+
     for (const id of ['abc', '1.5', '0', '99999999999']) {
       const response = await fetch(`${baseUrl}/monitoring/locations/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ shadow: false }) });
       expect(response.status).toBe(400);
+      expect((await fetch(`${baseUrl}/monitoring/heartbeats/${id}`, { method: 'DELETE' })).status).toBe(400);
     }
   });
 });

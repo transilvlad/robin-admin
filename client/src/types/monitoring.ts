@@ -228,6 +228,10 @@ export interface MonitoringHeartbeat {
   format: MonitoringHeartbeatFormat;
   intervalSeconds: number;
   minimumFreshLocations: number;
+  /** Sentry Crons only: failed or missed check-ins in a row before Sentry opens an issue. */
+  failureThreshold: number;
+  /** Sentry Crons only: good check-ins in a row before Sentry resolves the issue. */
+  recoveryThreshold: number;
   enabled: boolean;
   pingUrlConfigured: boolean;
   failureUrlConfigured: boolean;
