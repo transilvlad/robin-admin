@@ -1448,6 +1448,16 @@ func lineTimes(lines []string, now time.Time) []string {
 
 // ── Streamed sources ─────────────────────────────────────────────────────────
 
+// streamExitError records whether a failed command produced any output without
+// retaining potentially sensitive diagnostics.
+type streamExitError struct {
+	err   error
+	empty bool
+}
+
+func (e *streamExitError) Error() string { return e.err.Error() }
+func (e *streamExitError) Unwrap() error { return e.err }
+
 // streamLines runs argv and passes each output line to visit until visit
 // returns false or the output ends. Stopping early ends the process and is not
 // an error. Oversized input is rejected rather than filtered or decoded partially.
@@ -1477,8 +1487,10 @@ func streamLines(parent context.Context, argv []string, combined bool, visit fun
 
 	buffered := bufio.NewReaderSize(reader, 64<<10)
 	stopped := false
+	outputBytes := 0
 	for {
 		line, readErr := readBoundedLine(buffered, logRawEntryMaxBytes+1)
+		outputBytes += len(line)
 		if len(line) > logRawEntryMaxBytes {
 			cancel()
 			_ = process.Wait()
@@ -1504,6 +1516,10 @@ func streamLines(parent context.Context, argv []string, combined bool, visit fun
 	case parent.Err() != nil:
 		return parent.Err()
 	default:
+		if waitErr != nil {
+			// Preserve only whether diagnostics were empty, never their contents.
+			return &streamExitError{err: waitErr, empty: outputBytes == 0 && stderr.buffer.Len() == 0 && !stderr.overflow}
+		}
 		return waitErr
 	}
 }
@@ -1750,6 +1766,13 @@ func journaldRead(ctx context.Context, unit, filter string, limited bool, positi
 		return true
 	})
 	if err != nil {
+		var streamErr *streamExitError
+		var exitErr *exec.ExitError
+		// journalctl --grep returns 1 for an empty match set. Keep the
+		// existing cursor, while still rejecting diagnostics and other exits.
+		if filter != "" && len(lines) == 0 && errors.As(err, &streamErr) && streamErr.empty && errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return nil, nil, "", false, nil
+		}
 		return nil, nil, "", false, fmt.Errorf("journalctl -u %s: %w", unit, err)
 	}
 	return lines, times, cursor, more, nil

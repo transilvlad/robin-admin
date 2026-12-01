@@ -144,6 +144,7 @@ func openCheckedSecurityFile(path string, maxBytes int64) (*os.File, error) {
 }
 
 func securityCommand(ctx context.Context, timeout time.Duration, argv ...string) (string, error) {
+	timeout *= securityTimeoutScale()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	raw, err := captureProcessWithEnv(ctx, argv, true, append(os.Environ(), "LC_ALL=C"))
@@ -159,6 +160,49 @@ func securityCommand(ctx context.Context, timeout time.Duration, argv ...string)
 func securityHash(raw []byte) string {
 	digest := sha256.Sum256(raw)
 	return hex.EncodeToString(digest[:])
+}
+
+// Small shared VMs can need more wall time for package and unit inventory.
+func securityTimeoutScale() time.Duration {
+	return time.Duration(securityEnvInt("ROBIN_AGENT_HOST_SECURITY_TIMEOUT_SCALE", 1, 1, 10))
+}
+
+func securityNFTInboundPolicy(raw string) (string, error) {
+	var rules struct {
+		NFTables []struct {
+			Chain struct{ Hook, Family, Policy string }
+		}
+	}
+	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+		return "", err
+	}
+	policies := map[string]string{}
+	for _, entry := range rules.NFTables {
+		chain := entry.Chain
+		if chain.Hook != "input" || (chain.Family != "ip" && chain.Family != "ip6" && chain.Family != "inet") {
+			continue
+		}
+		if chain.Policy != "accept" && chain.Policy != "drop" {
+			return "unknown", nil
+		}
+		families := []string{chain.Family}
+		if chain.Family == "inet" {
+			families = []string{"ip", "ip6"}
+		}
+		for _, family := range families {
+			// Accept in one base chain does not bypass subsequent chains.
+			if policies[family] != "drop" {
+				policies[family] = chain.Policy
+			}
+		}
+	}
+	if len(policies) == 0 {
+		return "", nil
+	}
+	if policies["ip"] == "" || policies["ip"] != policies["ip6"] {
+		return "unknown", nil
+	}
+	return policies["ip"], nil
 }
 
 func securityIntegrityHash(ctx context.Context, path string, budget int64, buffer []byte) (string, int64, error) {
@@ -738,33 +782,7 @@ func securityFirewall(ctx context.Context) securitySection {
 		case "nftables":
 			output, err = securityCommand(ctx, time.Second, "nft", "-j", "list", "ruleset")
 			if err == nil {
-				var rules struct {
-					NFTables []struct {
-						Chain struct {
-							Hook   string
-							Family string
-							Policy string
-						}
-					}
-				}
-				if json.Unmarshal([]byte(output), &rules) == nil {
-					coverage := map[string]bool{}
-					for _, entry := range rules.NFTables {
-						chain := entry.Chain
-						if chain.Hook != "input" || (chain.Family != "ip" && chain.Family != "ip6" && chain.Family != "inet") {
-							continue
-						}
-						if policy != "" && policy != chain.Policy {
-							policy = "unknown"
-							break
-						}
-						policy = chain.Policy
-						coverage[chain.Family] = true
-					}
-					if policy != "" && !coverage["inet"] && !(coverage["ip"] && coverage["ip6"]) {
-						policy = "unknown"
-					}
-				}
+				policy, err = securityNFTInboundPolicy(output)
 			}
 		case "iptables":
 			v4, err4 := securityCommand(ctx, time.Second, "iptables", "-S", "INPUT")

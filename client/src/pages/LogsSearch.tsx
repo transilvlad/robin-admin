@@ -37,6 +37,9 @@ export function LogsSearchPage() {
   const [sourceDraft, setSourceDraft] = useState(sourceName);
   const [services, setServices] = useState<FleetService[]>([]);
   const [servicesError, setServicesError] = useState('');
+  const [ingestedServices, setIngestedServices] = useState<{ serviceId: string; serviceType: string }[]>([]);
+  const [sourcesError, setSourcesError] = useState('');
+  const [sourcesTruncated, setSourcesTruncated] = useState(false);
   const [status, setStatus] = useState<LogsStoreStatus | null>(null);
   const [statusError, setStatusError] = useState('');
   const [savedSearches, setSavedSearches] = useState<LogsSavedSearch[]>([]);
@@ -78,6 +81,23 @@ export function LogsSearchPage() {
           setServices([]);
           setServicesError(err instanceof Error ? err.message : 'Failed to load services');
         }
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Discover independently of the current search: a quiet application must
+    // remain selectable even when its entries are outside the current results.
+    logsApi.listSources(30)
+      .then((response) => {
+        if (!cancelled) {
+          setIngestedServices(response.data?.sources ?? []);
+          setSourcesTruncated(response.data?.truncated ?? false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setSourcesError(err instanceof Error ? err.message : 'Failed to load ingested services');
       });
     return () => { cancelled = true; };
   }, []);
@@ -138,11 +158,22 @@ export function LogsSearchPage() {
     return () => clearInterval(timer);
   }, [refreshSeconds, range.kind]);
 
-  const serviceNames = useMemo(() => new Map(services.map((s) => [s.serviceId, s.name])), [services]);
-  const sortedServices = useMemo(
-    () => [...services].sort((a, b) => a.serviceType.localeCompare(b.serviceType) || a.name.localeCompare(b.name)),
-    [services],
-  );
+  const sortedServices = useMemo(() => {
+    const options = new Map<string, { serviceId: string; serviceType: string; name: string }>();
+    // Fleet supplies friendly names. Deduplicate multiple log sources by ID.
+    for (const service of services) options.set(service.serviceId, service);
+    for (const source of [...ingestedServices, ...(result?.rows ?? [])]) {
+      if (source.serviceId && !options.has(source.serviceId)) {
+        options.set(source.serviceId, {
+          serviceId: source.serviceId,
+          serviceType: source.serviceType || 'external',
+          name: source.serviceId,
+        });
+      }
+    }
+    return [...options.values()].sort((a, b) => a.serviceType.localeCompare(b.serviceType) || a.name.localeCompare(b.name));
+  }, [services, ingestedServices, result]);
+  const serviceNames = useMemo(() => new Map(sortedServices.map((s) => [s.serviceId, s.name])), [sortedServices]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -222,7 +253,7 @@ export function LogsSearchPage() {
   ].filter(Boolean);
 
   return (
-    <div className="space-y-6">
+    <div className="flex h-[calc(100dvh-2rem)] min-h-[36rem] flex-col gap-6 sm:h-[calc(100dvh-3rem)] [&>*]:shrink-0">
       <PageHeader
         icon={appIcons.logs}
         title="Logs"
@@ -389,6 +420,14 @@ export function LogsSearchPage() {
         </p>
       )}
 
+      {(sourcesError || sourcesTruncated) && (
+        <p className="text-sm text-amber-700 dark:text-amber-300" role="status">
+          {sourcesError
+            ? `Could not load ingested service options: ${sourcesError}. Fleet services and current results are still available.`
+            : 'The ingested service list is truncated. Use a source link or source-name filter for services not listed.'}
+        </p>
+      )}
+
       {isLoading && (
         <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400" role="status" aria-live="polite">
           <Spinner label="Searching logs" size="sm" />
@@ -410,9 +449,9 @@ export function LogsSearchPage() {
       )}
 
       {result && !error && (
-        <div className="card p-0" aria-busy={isLoading}>
+        <div className="card flex min-h-64 flex-1 flex-col overflow-hidden p-0" aria-busy={isLoading}>
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3 text-sm text-gray-500 dark:border-robin-gray-700 dark:text-gray-400"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3 text-sm text-gray-500 dark:border-robin-gray-700 dark:text-gray-400"
             role="status"
             aria-live="polite"
             aria-atomic="true"
@@ -423,39 +462,37 @@ export function LogsSearchPage() {
             </span>
             {status?.reachable && status.storageBytes !== null && <span>Store size {formatBytes(status.storageBytes)}</span>}
           </div>
-          {result.rows.length > 0 && (
-            <div className="max-h-[calc(100vh-22rem)] min-h-64 overflow-auto bg-gray-950 font-mono text-xs leading-relaxed text-gray-100">
-              <table className="w-full border-collapse" aria-label="Log search results">
-                <thead className="sr-only">
-                  <tr>
-                    <th scope="col">Timestamp</th>
-                    <th scope="col">Service</th>
-                    <th scope="col">Source</th>
-                    <th scope="col">Log message</th>
+          <div className="min-h-0 flex-1 overflow-auto bg-gray-950 font-mono text-xs leading-relaxed text-gray-100">
+            <table className="w-full border-collapse" aria-label="Log search results">
+              <thead className="sr-only">
+                <tr>
+                  <th scope="col">Timestamp</th>
+                  <th scope="col">Service</th>
+                  <th scope="col">Source</th>
+                  <th scope="col">Log message</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.rows.map((row, index) => (
+                  <tr
+                    key={`${row.time}-${index}`}
+                    className="align-top hover:bg-white/5"
+                    style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 24px' }}
+                  >
+                    <td className="whitespace-nowrap px-3 py-0.5 text-gray-400">{formatTime(row.time)}</td>
+                    <td className="whitespace-nowrap px-3 py-0.5 text-sky-300" title={`${row.serviceType} · ${row.source}`}>
+                      {serviceNames.get(row.serviceId) || row.serviceId || row.sourceName || '—'}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-0.5 text-gray-400" title={`${row.sourceType || 'log'} · ${row.source}`}>
+                      {row.sourceName || row.source}
+                      {row.severity && <span className="ml-2 text-amber-300">{row.severity}</span>}
+                    </td>
+                    <td className="w-full whitespace-pre-wrap break-all px-3 py-0.5">{row.message}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {result.rows.map((row, index) => (
-                    <tr
-                      key={`${row.time}-${index}`}
-                      className="align-top hover:bg-white/5"
-                      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 24px' }}
-                    >
-                      <td className="whitespace-nowrap px-3 py-0.5 text-gray-400">{formatTime(row.time)}</td>
-                      <td className="whitespace-nowrap px-3 py-0.5 text-sky-300" title={`${row.serviceType} · ${row.source}`}>
-                        {serviceNames.get(row.serviceId) || row.serviceId || row.sourceName || '—'}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-0.5 text-gray-400" title={`${row.sourceType || 'log'} · ${row.source}`}>
-                        {row.sourceName || row.source}
-                        {row.severity && <span className="ml-2 text-amber-300">{row.severity}</span>}
-                      </td>
-                      <td className="w-full whitespace-pre-wrap break-all px-3 py-0.5">{row.message}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 

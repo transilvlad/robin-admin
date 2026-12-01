@@ -416,7 +416,7 @@ func runHostSecurity(ctx context.Context, client *http.Client, c config, s state
 		case <-ctx.Done():
 			return
 		case <-snapshotDelay.C:
-			collection, cancel := context.WithTimeout(ctx, 20*time.Second)
+			collection, cancel := context.WithTimeout(ctx, 20*time.Second*securityTimeoutScale())
 			sections := collectSecuritySnapshot(collection, cfg)
 			cancel()
 			raw, _ := json.Marshal(sections)

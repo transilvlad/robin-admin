@@ -128,6 +128,9 @@ interface ModuleIconSource {
 }
 
 const namedModuleIcons: Record<string, LucideIcon> = {
+  users: Users,
+  'book-open': BookOpen,
+  activity: Activity,
   package: Package,
   puzzle: Puzzle,
   qa: FlaskConical,

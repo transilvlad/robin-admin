@@ -140,3 +140,22 @@ explicit file override removes the shared syslog filter. A mounted log can use
 another path, such as `/logs/cyrus/cyrus.log`. Log paths are resolved on the
 agent, independently of the command exec prefix. For logs read by robin-admin
 itself, the equivalent override is `CYRUS_LOG_FILE`.
+
+## Host security collection budgets
+
+`ROBIN_AGENT_HOST_SECURITY_TIMEOUT_SCALE` accepts an integer from 1 to 10
+(default 1). It multiplies host-security command deadlines and the overall
+snapshot deadline together. Parent cancellation still applies. Use it when a
+small shared VM needs more wall time for systemd or package inventory; collection
+continues at `ROBIN_AGENT_HOST_SECURITY_INTERVAL` rather than running continuously.
+
+The systemd memory limit also covers child commands. For example, an APT
+simulation can exceed 100 MiB, even when the agent itself uses much less.
+Set enough cgroup headroom for the measured package scan, while keeping CPU
+and memory bounded. Missing data remains unavailable; the agent does not mark
+failed collection as complete.
+
+Firewall inventory combines IPv4 and IPv6 nftables input base chains. An
+accept policy in one base chain does not override another chain's drop policy.
+If address-family coverage is missing or their effective default policies differ,
+the inventory remains partial/unknown.

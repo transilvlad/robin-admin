@@ -148,6 +148,18 @@ rate-limited counter remains cumulative.
 
 ## Search
 
+Logs Search fills the available window height, including quiet sources and
+empty searches. Results scroll inside the log pane; small windows can also scroll
+the page to keep filters accessible. Searches show newest entries first.
+
+The Service filter combines Fleet registrations with service IDs observed in
+stored logs over the last 30 days and in the current results. Applications that
+push logs do not need a Fleet registration. Multiple sources for one service
+appear once, using its Fleet name when available. Quiet services stay selectable
+while their historical records remain in the store. A source-inventory failure
+or truncated inventory is shown explicitly; Fleet and current-result filters
+remain available.
+
 Pick a time range (up to 31 days), optionally a service and source name, and
 type a filter:
 

@@ -4,9 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { LogsSearchPage } from './LogsSearch';
 
-const { search, status, listServices, listSavedSearches, createSavedSearch, deleteSavedSearch } = vi.hoisted(() => ({
+const { search, status, listSources, listServices, listSavedSearches, createSavedSearch, deleteSavedSearch } = vi.hoisted(() => ({
   search: vi.fn(),
   status: vi.fn(),
+  listSources: vi.fn(),
   listServices: vi.fn(),
   listSavedSearches: vi.fn(),
   createSavedSearch: vi.fn(),
@@ -14,7 +15,7 @@ const { search, status, listServices, listSavedSearches, createSavedSearch, dele
 }));
 
 vi.mock('../api/client', () => ({
-  logsApi: { search, status, listSavedSearches, createSavedSearch, deleteSavedSearch },
+  logsApi: { search, status, listSources, listSavedSearches, createSavedSearch, deleteSavedSearch },
   fleetServicesApi: { list: listServices },
 }));
 
@@ -40,6 +41,7 @@ describe('LogsSearchPage', () => {
     cleanup();
     vi.clearAllMocks();
     status.mockResolvedValue({ data: healthy });
+    listSources.mockResolvedValue({ data: { sources: [], truncated: false } });
     listServices.mockResolvedValue({ data: [{ serviceId: 'suite-dovecot', name: 'Suite Mailbox', serviceType: 'dovecot' }] });
     listSavedSearches.mockResolvedValue({ data: [] });
     search.mockResolvedValue({ data: { rows: [], limit: 200, truncated: false, query: '*' } });
@@ -86,6 +88,48 @@ describe('LogsSearchPage', () => {
     })));
     expect(screen.getByLabelText('Service')).toHaveValue('checkout');
     expect(screen.getByRole('option', { name: 'checkout' })).toBeInTheDocument();
+  });
+
+  it('lists quiet ingested services independently of the current results and searches the selected ID', async () => {
+    listSources.mockResolvedValue({ data: { sources: [
+      { serviceId: 'checkout-api', serviceType: 'application' },
+      { serviceId: 'edge-proxy', serviceType: 'proxy' },
+      { serviceId: '', serviceType: 'external' },
+    ] } });
+    renderPage();
+    expect(await screen.findByRole('option', { name: 'checkout-api (application)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'edge-proxy (proxy)' })).toBeInTheDocument();
+    expect(listSources).toHaveBeenCalledWith(30);
+    fireEvent.change(screen.getByLabelText('Service'), { target: { value: 'checkout-api' } });
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ serviceIds: ['checkout-api'] })));
+    expect(screen.getByRole('option', { name: 'edge-proxy (proxy)' })).toBeInTheDocument();
+  });
+
+  it('deduplicates ingested streams while preserving the Fleet service name', async () => {
+    listSources.mockResolvedValue({ data: { sources: [
+      { serviceId: 'suite-dovecot', serviceType: 'dovecot' },
+      { serviceId: 'suite-dovecot', serviceType: 'dovecot' },
+      { serviceId: 'checkout-api', serviceType: 'application' },
+      { serviceId: 'checkout-api', serviceType: 'application' },
+    ] } });
+    renderPage();
+    expect(await screen.findByRole('option', { name: 'checkout-api (application)' })).toBeInTheDocument();
+    expect(screen.getAllByRole('option', { name: 'checkout-api (application)' })).toHaveLength(1);
+    expect(screen.getAllByRole('option', { name: 'Suite Mailbox (dovecot)' })).toHaveLength(1);
+  });
+
+  it('keeps Fleet filters usable when source discovery fails', async () => {
+    listSources.mockRejectedValue(new Error('Source inventory unavailable'));
+    renderPage();
+    expect(await screen.findByText(/Could not load ingested service options/)).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Suite Mailbox (dovecot)' })).toBeInTheDocument();
+  });
+
+  it('keeps ingested service filters usable when Fleet discovery fails', async () => {
+    listServices.mockRejectedValue(new Error('Fleet unavailable'));
+    listSources.mockResolvedValue({ data: { sources: [{ serviceId: 'checkout-api', serviceType: 'application' }] } });
+    renderPage();
+    expect(await screen.findByRole('option', { name: 'checkout-api (application)' })).toBeInTheDocument();
   });
 
   it('preserves an exact source link with comma-containing names and type filters', async () => {
