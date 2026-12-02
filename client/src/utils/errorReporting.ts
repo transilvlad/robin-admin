@@ -1,7 +1,10 @@
 /**
- * The UI's own error reporting to Sentry. The server hands out a DSN when the
- * installation has one configured; otherwise nothing is loaded or sent.
+ * Local crash reports use the normal authenticated, CSRF-protected API.
+ * Sentry remains optional and is loaded only when configured.
  */
+import { clientErrorsApi } from '../api/client';
+import { clientErrorPayload } from './clientErrorPayload';
+import type { ClientErrorReport } from '../types/client-errors';
 type SentryReact = typeof import('@sentry/react');
 
 interface ErrorReportingConfig {
@@ -11,6 +14,40 @@ interface ErrorReportingConfig {
 }
 
 let sentry: SentryReact | null = null;
+let windowStarted = 0;
+const recent = new Set<string>();
+
+function reportLocally(error: unknown, componentStack?: string | null, source: ClientErrorReport['source'] = 'react'): void {
+  const now = Date.now();
+  if (now - windowStarted >= 60_000 || now < windowStarted) {
+    recent.clear();
+    windowStarted = now;
+  }
+  if (recent.size >= 6) return;
+  try {
+    const report = clientErrorPayload(error, componentStack, source);
+    const fingerprint = JSON.stringify([report.errorName, report.message, report.route, report.buildId, report.stack]);
+    if (recent.has(fingerprint)) return;
+    recent.add(fingerprint);
+    void clientErrorsApi.report(report).catch(() => undefined);
+  } catch {
+    // Error objects can have throwing getters. Reporting must not break recovery.
+  }
+}
+
+export function installClientErrorHandlers(): () => void {
+  const onError = (event: ErrorEvent) => {
+    if (/^(?:chrome|moz|safari|edge)-extension:/.test(event.filename)) return;
+    if (event.error instanceof Error) reportLocally(event.error, null, 'window');
+  };
+  const onRejection = (event: PromiseRejectionEvent) => reportLocally(event.reason, null, 'unhandledrejection');
+  window.addEventListener('error', onError);
+  window.addEventListener('unhandledrejection', onRejection);
+  return () => {
+    window.removeEventListener('error', onError);
+    window.removeEventListener('unhandledrejection', onRejection);
+  };
+}
 
 export async function initErrorReporting(): Promise<void> {
   try {
@@ -36,5 +73,6 @@ export async function initErrorReporting(): Promise<void> {
 }
 
 export function reportClientError(error: unknown, componentStack?: string | null): void {
+  reportLocally(error, componentStack);
   sentry?.captureException(error, componentStack ? { contexts: { react: { componentStack } } } : undefined);
 }

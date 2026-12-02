@@ -1,4 +1,5 @@
 import type { CyrusSession, CyrusQuotaResult, CyrusUserLookup, CyrusMetricsSnapshot, CyrusMetricsStats } from '../types';
+import type { ClientErrorReport } from '../types/client-errors';
 import type {
   HostSecurityApproval, HostSecurityCounter, HostSecurityCurrentDiff, HostSecurityEvent, HostSecurityKnownAddress,
   HostSecurityPage, HostSecurityPosture, HostSecuritySnapshot,
@@ -395,6 +396,12 @@ function withQueryString(endpoint: string, params: URLSearchParams): string {
   const query = params.toString();
   return query ? `${endpoint}?${query}` : endpoint;
 }
+
+export const clientErrorsApi = {
+  report: (report: ClientErrorReport) => request<void>('/client-errors', {
+    method: 'POST', body: JSON.stringify(report), keepalive: true,
+  }),
+};
 
 // Auth API
 export const authApi = {

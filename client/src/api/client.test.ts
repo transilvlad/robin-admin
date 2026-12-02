@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, authApi, logsApi } from './client';
+import { ApiError, authApi, clientErrorsApi, logsApi } from './client';
 
 describe('API client response handling', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -28,6 +28,16 @@ describe('API client response handling', () => {
       message: 'Failed to fetch',
       status: 0,
     } satisfies Partial<ApiError>);
+  });
+
+  it('uses the normal credentials and CSRF token for a keepalive crash report', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ success: true, data: { csrfToken: 'test-csrf' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await clientErrorsApi.report({ errorName: 'TypeError', message: 'failed', route: '/fleet', buildId: 'build-123', stack: '', componentStack: '', source: 'react' });
+    const [url, options] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1];
+    expect(String(url)).toMatch(/\/api\/client-errors$/);
+    expect(options).toMatchObject({ method: 'POST', credentials: 'include', keepalive: true });
+    expect(new Headers(options?.headers).get('X-CSRF-Token')).toBe('test-csrf');
   });
 
   it('sends exact Logs filters without splitting commas', async () => {

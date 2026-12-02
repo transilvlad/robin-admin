@@ -84,6 +84,7 @@ import { requireAuth } from './middleware/auth.js';
 import { requireViewer } from './middleware/rbac.js';
 import { publishModuleIdentityTrust } from './services/module-identity.js';
 import healthRoutes from './routes/health.js';
+import clientErrorsRoutes, { clientErrorBody } from './routes/client-errors.js';
 import alertingRoutes from './routes/alerting.js';
 import monitoringRoutes from './routes/monitoring.js';
 import monitoringPingRoutes from './routes/monitoring-ping.js';
@@ -274,6 +275,7 @@ app.use(PUBLIC_FORM_PATHS, express.urlencoded({ extended: false, limit: '64kb' }
 app.use('/api/monitoring', express.json({ limit: '1mb', inflate: false }));
 app.use('/api/monitoring', express.urlencoded({ extended: false, limit: '1mb', inflate: false }));
 app.use('/api/fleet/agent/host-security', express.json({ limit: '4mb', inflate: false }));
+app.use('/api/client-errors', clientErrorBody);
 const generalJson = express.json({ limit: config.bodyLimit });
 const generalForm = express.urlencoded({ extended: true, limit: config.bodyLimit });
 const isModuleApi = (req: Request) => req.path === '/api/modules' || req.path.startsWith('/api/modules/');
@@ -392,6 +394,7 @@ app.use('/modules', requireModulesEnabled, moduleAssetRoutes);
 
 // API routes
 app.use('/api/auth', authRoutes);
+app.use('/api/client-errors', clientErrorsRoutes);
 app.use('/api/setup', setupRoutes);
 app.use('/api/admins', adminsRoutes);
 app.use('/api/users', usersRoutes);

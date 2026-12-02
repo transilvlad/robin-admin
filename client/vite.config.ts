@@ -9,6 +9,7 @@ const buildId = process.env.VITE_BUILD_ID ?? Date.now().toString(36);
 
 export default defineConfig({
   base: normalizeBasePath(process.env.VITE_BASE_PATH),
+  define: { 'import.meta.env.VITE_BUILD_ID': JSON.stringify(buildId) },
   plugins: [
     tailwindcss(),
     react(),

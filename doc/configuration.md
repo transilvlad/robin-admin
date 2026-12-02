@@ -153,11 +153,36 @@ The module catalogue is hosted at `sheriff.robinmta.com`.
 | `ROBIN_ADMIN_IDENTITY_TRUST_FILE` | none | File holding pinned module identity keys, instead of the built-in ones. |
 | `MODULE_IDENTITY_TRUST_EXPORT_FILE` | none | Where Robin Admin publishes its own identity keys for modules to read. |
 
-## Error reporting (Sentry)
+## Error reporting
+
+Signed-in UI crashes are reported to the same installation at
+`POST /api/client-errors`, independently of Sentry. React render failures,
+runtime errors and unhandled promise rejections emit a structured `Frontend
+crash` server log with `event=frontend_crash`, error message, stack frames,
+component stack, route and client build ID. Forward application logs through
+your existing collector to search these events in Logs. No extra service or
+database table is required.
+
+Reports use normal authentication, session/IP policy and CSRF protection.
+Only JSON bodies up to 16 KiB are accepted; compression is disabled. Browser
+reports are deduplicated and limited to six per minute per document. The server
+also limits each authenticated account/key to six reports per minute and the
+process to thirty, including callers through loopback. Failed reports are not
+retried and do not interrupt the recovery screen. Reports require a valid
+authenticated session; pre-login failures cannot be persisted this way.
+
+Only the error fields above are retained. Query strings, fragments, URL origins
+and user information are omitted; common credentials, email addresses and
+recovery tokens are masked both before transport and before logging. Messages
+and frames are bounded, and arbitrary exception properties, headers and request
+bodies are not included. `VITE_BUILD_ID`, or the build's generated ID when
+unset, identifies the frontend assets.
+
+### Optional Sentry reporting
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `SENTRY_DSN` | none | Reports server errors to Sentry. Nothing is sent without it. |
+| `SENTRY_DSN` | none | Enables server reporting to Sentry. No events are sent to Sentry without it. |
 | `SENTRY_BROWSER_DSN` | `SENTRY_DSN` | DSN handed to the web UI; the browser SDK loads only when one is set. |
 | `SENTRY_ENVIRONMENT` | `NODE_ENV` | Environment name on reported events. |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0.05` | Share of requests traced. |
