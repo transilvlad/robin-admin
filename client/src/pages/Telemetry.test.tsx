@@ -382,13 +382,19 @@ describe('TelemetryPage features', () => {
     expect(search.get('unit')).toBe('percent');
   });
 
-  it('opens with the dashboard default range unless the URL has one', async () => {
+  it.each([
+    { url: '/telemetry', expectedRange: '24h', expectedDuration: 24 * 3600 },
+    { url: '/telemetry?range=1h', expectedRange: '1h', expectedDuration: 3600 },
+  ])('opens $url with the effective $expectedRange range in the URL', async ({ url, expectedRange, expectedDuration }) => {
     withDashboard({ ...HOST, defaults: { range: '24h' } });
-    renderPage();
+    renderPage(url);
     await waitFor(() => expect(api.panel).toHaveBeenCalled());
     const [, , window] = api.panel.mock.calls[0];
-    expect(window.end - window.start).toBe(24 * 3600);
-    expect(screen.getByTestId('location')).not.toHaveTextContent('range=');
+    expect(window.end - window.start).toBe(expectedDuration);
+    await waitFor(() => {
+      const search = new URLSearchParams(screen.getByTestId('location').textContent?.split('?')[1]);
+      expect(search.get('range')).toBe(expectedRange);
+    });
   });
 
   it('shows stopped series as having no data instead of their old value', async () => {
