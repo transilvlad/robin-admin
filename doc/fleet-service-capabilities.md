@@ -70,6 +70,14 @@ Metrics are read one of three ways per fleet service:
   `metrics_url` DSN, falling back to `REDIS_ADMIN_DSN` / `POSTGRES_ADMIN_DSN` /
   `MARIADB_ADMIN_DSN`.
 
+Redis, PostgreSQL and MariaDB/MySQL admin clients are shared by resolved DSN.
+At each metrics polling cycle, Robin Admin retires cached connections whose
+endpoint is no longer used by an enabled service, including after a service is
+disabled, deleted or its DSN changes. Redis reconnects stop immediately;
+PostgreSQL and MariaDB pools drain through their normal close operation.
+Connections remain available while another enabled service uses the same DSN;
+agent-mode services retain native admin connections too.
+
 A Postfix or Dovecot service with neither an agent nor a `metrics_url` reports as
 unreachable.
 

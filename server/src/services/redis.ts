@@ -27,8 +27,8 @@ const MANAGED_JSON_FILE = 'managed.json';
 const RENDERED_PREVIEW_FILE = 'rendered.conf';
 
 // One `ioredis` client cached per resolved DSN, reused across poller ticks and
-// route calls (never reconnect per call). A connect/command failure just marks
-// `reachable=false` for that call; the cached client keeps auto-reconnecting.
+// route calls (never reconnect per call). Failed clients keep reconnecting until
+// the service is retired or its resolved DSN changes, or the server shuts down.
 const clientCache = new Map<string, Redis>();
 
 function getClientForDsn(dsn: string): Redis {
@@ -48,6 +48,19 @@ function getClientForDsn(dsn: string): Redis {
     clientCache.set(dsn, client);
   }
   return client;
+}
+
+/** Stop reconnecting to endpoints no longer used by any enabled Redis service. */
+export function pruneRedisClients(services: ReadonlyArray<{ metricsUrl: string | null }>): void {
+  const activeDsns = new Set(services.map(resolveRedisDsn).filter((dsn) => dsn !== null));
+  for (const [dsn, client] of clientCache) {
+    if (!activeDsns.has(dsn)) {
+      clientCache.delete(dsn);
+      // QUIT can wait on an unavailable endpoint's offline queue. Disconnect
+      // cancels reconnects immediately, including when DNS no longer resolves.
+      client.disconnect();
+    }
+  }
 }
 
 /** Close and forget every cached Redis admin client (graceful server shutdown). */

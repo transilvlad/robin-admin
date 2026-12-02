@@ -88,6 +88,7 @@ import {
   redisResetStats,
   getRedisLatency,
   closeRedisClients,
+  pruneRedisClients,
 } from './redis.js';
 
 function svc(overrides: Record<string, unknown> = {}) {
@@ -355,5 +356,66 @@ describe('closeRedisClients', () => {
     // A subsequent call must construct a fresh client (the cache was cleared).
     await getRedisLiveMetrics('rc1');
     expect(instancesForDsn('redis://close-dsn:6379').length).toBe(created.length + 1);
+  });
+});
+
+describe('pruneRedisClients', () => {
+  beforeEach(async () => {
+    resetRedisPrototypeDefaults();
+    await closeRedisClients();
+    vi.clearAllMocks();
+    delete process.env.REDIS_ADMIN_DSN;
+  });
+
+  it('disconnects retired endpoints without waiting for QUIT, and allows a fresh client later', async () => {
+    const service = svc({ metricsUrl: 'redis://retired:6379' });
+    getFleetServiceById.mockResolvedValue(service);
+    await getRedisLiveMetrics('rc1');
+    const previous = instancesForDsn(service.metricsUrl).at(-1);
+    pruneRedisClients([]);
+    expect(previous.disconnect).toHaveBeenCalledOnce();
+    expect(previous.quit).not.toHaveBeenCalled();
+    pruneRedisClients([]);
+    expect(previous.disconnect).toHaveBeenCalledOnce();
+    const count = instancesForDsn(service.metricsUrl).length;
+    await getRedisLiveMetrics('rc1');
+    expect(instancesForDsn(service.metricsUrl)).toHaveLength(count + 1);
+  });
+
+  it('preserves a shared endpoint until its last enabled service is removed', async () => {
+    const shared = svc({ metricsUrl: 'redis://shared:6379' });
+    getFleetServiceById.mockResolvedValue(shared);
+    await getRedisLiveMetrics('rc1');
+    pruneRedisClients([shared, { ...shared, serviceId: 'rc2' }]);
+    pruneRedisClients([{ ...shared, serviceId: 'rc2' }]);
+    expect(RedisMock.prototype.disconnect).not.toHaveBeenCalled();
+    pruneRedisClients([]);
+    expect(RedisMock.prototype.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('retires the old endpoint when its DSN changes', async () => {
+    getFleetServiceById.mockResolvedValue(svc({ metricsUrl: 'redis://old:6379' }));
+    await getRedisLiveMetrics('rc1');
+    const old = instancesForDsn('redis://old:6379').at(-1);
+    old.disconnect = vi.fn();
+    getFleetServiceById.mockResolvedValue(svc({ metricsUrl: 'redis://new:6379' }));
+    await getRedisLiveMetrics('rc1');
+    const current = instancesForDsn('redis://new:6379').at(-1);
+    current.disconnect = vi.fn();
+    pruneRedisClients([svc({ metricsUrl: 'redis://new:6379' })]);
+    expect(old.disconnect).toHaveBeenCalledOnce();
+    expect(current.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('retains the environment fallback only while an enabled service resolves to it', async () => {
+    process.env.REDIS_ADMIN_DSN = 'redis://fallback:6379';
+    const service = svc({ metricsUrl: null });
+    getFleetServiceById.mockResolvedValue(service);
+    await getRedisLiveMetrics('rc1');
+    pruneRedisClients([service]);
+    expect(RedisMock.prototype.disconnect).not.toHaveBeenCalled();
+    pruneRedisClients([]);
+    expect(RedisMock.prototype.disconnect).toHaveBeenCalledOnce();
+    delete process.env.REDIS_ADMIN_DSN;
   });
 });

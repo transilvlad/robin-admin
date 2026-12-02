@@ -91,18 +91,34 @@ function getPoolForDsn(dsn: string): Pool {
   return pool;
 }
 
+async function closeMariadbPool(pool: Pool): Promise<void> {
+  try {
+    await pool.end();
+  } catch (error) {
+    logger.warn('MariaDB admin pool close failed', { error: (error as Error).message });
+  }
+}
+
+/** Drain pools no longer used by any enabled service, retaining shared DSNs. */
+export async function pruneMariadbPools(services: ReadonlyArray<{ metricsUrl: string | null }>): Promise<void> {
+  const activeDsns = new Set(services.map(resolveMariadbDsn).filter((dsn) => dsn !== null));
+  const retired: Pool[] = [];
+  for (const [dsn, pool] of poolCache) {
+    if (!activeDsns.has(dsn)) {
+      poolCache.delete(dsn);
+      flavorCache.delete(pool);
+      retired.push(pool);
+    }
+  }
+  await Promise.all(retired.map(closeMariadbPool));
+}
+
 /** Close and forget every cached MariaDB admin pool (graceful server shutdown). */
 export async function closeMariadbPools(): Promise<void> {
   const pools = Array.from(poolCache.values());
   poolCache.clear();
   flavorCache.clear();
-  await Promise.all(pools.map(async (pool) => {
-    try {
-      await pool.end();
-    } catch (error) {
-      logger.warn('MariaDB admin pool close failed', { error: (error as Error).message });
-    }
-  }));
+  await Promise.all(pools.map(closeMariadbPool));
 }
 
 /** The fleet row's `metricsUrl`, else the `MARIADB_ADMIN_DSN` fallback. */

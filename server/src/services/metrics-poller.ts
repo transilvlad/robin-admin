@@ -7,13 +7,12 @@ import { query } from '../db/connection.js';
 import { AGENT_RAW_TYPES } from './capability-rules.js';
 import { getConfig } from '../db/queries/config.js';
 import {
-  getEnabledMetricsFleetServices,
   getMetricsFleetServiceById,
   getPrimaryMetricsFleetService,
   type MetricsFleetService,
   type MetricsServiceType,
 } from '../db/queries/service-metrics.js';
-import { setFleetServiceSoftwareVersion } from '../db/queries/fleet-services.js';
+import { getEnabledFleetServices, setFleetServiceSoftwareVersion } from '../db/queries/fleet-services.js';
 import {
   getFleetServiceSecret,
   RSPAMD_CONTROLLER_PASSWORD_SECRET,
@@ -48,12 +47,14 @@ import {
   getRedisLiveMetrics,
   getRedisRawStats,
   buildRedisSnapshotFromInfo,
+  pruneRedisClients,
   type RedisLiveMetrics,
 } from './redis.js';
 import {
   getPostgresLiveMetrics,
   getPostgresRawStats,
   buildPostgresSnapshotFromRaw,
+  prunePostgresPools,
   type PostgresLiveMetrics,
 } from './postgres.js';
 import {
@@ -65,6 +66,7 @@ import {
   getMariadbLiveMetrics,
   getMariadbRawStats,
   hasCachedMariadbSize,
+  pruneMariadbPools,
   type MariadbLiveMetrics,
 } from './mariadb.js';
 
@@ -3224,7 +3226,16 @@ async function pollOnce(): Promise<void> {
   try {
     // Direct-mode services only: agent-mode services push their metrics to the
     // ingest endpoint instead of robin-admin reaching out (Phase 3 inversion).
-    const services = (await getEnabledMetricsFleetServices()).filter((service) => service.collectionMode !== 'agent');
+    // Native DSNs are encrypted at rest; use the decoded Fleet configuration.
+    const enabledServices = await getEnabledFleetServices();
+    // Agent-mode database services can still use native admin operations. Keep
+    // their clients too, but retire disabled, deleted or replaced endpoints.
+    pruneRedisClients(enabledServices.filter((service) => service.serviceType === 'redis'));
+    await Promise.all([
+      prunePostgresPools(enabledServices.filter((service) => service.serviceType === 'postgres')),
+      pruneMariadbPools(enabledServices.filter((service) => service.serviceType === 'mariadb')),
+    ]);
+    const services = enabledServices.filter((service) => service.collectionMode !== 'agent');
     if (services.length === 0) {
       logger.debug('No enabled direct-mode fleet services to poll for metrics');
       return;

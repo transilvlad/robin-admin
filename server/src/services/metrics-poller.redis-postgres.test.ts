@@ -1,24 +1,37 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as connection from '../db/connection.js';
 import * as serviceMetrics from '../db/queries/service-metrics.js';
 import * as redisService from './redis.js';
 import * as postgresService from './postgres.js';
+import * as mariadbService from './mariadb.js';
+import { getConfig } from '../db/queries/config.js';
+import { getEnabledFleetServices } from '../db/queries/fleet-services.js';
 import {
   getLivePostgresMetrics,
   getLiveRedisMetrics,
   getPostgresMetricsHistory,
   getRedisMetricsHistory,
+  startMetricsPoller,
+  stopMetricsPoller,
 } from './metrics-poller.js';
 
 vi.mock('../db/connection.js');
 vi.mock('../db/queries/service-metrics.js');
+vi.mock('../db/queries/config.js');
+vi.mock('../db/queries/fleet-services.js');
 vi.mock('./redis.js', () => ({
   getRedisLiveMetrics: vi.fn(),
   getRedisRawStats: vi.fn(),
+  pruneRedisClients: vi.fn(),
 }));
 vi.mock('./postgres.js', () => ({
   getPostgresLiveMetrics: vi.fn(),
   getPostgresRawStats: vi.fn(),
+  prunePostgresPools: vi.fn(),
+}));
+vi.mock('./mariadb.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./mariadb.js')>(),
+  pruneMariadbPools: vi.fn(),
 }));
 
 const mockQuery = vi.mocked(connection.query);
@@ -26,6 +39,57 @@ const mockGetMetricsFleetServiceById = vi.mocked(serviceMetrics.getMetricsFleetS
 const mockGetPrimaryMetricsFleetService = vi.mocked(serviceMetrics.getPrimaryMetricsFleetService);
 const mockGetRedisLiveMetrics = vi.mocked(redisService.getRedisLiveMetrics);
 const mockGetPostgresLiveMetrics = vi.mocked(postgresService.getPostgresLiveMetrics);
+
+describe('database client retirement during polling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(redisService.pruneRedisClients).mockClear();
+    vi.mocked(postgresService.prunePostgresPools).mockClear();
+    vi.mocked(mariadbService.pruneMariadbPools).mockClear();
+    vi.mocked(getConfig).mockResolvedValue({ metricsPollIntervalMs: 300000 } as never);
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+  });
+
+  afterEach(async () => {
+    await stopMetricsPoller();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('prunes even after the last enabled service is disabled or removed', async () => {
+    vi.mocked(getEnabledFleetServices).mockResolvedValue([]);
+    startMetricsPoller();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(redisService.pruneRedisClients).toHaveBeenCalledWith([]);
+    expect(postgresService.prunePostgresPools).toHaveBeenCalledWith([]);
+    expect(mariadbService.pruneMariadbPools).toHaveBeenCalledWith([]);
+  });
+
+  it('retains agent-mode database clients used for native admin operations', async () => {
+    const services = [
+      { serviceType: 'redis', collectionMode: 'agent', metricsUrl: 'redis://cache:6379' },
+      { serviceType: 'postgres', collectionMode: 'agent', metricsUrl: 'postgresql://db/app' },
+      { serviceType: 'mariadb', collectionMode: 'agent', metricsUrl: 'mysql://db/app' },
+    ];
+    vi.mocked(getEnabledFleetServices).mockResolvedValue(services as never);
+    vi.mocked(serviceMetrics.getEnabledMetricsFleetServices).mockClear();
+    startMetricsPoller();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(redisService.pruneRedisClients).toHaveBeenCalledWith([services[0]]);
+    expect(postgresService.prunePostgresPools).toHaveBeenCalledWith([services[1]]);
+    expect(mariadbService.pruneMariadbPools).toHaveBeenCalledWith([services[2]]);
+    expect(serviceMetrics.getEnabledMetricsFleetServices).not.toHaveBeenCalled();
+  });
+
+  it('does not retire clients when the enabled-service lookup fails', async () => {
+    vi.mocked(getEnabledFleetServices).mockRejectedValue(new Error('database unavailable'));
+    startMetricsPoller();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(redisService.pruneRedisClients).not.toHaveBeenCalled();
+    expect(postgresService.prunePostgresPools).not.toHaveBeenCalled();
+    expect(mariadbService.pruneMariadbPools).not.toHaveBeenCalled();
+  });
+});
 
 function buildRedisHistoryRow() {
   return {

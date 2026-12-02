@@ -51,19 +51,32 @@ function getPoolForDsn(dsn: string): pg.Pool {
   return pool;
 }
 
+async function closePostgresPool(pool: pg.Pool): Promise<void> {
+  try {
+    await pool.end();
+  } catch (error) {
+    logger.warn('Postgres admin pool close failed', { error: (error as Error).message });
+  }
+}
+
+/** Drain pools no longer used by any enabled service, retaining shared DSNs. */
+export async function prunePostgresPools(services: ReadonlyArray<{ metricsUrl: string | null }>): Promise<void> {
+  const activeDsns = new Set(services.map(resolvePostgresDsn).filter((dsn) => dsn !== null));
+  const retired: pg.Pool[] = [];
+  for (const [dsn, pool] of poolCache) {
+    if (!activeDsns.has(dsn)) {
+      poolCache.delete(dsn);
+      retired.push(pool);
+    }
+  }
+  await Promise.all(retired.map(closePostgresPool));
+}
+
 /** Close and forget every cached Postgres admin pool (graceful server shutdown). */
 export async function closePostgresPools(): Promise<void> {
   const pools = Array.from(poolCache.values());
   poolCache.clear();
-  await Promise.all(
-    pools.map(async (pool) => {
-      try {
-        await pool.end();
-      } catch (error) {
-        logger.warn('Postgres admin pool close failed', { error: (error as Error).message });
-      }
-    })
-  );
+  await Promise.all(pools.map(closePostgresPool));
 }
 
 async function getResolvedService(serviceId: string) {
