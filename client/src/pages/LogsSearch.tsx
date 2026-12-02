@@ -13,8 +13,8 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { Spinner } from '../components/ui/Spinner';
 import { appIcons } from '../constants/appIcons';
 import { formatBytes } from '../utils/format';
-import type { FleetService, LogSearchResult, LogsSavedSearch, LogsStoreStatus } from '../types';
-import { resolveRange, writeTimeRange, type RangePreset, type TimeRange } from '../utils/telemetry';
+import type { FleetService, LogSearchResult, LogsSavedSearch, LogsSource, LogsStoreStatus } from '../types';
+import { formatSpan, resolveRange, writeTimeRange, type RangePreset, type TimeRange } from '../utils/telemetry';
 
 const LIMIT_OPTIONS = [100, 200, 500, 1000];
 const DEFAULT_LIMIT = 200;
@@ -40,7 +40,8 @@ export function LogsSearchPage() {
   const [sourceDraft, setSourceDraft] = useState(sourceName);
   const [services, setServices] = useState<FleetService[]>([]);
   const [servicesError, setServicesError] = useState('');
-  const [ingestedServices, setIngestedServices] = useState<{ serviceId: string; serviceType: string }[]>([]);
+  const [ingestedServices, setIngestedServices] = useState<LogsSource[]>([]);
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const [sourcesError, setSourcesError] = useState('');
   const [sourcesTruncated, setSourcesTruncated] = useState(false);
   const [status, setStatus] = useState<LogsStoreStatus | null>(null);
@@ -85,23 +86,6 @@ export function LogsSearchPage() {
 
   useEffect(() => {
     let cancelled = false;
-    // Discover independently of the current search: a quiet application must
-    // remain selectable even when its entries are outside the current results.
-    logsApi.listSources(30)
-      .then((response) => {
-        if (!cancelled) {
-          setIngestedServices(response.data?.sources ?? []);
-          setSourcesTruncated(response.data?.truncated ?? false);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setSourcesError(err instanceof Error ? err.message : 'Failed to load ingested services');
-      });
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
     logsApi.listSavedSearches()
       .then((response) => {
         if (!cancelled) setSavedSearches(response.data ?? []);
@@ -118,9 +102,11 @@ export function LogsSearchPage() {
   const readSearch = useCallback(async (signal: AbortSignal) => {
     const { start, end } = resolveRange(range);
     setIsLoading(true);
-    const [search, health] = await Promise.allSettled([
+    const [search, health, sources] = await Promise.allSettled([
       logsApi.search({ start, end, serviceIds: serviceId ? [serviceId] : undefined, sourceNames: sourceName ? [sourceName] : undefined, q: query, limit }),
       logsApi.status(),
+      // Keep quiet services selectable independently of the current filters.
+      logsApi.listSources(30),
     ]);
     if (signal.aborted) return false;
     if (search.status === 'fulfilled') {
@@ -131,6 +117,12 @@ export function LogsSearchPage() {
       setStatus(health.value.data ?? null);
       setStatusError('');
     } else setStatusError(health.reason instanceof Error ? health.reason.message : 'Logs store status is unavailable');
+    if (sources.status === 'fulfilled') {
+      setIngestedServices(sources.value.data?.sources ?? []);
+      setSourcesTruncated(sources.value.data?.truncated ?? false);
+      setSourcesLoaded(Boolean(sources.value.data));
+      setSourcesError('');
+    } else setSourcesError(sources.reason instanceof Error ? sources.reason.message : 'Failed to load ingested services');
     setIsLoading(false);
     return search.status === 'fulfilled' && health.status === 'fulfilled';
   }, [range, serviceId, sourceName, query, limit]);
@@ -153,6 +145,32 @@ export function LogsSearchPage() {
     return [...options.values()].sort((a, b) => a.serviceType.localeCompare(b.serviceType) || a.name.localeCompare(b.name));
   }, [services, ingestedServices, result]);
   const serviceNames = useMemo(() => new Map(sortedServices.map((s) => [s.serviceId, s.name])), [sortedServices]);
+  const observedServiceIds = useMemo(() => new Set([
+    ...ingestedServices.map((source) => source.serviceId),
+    ...(result?.rows ?? []).map((row) => row.serviceId),
+  ]), [ingestedServices, result]);
+  const serviceActivity = useMemo(() => {
+    const activity = new Map<string, number>();
+    for (const source of ingestedServices) {
+      const time = source.lastSeen ? Date.parse(source.lastSeen) : NaN;
+      if (Number.isFinite(time)) activity.set(source.serviceId, Math.max(time, activity.get(source.serviceId) ?? -Infinity));
+    }
+    for (const row of result?.rows ?? []) {
+      const time = Date.parse(row.time);
+      if (Number.isFinite(time)) activity.set(row.serviceId, Math.max(time, activity.get(row.serviceId) ?? -Infinity));
+    }
+    return activity;
+  }, [ingestedServices, result]);
+  const activityComplete = sourcesLoaded && !sourcesError && !sourcesTruncated;
+  const selectedLastSeen = serviceActivity.get(serviceId);
+  const latestOutsideRange = selectedLastSeen !== undefined && selectedLastSeen < resolveRange(range).start * 1000;
+
+  function activityLabel(id: string): string {
+    const time = serviceActivity.get(id);
+    if (time === undefined) return activityComplete && !observedServiceIds.has(id) ? ' · no logs in 30d' : '';
+    const seconds = Math.max(0, (Date.now() - time) / 1000);
+    return ` · last ${seconds < 60 ? 'just now' : `${formatSpan(seconds)} ago`}`;
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -265,7 +283,7 @@ export function LogsSearchPage() {
               <option value="">All services</option>
               {serviceId && !serviceNames.has(serviceId) && <option value={serviceId}>{serviceId}</option>}
               {sortedServices.map((service) => (
-                <option key={service.serviceId} value={service.serviceId}>{service.name} ({service.serviceType})</option>
+                <option key={service.serviceId} value={service.serviceId}>{service.name} ({service.serviceType}){activityLabel(service.serviceId)}</option>
               ))}
             </select>
           </label>
@@ -311,6 +329,13 @@ export function LogsSearchPage() {
             Search
           </Button>
         </div>
+        {serviceId && (
+          <p className="px-4 pb-3 text-xs text-gray-500 dark:text-gray-400" role="status">
+            {selectedLastSeen !== undefined
+              ? `Latest log: ${formatTime(new Date(selectedLastSeen).toISOString())}.${latestOutsideRange ? ' The latest log is outside the selected time range; widen the range to see it.' : ''}`
+              : activityComplete && !observedServiceIds.has(serviceId) ? 'No logs found for this service in the last 30 days. A registered service may be quiet or may not have log collection configured.' : 'Log activity information is unavailable for this service.'}
+          </p>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 bg-gray-50 px-4 py-2.5 dark:border-robin-gray-700 dark:bg-robin-gray-800/50">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm">
             <Bookmark className="h-4 w-4 text-gray-400" aria-hidden="true" />

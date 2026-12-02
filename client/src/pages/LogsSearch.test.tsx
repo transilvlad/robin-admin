@@ -144,7 +144,41 @@ describe('LogsSearchPage', () => {
     renderPage();
     expect(await screen.findByRole('option', { name: 'checkout-api (application)' })).toBeInTheDocument();
     expect(screen.getAllByRole('option', { name: 'checkout-api (application)' })).toHaveLength(1);
-    expect(screen.getAllByRole('option', { name: 'Suite Mailbox (dovecot)' })).toHaveLength(1);
+    expect(screen.getAllByRole('option', { name: /^Suite Mailbox \(dovecot\)/ })).toHaveLength(1);
+  });
+
+  it('uses the latest received time across streams and explains a quiet selected service', async () => {
+    listSources.mockResolvedValue({ data: { sources: [
+      { serviceId: 'suite-dovecot', serviceType: 'dovecot', lastSeen: new Date(Date.now() - 3 * 86400e3).toISOString() },
+      { serviceId: 'suite-dovecot', serviceType: 'dovecot', lastSeen: new Date(Date.now() - 2 * 86400e3).toISOString() },
+    ], truncated: false } });
+    renderPage('/logs?service=suite-dovecot&range=1h');
+    expect(await screen.findByRole('option', { name: 'Suite Mailbox (dovecot) · last 2d ago' })).toBeInTheDocument();
+    expect(screen.getByText(/The latest log is outside the selected time range; widen the range to see it/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(screen.queryByText(/The latest log is outside the selected time range/)).not.toBeInTheDocument());
+    expect(screen.getByText(/Latest log:/)).toBeInTheDocument();
+  });
+
+  it('distinguishes registered services without logs and updates activity on refresh', async () => {
+    renderPage('/logs?service=suite-dovecot');
+    expect(await screen.findByRole('option', { name: 'Suite Mailbox (dovecot) · no logs in 30d' })).toBeInTheDocument();
+    expect(screen.getByText(/may not have log collection configured/)).toBeInTheDocument();
+    listSources.mockResolvedValue({ data: { sources: [
+      { serviceId: 'suite-dovecot', serviceType: 'dovecot', lastSeen: new Date().toISOString() },
+    ], truncated: false } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh now' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh now' }));
+    expect(await screen.findByRole('option', { name: 'Suite Mailbox (dovecot) · last just now' })).toBeInTheDocument();
+    expect(screen.queryByText(/No logs found for this service/)).not.toBeInTheDocument();
+  });
+
+  it('does not claim a service has no logs when the source inventory is incomplete', async () => {
+    listSources.mockResolvedValue({ data: { sources: [], truncated: true } });
+    renderPage('/logs?service=suite-dovecot');
+    expect(await screen.findByText(/ingested service list is truncated/)).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Suite Mailbox (dovecot)' })).toBeInTheDocument();
+    expect(screen.queryByText(/No logs found for this service/)).not.toBeInTheDocument();
   });
 
   it('keeps Fleet filters usable when source discovery fails', async () => {
