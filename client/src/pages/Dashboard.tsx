@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback, type CSSProperties, type ReactNode } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -9,7 +12,6 @@ import {
   Inbox,
   ListTodo,
   Package,
-  RefreshCw,
   Repeat,
   Send,
   Shield,
@@ -196,7 +198,7 @@ export function DashboardPage() {
   };
   const [showCustomize, setShowCustomize] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('dashboard');
   const [error, setError] = useState('');
   const { features } = useFeatures();
   const { modules } = useModules();
@@ -207,56 +209,39 @@ export function DashboardPage() {
     && moduleEntry.runtimeAvailable
   ));
 
-  const fetchStats = useCallback(async (showRefreshing = false) => {
-    if (showRefreshing) setIsRefreshing(true);
-    try {
-      const [statsRes, fleetRes] = await Promise.all([
-        dashboardApi.getStats(),
-        features.fleet ? dashboardApi.getFleet() : Promise.resolve({ data: null }),
-      ]);
-      setStats(statsRes.data ?? null);
-      setFleet(fleetRes.data ?? null);
-      setError('');
-    } catch {
-      setError('Failed to load dashboard statistics');
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-
-    dashboardApi.getPreferences().then((r) => {
-      setHidden(new Set(r.data?.hidden ?? []));
-      setShowSetup(r.data?.setupGuide === true);
-    }).catch(() => {});
-    if (features.monitoring) {
-      monitoringApi.summary().then((r) => setMonitoring(r.data ?? null)).catch(() => setMonitoring(null));
-    } else {
-      setMonitoring(null);
-    }
-    if (features.telemetry) {
-      telemetryApi.sources().then((r) => setTelemetrySources(r.data ?? null)).catch(() => setTelemetrySources(null));
-    } else {
-      setTelemetrySources(null);
-    }
-    if (features.reporting) {
-      reportingApi.getOverview().then((r) => setOverview(r.data ?? null)).catch(() => {});
-      dashboardReportingApi.get().then((r) => setReporting((r.data as DashboardReportingData) ?? null)).catch(() => {});
-    } else {
-      setOverview(null);
-      setReporting(null);
-    }
-    if (sheriffAvailable) {
-      modulesApi.getBackendOverview('robin-sheriff')
-        .then((r) => setSheriffOverview(r.data ?? null))
-        .catch(() => setSheriffOverview(null));
-    } else {
-      setSheriffOverview(null);
-    }
-  }, [features.fleet, features.monitoring, features.reporting, features.telemetry, sheriffAvailable]);
-
   useEffect(() => {
-    void fetchStats();
-  }, [fetchStats]);
+    let cancelled = false;
+    dashboardApi.getPreferences().then(response => {
+      if (cancelled) return;
+      setHidden(new Set(response.data?.hidden ?? []));
+      setShowSetup(response.data?.setupGuide === true);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  const readStats = useCallback(async (signal: AbortSignal) => {
+    let failed = false;
+    const read = async <T,>(get: Promise<T>, publish: (result: T) => void) => {
+      try {
+        const result = await get;
+        if (!signal.aborted) publish(result);
+      } catch { failed = true; }
+    };
+    await Promise.all([
+      read(dashboardApi.getStats(), result => setStats(result.data ?? null)),
+      features.fleet ? read(dashboardApi.getFleet(), result => setFleet(result.data ?? null)) : Promise.resolve(setFleet(null)),
+      features.monitoring ? read(monitoringApi.summary(), result => setMonitoring(result.data ?? null)) : Promise.resolve(setMonitoring(null)),
+      features.telemetry ? read(telemetryApi.sources(), result => setTelemetrySources(result.data ?? null)) : Promise.resolve(setTelemetrySources(null)),
+      features.reporting ? read(reportingApi.getOverview(), result => setOverview(result.data ?? null)) : Promise.resolve(setOverview(null)),
+      features.reporting ? read(dashboardReportingApi.get(), result => setReporting((result.data as DashboardReportingData) ?? null)) : Promise.resolve(setReporting(null)),
+      sheriffAvailable ? read(modulesApi.getBackendOverview('robin-sheriff'), result => setSheriffOverview(result.data ?? null)) : Promise.resolve(setSheriffOverview(null)),
+    ]);
+    if (signal.aborted) return false;
+    setError(failed ? 'Some dashboard data could not be refreshed. Previously loaded values are retained.' : '');
+    setIsLoading(false);
+    return !failed;
+  }, [features.fleet, features.monitoring, features.reporting, features.telemetry, sheriffAvailable]);
+  const { refresh: fetchStats, ...refreshState } = useRefresh(readStats, { intervalSeconds: refreshSeconds, paused: showCustomize });
 
   const toggleCard = async (id: string) => {
     const next = new Set(hidden);
@@ -565,10 +550,7 @@ export function DashboardPage() {
               <SlidersHorizontal className="h-4 w-4" />
               Customize
             </button>
-            <button onClick={() => void fetchStats(true)} disabled={isRefreshing} className="btn btn-secondary">
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              {isRefreshing ? 'Refreshing...' : 'Refresh'}
-            </button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void fetchStats()} />
           </div>
         )}
       />

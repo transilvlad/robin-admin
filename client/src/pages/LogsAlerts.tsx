@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, BellRing, Eye, Info, Pencil, RefreshCw, Settings, Trash2 } from 'lucide-react';
+import { AlertTriangle, BellRing, Eye, Info, Pencil, Settings, Trash2 } from 'lucide-react';
 import { ApiError, logsApi } from '../api/client';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Spinner } from '../components/ui/Spinner';
@@ -38,41 +41,25 @@ export function LogsAlertsPage() {
   const [loadError, setLoadError] = useState('');
   const [storeStatus, setStoreStatus] = useState<LogsStoreStatus | null>(null);
   const [statusError, setStatusError] = useState('');
-  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const busy = saving || previewing;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await logsApi.listAlertRules();
-      setRules(response.data ?? []);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('logs-alerts');
+  const readData = useCallback(async (signal: AbortSignal) => {
+    const [primary, secondary] = await Promise.allSettled([logsApi.listAlertRules(), logsApi.status()]);
+    if (signal.aborted) return false;
+    if (primary.status === 'fulfilled') {
+      setRules(primary.value.data ?? []);
       setLoadError('');
-    } catch (err) {
-      setLoadError(err instanceof ApiError ? err.message : 'Failed to load Logs alerts');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const loadStoreStatus = useCallback(async () => {
-    try {
-      const response = await logsApi.status();
-      setStoreStatus(response.data ?? null);
+    } else setLoadError(primary.reason instanceof Error ? primary.reason.message : 'Failed to refresh data');
+    if (secondary.status === 'fulfilled') {
+      setStoreStatus(secondary.value.data ?? null);
       setStatusError('');
-    } catch (err) {
-      setStoreStatus(null);
-      setStatusError(err instanceof ApiError ? err.message : 'Failed to load Logs health');
-    }
+    } else setStatusError(secondary.reason instanceof Error ? secondary.reason.message : 'Failed to refresh data');
+    return primary.status === 'fulfilled' && secondary.status === 'fulfilled';
   }, []);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { void loadStoreStatus(); }, [loadStoreStatus]);
-  useEffect(() => {
-    const timer = window.setInterval(() => { void load(); void loadStoreStatus(); }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [load, loadStoreStatus]);
+  const { refresh: load, ...refreshState } = useRefresh(readData, { intervalSeconds: refreshSeconds, paused: busy || editingId !== null || JSON.stringify(form) !== JSON.stringify(EMPTY_FORM) });
 
   function update<K extends keyof LogsAlertRuleInput>(key: K, value: LogsAlertRuleInput[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -117,7 +104,7 @@ export function LogsAlertsPage() {
       setEditingId(null);
       setPreview(null);
       setError('');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to save Logs alert');
     } finally {
@@ -134,7 +121,7 @@ export function LogsAlertsPage() {
         setEditingId(null);
         setForm(EMPTY_FORM);
       }
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete Logs alert');
     } finally {
@@ -196,7 +183,7 @@ export function LogsAlertsPage() {
       <section className="card overflow-hidden p-0" aria-label="Log alert rules">
         <div className="flex items-center justify-between gap-3 border-b border-gray-200 p-4 dark:border-gray-700">
           <div><h2 className="flex items-center gap-2 text-base font-semibold"><BellRing className="h-4 w-4 text-robin-orange" aria-hidden="true" />Rules</h2><p className="mt-1 text-sm text-gray-500 dark:text-gray-400">The evaluator runs once per minute; query failures are shown rather than treated as recovery.</p></div>
-          <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={loading} title="Refresh log alert rules" aria-label="Refresh log alert rules"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /></button>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
         </div>
         {!rules ? (!loadError && <div className="flex justify-center p-8"><Spinner label="Loading log alert rules" /></div>) : rules.length === 0 ? (
           <p className="p-6 text-sm text-gray-500 dark:text-gray-400">No log alert rules. Create one above to monitor a recurring filter.</p>

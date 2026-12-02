@@ -3,7 +3,11 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, Play, Trash2, RotateCcw } from 'lucide-react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Play, Trash2, RotateCcw } from 'lucide-react';
 import { queueApi, ApiError } from '../api/client';
 import { Table } from '../components/ui/Table';
 import { Button } from '../components/ui/Button';
@@ -56,32 +60,38 @@ export function QueuePage() {
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [success, setSuccess] = useState('');
 
-  const fetchQueue = useCallback(async () => {
-    setIsLoading(true);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('queue', 0);
+  const readQueue = useCallback(async (signal: AbortSignal) => {
     setError('');
     try {
-      const [response, stats] = await Promise.all([
+      const [response, stats] = await settleAll([
         queueApi.list(page, 50, {
           state: stateFilter || undefined,
           search: search || undefined,
         }),
         queueApi.getStats().catch(() => null),
       ]);
+      if (signal.aborted) return false;
       setItems(response.data ?? []);
-      setStateCounts(stats?.data?.byState ?? {});
+      if (stats) setStateCounts(stats.data?.byState ?? {});
       setTotalPages(response.pagination?.totalPages ?? 1);
       setTotal(response.pagination?.total ?? 0);
       setSelectedItems(new Set());
+      if (!stats) {
+        setError('Queue counts could not be refreshed.');
+        return false;
+      }
     } catch (err) {
+      if (signal.aborted) return false;
       setError('Failed to load queue');
+      return false;
     } finally {
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [page, search, stateFilter]);
 
-  useEffect(() => {
-    fetchQueue();
-  }, [fetchQueue]);
+  useEffect(() => { setIsLoading(true); }, [page, search, stateFilter]);
+  const { refresh: fetchQueue, ...refreshState } = useRefresh(readQueue, { intervalSeconds: refreshSeconds, paused: selectedItems.size > 0 });
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -101,7 +111,7 @@ export function QueuePage() {
     try {
       await work();
       setSuccess(`${label} requested`);
-      await fetchQueue();
+      await fetchQueue({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : `${label} failed`);
     }
@@ -272,10 +282,7 @@ export function QueuePage() {
               setPage(1);
             }}
           />
-          <Button variant="secondary" onClick={() => void fetchQueue()} disabled={isLoading}>
-            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void fetchQueue()} />
         </div>
 
         {canEdit && (

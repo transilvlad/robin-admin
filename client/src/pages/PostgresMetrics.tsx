@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import {
   Activity,
   BarChart3,
@@ -8,7 +12,6 @@ import {
   Gauge,
   HardDrive,
   Lock,
-  RefreshCw,
   Server,
   Table2,
   TrendingUp,
@@ -62,14 +65,15 @@ const TAB_NEEDS: Partial<Record<TabType, string>> = { activity: 'admin', locks: 
 export function PostgresMetricsPage() {
   const confirm = useConfirm();
   const { selectedPostgresService } = useServices();
-  const [tab, setTab] = useState<TabType>('overview');
+  const [tab, setTab] = useViewPreference<TabType>('postgres-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const permittedTabs = useMemo(() => TABS.filter((entry) => isAdmin || TAB_NEEDS[entry.id] !== 'admin'), [isAdmin]);
   const tabs = useCapableTabs(permittedTabs, TAB_NEEDS, selectedPostgresService?.serviceId, tab, setTab);
   // Operations run against the service directly, with robin-admin's admin connection.
   const canAdmin = useServiceCapabilities(selectedPostgresService?.serviceId).can('admin') && isAdmin;
-  const [window, setWindow] = useState<WindowType>('24h');
+  const [window, setWindow] = useViewPreference<WindowType>('postgres-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('postgres-metrics');
   const [stats, setStats] = useState<PostgresMetricsStats | null>(null);
   const [history, setHistory] = useState<PostgresMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
@@ -79,7 +83,6 @@ export function PostgresMetricsPage() {
   const [statements, setStatements] = useState<PostgresStatStatementRow[]>([]);
   const [statementsAvailable, setStatementsAvailable] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   // Keyed by `${op}:${target}` so only the button whose op is running shows the
@@ -88,7 +91,7 @@ export function PostgresMetricsPage() {
 
   const serviceId = selectedPostgresService?.serviceId;
 
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setStats(null);
       setHistory([]);
@@ -101,56 +104,59 @@ export function PostgresMetricsPage() {
       return;
     }
 
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
     try {
       setError('');
       if (tab === 'raw') {
-        setRawText(await postgresApi.getMetricsRaw(serviceId));
+        const value = await postgresApi.getMetricsRaw(serviceId);
+        if (signal.aborted) return false;
+        setRawText(value);
       } else if (tab === 'activity') {
         const response = await postgresApi.getActivity(serviceId);
+        if (signal.aborted) return false;
         setActivity(response.data ?? []);
       } else if (tab === 'locks') {
         const response = await postgresApi.getLocks(serviceId);
+        if (signal.aborted) return false;
         setLocks(response.data ?? []);
       } else if (tab === 'tables') {
         const response = await postgresApi.getTableSizes(serviceId);
+        if (signal.aborted) return false;
         setTables(response.data ?? []);
       } else if (tab === 'statements') {
         const response = await postgresApi.getStatStatements(serviceId);
+        if (signal.aborted) return false;
         setStatements(response.data?.rows ?? []);
         setStatementsAvailable(response.data?.available ?? true);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           postgresApi.getMetricsStats(serviceId),
           postgresApi.getMetricsHistory(serviceId, WINDOW_HOURS[window]),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load Postgres metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (tab !== 'overview') {
-      return undefined;
-    }
-    const interval = setInterval(() => {
-      void load(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setActivity([]);
+    setLocks([]);
+    setTables([]);
+    setStatements([]);
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds, paused: !!runningOp });
 
   const chartData = useMemo(() => downsampleData(history, 200), [history]);
   const chartLabels = useMemo(() => formatChartLabels(chartData.map((point) => point.timestamp), window), [chartData, window]);
@@ -177,7 +183,7 @@ export function PostgresMetricsPage() {
     try {
       const response = await postgresApi.cancelBackend(serviceId, pid);
       setSuccess(response.data?.cancelled ? `Cancel signal sent to PID ${pid}` : `PID ${pid} was not cancelled (it may have already completed)`);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to cancel backend');
     } finally {
@@ -195,7 +201,7 @@ export function PostgresMetricsPage() {
     try {
       const response = await postgresApi.terminateBackend(serviceId, pid);
       setSuccess(response.data?.terminated ? `PID ${pid} terminated` : `PID ${pid} was not terminated (it may have already completed)`);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to terminate backend');
     } finally {
@@ -214,7 +220,7 @@ export function PostgresMetricsPage() {
     try {
       const response = await postgresApi.vacuum(serviceId, table, analyze);
       setSuccess(response.data?.response ?? 'VACUUM requested');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to run VACUUM');
     } finally {
@@ -233,7 +239,7 @@ export function PostgresMetricsPage() {
     try {
       const response = await postgresApi.analyze(serviceId, table);
       setSuccess(response.data?.response ?? 'ANALYZE requested');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to run ANALYZE');
     } finally {
@@ -251,7 +257,7 @@ export function PostgresMetricsPage() {
     try {
       await postgresApi.resetStats(serviceId);
       setSuccess('Stats reset');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to reset stats');
     } finally {
@@ -299,10 +305,7 @@ export function PostgresMetricsPage() {
                 </button>
               ))}
             </div>
-            <Button variant="secondary" onClick={() => void load(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           </>
         )}
       />

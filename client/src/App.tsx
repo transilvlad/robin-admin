@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { ViewPreferenceScope } from './hooks/useViewPreference';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -120,7 +121,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" replace />;
   }
 
-  return <SessionQueryProvider key={user.uid}>{children}</SessionQueryProvider>;
+  return <SessionQueryProvider key={user.uid}><ViewPreferenceScope value={user.uid}>{children}</ViewPreferenceScope></SessionQueryProvider>;
 }
 
 /**

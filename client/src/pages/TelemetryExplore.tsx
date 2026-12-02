@@ -4,7 +4,10 @@
  * range live in the URL; recent queries are remembered in this browser.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { useTimeRangePreference, useRestoreViewParams } from '../hooks/useTimeRangePreference';
 import { useNavigate } from 'react-router-dom';
 import { useSearchParamsUpdater } from '../hooks/useSearchParamsUpdater';
 import { LayoutPanelTop, ListTree, Play, Plus, Trash2 } from 'lucide-react';
@@ -21,7 +24,7 @@ import { useCanEdit } from '../hooks/useAuth';
 import { sortSeries, summarize } from '../components/telemetry/chartData';
 import { appIcons } from '../constants/appIcons';
 import type { TelemetryRangeData, TelemetryUnit } from '../types/telemetry';
-import { formatTelemetryValue, parseTimeRange, REFRESH_OPTIONS, resolveRange, writeTimeRange, type TimeRange } from '../utils/telemetry';
+import { formatTelemetryValue, resolveRange, writeTimeRange, type TimeRange } from '../utils/telemetry';
 
 const UNITS: Array<{ value: TelemetryUnit; label: string }> = [
   { value: 'none', label: 'Number' },
@@ -103,14 +106,14 @@ function ExploreView() {
   const navigate = useNavigate();
   const canEdit = useCanEdit();
   const paramsKey = params.toString();
-  const range = useMemo(() => parseTimeRange(new URLSearchParams(paramsKey)), [paramsKey]);
+  const range = useTimeRangePreference('telemetry-explore', params, { kind: 'relative', preset: '6h' });
   const queriesKey = JSON.stringify(new URLSearchParams(paramsKey).getAll('q').filter((query) => query.trim()).slice(0, LETTERS.length));
   const queries = useMemo(() => JSON.parse(queriesKey) as string[], [queriesKey]);
   const unitParam = params.get('unit') as TelemetryUnit | null;
   const unit = UNITS.some((option) => option.value === unitParam) ? unitParam! : 'none';
-  const refreshParam = Number(params.get('refresh'));
-  const refreshSeconds = REFRESH_OPTIONS.some((option) => option.value === refreshParam) ? refreshParam : 0;
+  const [refreshSeconds] = useRefreshPreference('telemetry-explore', 0, params.has('refresh') ? Number(params.get('refresh')) : undefined);
 
+  useRestoreViewParams(params, update, range, refreshSeconds);
   const [drafts, setDrafts] = useState<string[]>(queries.length > 0 ? queries : ['']);
   const [focused, setFocused] = useState(0);
   const [metricNames, setMetricNames] = useState<string[]>([]);
@@ -119,7 +122,6 @@ function ExploreView() {
   const [error, setError] = useState<string | null>(null);
   const sourceName = params.get('source');
   const [loading, setLoading] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
   const [view, setView] = useState<'chart' | 'table'>('chart');
   const [showBrowser, setShowBrowser] = useState(false);
   const [history, setHistory] = useState<string[][]>(loadHistory);
@@ -127,7 +129,6 @@ function ExploreView() {
   const editors = useRef<Array<HTMLTextAreaElement | null>>([]);
   // Editors the user has placed a cursor in; others get selectors appended.
   const touched = useRef(new Set<HTMLTextAreaElement>());
-
 
   // The editors follow the URL when it changes underneath them (history, links).
   useEffect(() => {
@@ -150,50 +151,31 @@ function ExploreView() {
     setDrafts(queries.length > 0 ? queries : ['']);
   }, [queries]);
 
-  useEffect(() => {
-    let cancelled = false;
-    setMetricNames([]); setMetricsError(null);
-    telemetryApi.labelValues('__name__', resolveRange(range))
-      .then((response) => { if (!cancelled) setMetricNames(response.data ?? []); })
-      .catch((err: unknown) => { if (!cancelled) setMetricsError(err instanceof ApiError ? err.message : 'Metric suggestions unavailable'); });
-    return () => { cancelled = true; };
-  }, [range, refreshKey]);
-
-  useEffect(() => {
-    if (queries.length === 0) {
-      setData(null);
-      setError(null);
-      return undefined;
-    }
-    let cancelled = false;
+  const readQueries = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
-    runQueries(queries, resolveRange(range))
-      .then((result) => {
-        if (cancelled) return;
-        setData(result);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Query failed');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [queries, range, refreshKey]);
-
-  useEffect(() => {
-    if (!refreshSeconds || range.kind === 'absolute') return undefined;
-    const timer = setInterval(() => setRefreshKey((key) => key + 1), refreshSeconds * 1000);
-    return () => clearInterval(timer);
-  }, [refreshSeconds, range.kind]);
+    const [result, names] = await Promise.allSettled([
+      queries.length ? runQueries(queries, resolveRange(range)) : Promise.resolve(null),
+      telemetryApi.labelValues('__name__', resolveRange(range)),
+    ]);
+    if (signal.aborted) return false;
+    if (result.status === 'fulfilled') {
+      setData(result.value);
+      setError(null);
+    } else setError(result.reason instanceof Error ? result.reason.message : 'Query failed');
+    if (names.status === 'fulfilled') {
+      setMetricNames(names.value.data ?? []);
+      setMetricsError(null);
+    } else setMetricsError(names.reason instanceof ApiError ? names.reason.message : 'Metric suggestions unavailable');
+    setLoading(false);
+    return result.status === 'fulfilled' && names.status === 'fulfilled';
+  }, [queries, range]);
+  const { refresh, ...refreshState } = useRefresh(readQueries, { intervalSeconds: refreshSeconds, paused: range.kind === 'absolute' || JSON.stringify(drafts.map(draft => draft.trim()).filter(Boolean)) !== queriesKey });
+  useEffect(() => { setData(null); }, [queries, range]);
 
   const run = () => {
     const list = drafts.map((draft) => draft.trim()).filter(Boolean);
     if (list.length > 0) setHistory(remember(list));
-    if (JSON.stringify(list) === queriesKey) setRefreshKey((key) => key + 1);
+    if (JSON.stringify(list) === queriesKey) void refresh();
     else update((next) => setQueries(next, list));
   };
 
@@ -211,7 +193,7 @@ function ExploreView() {
 
   const setRange = (next: TimeRange) => update((current) => writeTimeRange(current, next, true));
   // Stable between renders so the label browser keeps its selection while results arrive.
-  const span = useMemo(() => resolveRange(range), [range, refreshKey]);
+  const span = useMemo(() => resolveRange(range), [range, refreshState.lastUpdated]);
   const summaries = data?.series.map((series) => summarize(series.values)) ?? [];
 
   return (
@@ -316,11 +298,9 @@ function ExploreView() {
           range={range}
           onRangeChange={setRange}
           refreshSeconds={refreshSeconds}
-          onRefreshSecondsChange={(seconds) => update((next) => {
-            if (seconds) next.set('refresh', String(seconds));
-            else next.delete('refresh');
-          })}
-          onRefresh={() => setRefreshKey((key) => key + 1)}
+          {...refreshState}
+          onRefreshSecondsChange={(seconds) => update((p) => p.set('refresh', String(seconds)))}
+          onRefresh={() => void refresh()}
         />
         <div className="flex items-center gap-3">
           {data && (
@@ -338,9 +318,8 @@ function ExploreView() {
       </div>
 
       <div className="card p-4">
-        {error ? (
-          <p role="alert" className="py-6 text-center text-sm text-red-600 dark:text-red-400">{error}</p>
-        ) : loading && !data ? (
+        {error && <p role="alert" className="py-2 text-center text-sm text-red-600 dark:text-red-400">{error}{data ? ' · Showing previous results' : ''}</p>}
+        {loading && !data ? (
           <div className="flex justify-center py-16"><Spinner label="Running query" /></div>
         ) : !data ? (
           <p className="py-12 text-center text-sm text-gray-500 dark:text-gray-400">Enter a PromQL query to chart it.</p>

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link } from 'react-router-dom';
-import { CalendarClock, CircleAlert, CircleCheck, KeyRound, RadioTower, RefreshCw, Settings } from 'lucide-react';
+import { CalendarClock, CircleAlert, CircleCheck, KeyRound, RadioTower, Settings } from 'lucide-react';
 import { ApiError, telemetryApi } from '../api/client';
 import { MetricCard } from '../components/ui/MetricCard';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -45,30 +48,20 @@ function SourcesView() {
   const isAdmin = useIsAdmin();
   const [data, setData] = useState<TelemetrySources | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const busy = useRef(false);
-  const load = useCallback(async () => {
-    if (busy.current) return;
-    busy.current = true;
-    setLoading(true);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('telemetry-sources', 300);
+  const readData = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await telemetryApi.sources();
+      if (signal.aborted) return false;
       setData(response.data ?? null);
       setError(null);
     } catch (err) {
+      if (signal.aborted) return false;
       setError(err instanceof ApiError ? err.message : 'Failed to list sources');
-    } finally {
-      busy.current = false;
-      setLoading(false);
+      return false;
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
-  const refreshSeconds = data?.refreshSeconds;
-  useEffect(() => {
-    if (!refreshSeconds) return;
-    const timer = window.setInterval(() => void load(), refreshSeconds * 1000);
-    return () => window.clearInterval(timer);
-  }, [load, refreshSeconds]);
+  const { refresh: load, ...refreshState } = useRefresh(readData, { intervalSeconds: refreshSeconds });
   const silent = data?.sources.filter(source => source.silent).length ?? 0;
   return (
     <div className="space-y-6">
@@ -83,7 +76,7 @@ function SourcesView() {
           <div><h2 className="flex items-center gap-2 text-base font-semibold"><RadioTower aria-hidden="true" className="h-4 w-4 text-robin-orange" />Sources</h2>
             {data && <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{data.sources.length - silent} reporting, {silent} silent. Discovery window: {data.sourceWindowDays} days. Silent after {formatSpan(data.silentAfterSeconds)}.</p>}
           </div>
-          <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={loading} title="Refresh sources" aria-label="Refresh sources"><RefreshCw className="h-4 w-4" aria-hidden="true" /></button>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
         </div>
         {error && <p role="alert" className="px-4 pt-4 text-sm text-red-600 dark:text-red-400">{error}</p>}
         {!data ? (!error && <div className="flex justify-center p-8"><Spinner label="Loading sources" /></div>) : data.sources.length === 0 ? (

@@ -5,7 +5,10 @@
  * time-series charts and current service health.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import {
   Activity,
   AlertTriangle,
@@ -26,7 +29,6 @@ import {
 } from 'lucide-react';
 import { metricsApi } from '../api/client';
 import { useServices } from '../context/ServiceContext';
-import { Button } from '../components/ui/Button';
 import { MetricValue } from '../components/ui/MetricCard';
 import { MetricTabs, type MetricTab } from '../components/ui/MetricTabs';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -57,28 +59,6 @@ const TABS: readonly MetricTab<TabType>[] = [
 
 // Tabs the selected service's setup must support.
 const TAB_NEEDS: Partial<Record<TabType, string>> = { raw: 'raw' };
-
-// LocalStorage keys
-const STORAGE_KEYS = {
-  window: 'metrics-window',
-  tab: 'metrics-tab',
-  sections: 'metrics-sections',
-};
-
-function loadState<T>(key: string, defaultValue: T): T {
-  try {
-    const stored = localStorage.getItem(key);
-    return stored ? JSON.parse(stored) : defaultValue;
-  } catch {
-    return defaultValue;
-  }
-}
-
-function saveState<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {}
-}
 
 function formatCompact(n: number): string {
   if (n >= 1000000) return `${formatMetricNumber(n / 1000000)}M`;
@@ -247,19 +227,15 @@ const DEFAULT_SECTIONS: Record<string, boolean> = {
 
 export function MetricsPage() {
   const { selectedRobinService } = useServices();
-  const [tab, setTab] = useState<TabType>(() => loadState(STORAGE_KEYS.tab, 'overview'));
+  const [tab, setTab] = useViewPreference<TabType>('robin-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
   const tabs = useCapableTabs(TABS, TAB_NEEDS, selectedRobinService?.serviceId, tab, setTab);
-  const [window, setWindow] = useState<WindowType>(() => loadState(STORAGE_KEYS.window, '24h'));
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => loadState(STORAGE_KEYS.sections, DEFAULT_SECTIONS));
+  const [window, setWindow] = useViewPreference<WindowType>('robin-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [openSections, setOpenSections] = useViewPreference<Record<string, boolean>>('robin-metrics.sections', DEFAULT_SECTIONS, (value): value is Record<string, boolean> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(entry => typeof entry === 'boolean'));
   const [history, setHistory] = useState<MetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState(true);
-
-  useEffect(() => { saveState(STORAGE_KEYS.tab, tab); }, [tab]);
-  useEffect(() => { saveState(STORAGE_KEYS.window, window); }, [window]);
-  useEffect(() => { saveState(STORAGE_KEYS.sections, openSections); }, [openSections]);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('robin-metrics');
 
   const toggleSection = useCallback((id: string) => {
     setOpenSections(prev => ({ ...prev, [id]: !prev[id] }));
@@ -300,30 +276,28 @@ export function MetricsPage() {
     return (latestData.jvmMemoryUsed / latestData.jvmMemoryMax) * 100;
   }, [latestData]);
 
-  const fetchData = useCallback(async () => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     try {
       setError('');
       if (tab === 'raw') {
         const text = await metricsApi.getRaw(selectedRobinService?.serviceId);
+        if (signal.aborted) return false;
         setRawText(text);
       } else {
         const historyRes = await metricsApi.getHistory(WINDOW_HOURS[window], selectedRobinService?.serviceId);
+        if (signal.aborted) return false;
         setHistory(historyRes.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to fetch metrics');
+      return false;
     } finally {
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [tab, window, selectedRobinService?.serviceId]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
-
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(fetchData, 60000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchData]);
+  const { refresh: fetchData, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds });
 
   // Build chart series
   const throughputSeries: DataSeries[] = useMemo(() => {
@@ -389,14 +363,7 @@ export function MetricsPage() {
         actions={
           <>
             <PageServiceSelector  capability="metrics" />
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} className="h-4 w-4 rounded-sm accent-robin-orange" />
-              Auto-refresh
-            </label>
-            <Button variant="secondary" onClick={fetchData} disabled={isLoading}>
-              <RefreshCw className={`w-4 h-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void fetchData()} />
           </>
         }
       />

@@ -7,6 +7,9 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { useTimeRangePreference, useRestoreViewParams } from '../hooks/useTimeRangePreference';
 import { useNavigate } from 'react-router-dom';
 import { useSearchParamsUpdater } from '../hooks/useSearchParamsUpdater';
 import { Copy, Download, FolderCog, History, OctagonAlert, Pencil, Plus, RotateCcw, Save, Settings2, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
@@ -40,10 +43,7 @@ import type {
 } from '../types/telemetry';
 import {
   DEFAULT_RANGE,
-  hasTimeRange,
-  parseTimeRange,
   readVariableValues,
-  REFRESH_OPTIONS,
   resolveRange,
   writeTimeRange,
   writeVariableValues,
@@ -108,6 +108,7 @@ function useVariables(input: {
       const values: TelemetryVariableValues = {};
       const options: Record<string, string[]> = {};
       for (const [index, variable] of variables.entries()) {
+        if (cancelled) return;
         const available = await load(variable, index, { ...values });
         options[variable.name] = available;
         const wanted = requested[variable.name] ?? [];
@@ -159,12 +160,9 @@ function DashboardView() {
   const dirty = editing && dashboard !== null && JSON.stringify(draft) !== JSON.stringify(contentOf(dashboard));
   // An explicit range or refresh in the URL wins over the dashboard's defaults.
   const defaultRange = content?.defaults?.range ?? DEFAULT_RANGE;
-  const range = useMemo(() => {
-    const urlParams = new URLSearchParams(paramsKey);
-    return hasTimeRange(urlParams) ? parseTimeRange(urlParams) : { kind: 'relative' as const, preset: defaultRange };
-  }, [paramsKey, defaultRange]);
-  const refreshParam = params.has('refresh') ? Number(params.get('refresh')) : content?.defaults?.refresh ?? 0;
-  const refreshSeconds = REFRESH_OPTIONS.some((option) => option.value === refreshParam) ? refreshParam : 0;
+  const range = useTimeRangePreference(`telemetry.${uid ?? 'default'}`, params, { kind: 'relative', preset: defaultRange });
+  const [refreshSeconds] = useRefreshPreference(`telemetry.${uid ?? 'default'}`, content?.defaults?.refresh ?? 0, params.has('refresh') ? Number(params.get('refresh')) : undefined);
+  useRestoreViewParams(params, updateParams, range, refreshSeconds, !!content && !editing);
   const timeWindow = useMemo(() => resolveRange(range, now), [range, now]);
   const [annotations, setAnnotations] = useState<TelemetryAnnotation[]>([]);
 
@@ -262,11 +260,8 @@ function DashboardView() {
     setRefreshKey((key) => key + 1);
   }, []);
 
-  useEffect(() => {
-    if (!refreshSeconds || range.kind === 'absolute' || editing) return undefined;
-    const timer = setInterval(refresh, refreshSeconds * 1000);
-    return () => clearInterval(timer);
-  }, [refreshSeconds, range.kind, refresh, editing]);
+  const tick = useCallback(async () => { refresh(); }, [refresh]);
+  useRefresh(tick, { intervalSeconds: refreshSeconds, paused: range.kind === 'absolute' || editing, refreshOnMount: false });
 
   useEffect(() => {
     setNow(nowSeconds());
@@ -595,6 +590,7 @@ function DashboardView() {
             range={range}
             onRangeChange={setRange}
             refreshSeconds={refreshSeconds}
+            paused={editing}
             onRefreshSecondsChange={(seconds) => updateParams((next) => next.set('refresh', String(seconds)))}
             onRefresh={refresh}
           />

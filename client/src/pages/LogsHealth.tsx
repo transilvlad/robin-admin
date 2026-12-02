@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link } from 'react-router-dom';
-import { Activity, AlertTriangle, ChevronDown, HardDrive, RefreshCw, RotateCcw, Rows3, Settings, Trash2 } from 'lucide-react';
+import { Activity, AlertTriangle, ChevronDown, HardDrive, RotateCcw, Rows3, Settings, Trash2 } from 'lucide-react';
 import { ApiError, logsApi } from '../api/client';
 import { MetricCard } from '../components/ui/MetricCard';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -24,7 +27,6 @@ function formatDate(value: string | null, empty: string): string {
 export function LogsHealthPage() {
   const [status, setStatus] = useState<LogsStoreStatus | null>(null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
   const [quarantine, setQuarantine] = useState<RejectedLogsBatch[]>([]);
   const [quarantineError, setQuarantineError] = useState('');
   const [quarantineBusy, setQuarantineBusy] = useState('');
@@ -32,35 +34,21 @@ export function LogsHealthPage() {
   const [batchEntries, setBatchEntries] = useState<Record<string, unknown>[] | null>(null);
   const inspectionRequest = useRef(0);
   const confirm = useConfirm();
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await logsApi.status();
-      setStatus(response.data ?? null);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('logs-health');
+  const readData = useCallback(async (signal: AbortSignal) => {
+    const [primary, secondary] = await Promise.allSettled([logsApi.status(), logsApi.listQuarantined()]);
+    if (signal.aborted) return false;
+    if (primary.status === 'fulfilled') {
+      setStatus(primary.value.data ?? null);
       setError('');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to load Logs health');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const loadQuarantine = useCallback(async () => {
-    try {
-      const response = await logsApi.listQuarantined();
-      setQuarantine(response.data ?? []);
+    } else setError(primary.reason instanceof Error ? primary.reason.message : 'Failed to refresh data');
+    if (secondary.status === 'fulfilled') {
+      setQuarantine(secondary.value.data ?? []);
       setQuarantineError('');
-    } catch (err) {
-      setQuarantineError(err instanceof ApiError ? err.message : 'Failed to load quarantined batches');
-    }
+    } else setQuarantineError(secondary.reason instanceof Error ? secondary.reason.message : 'Failed to refresh data');
+    return primary.status === 'fulfilled' && secondary.status === 'fulfilled';
   }, []);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { void loadQuarantine(); }, [loadQuarantine]);
-  useEffect(() => {
-    const timer = window.setInterval(() => { void load(); void loadQuarantine(); }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [load, loadQuarantine]);
+  const { refresh: load, ...refreshState } = useRefresh(readData, { intervalSeconds: refreshSeconds, paused: !!quarantineBusy || !!selectedBatch });
   useEffect(() => () => { inspectionRequest.current += 1; }, []);
 
   const usagePercent = status?.storageBytes !== null && status?.storageBytes !== undefined
@@ -114,7 +102,7 @@ export function LogsHealthPage() {
     setQuarantineBusy(batch.id);
     try {
       await logsApi.retryQuarantined(batch.id);
-      await Promise.all([load(), loadQuarantine()]);
+      await load({ afterPending: true });
     } catch (err) {
       setQuarantineError(err instanceof ApiError ? err.message : 'Failed to retry quarantined batch');
     } finally {
@@ -130,7 +118,7 @@ export function LogsHealthPage() {
       inspectionRequest.current += 1;
       setSelectedBatch(null);
       setBatchEntries(null);
-      await Promise.all([load(), loadQuarantine()]);
+      await load({ afterPending: true });
     } catch (err) {
       setQuarantineError(err instanceof ApiError ? err.message : 'Failed to discard quarantined batch');
     } finally {
@@ -141,7 +129,7 @@ export function LogsHealthPage() {
   return (
     <div className="space-y-6">
       <PageHeader icon={appIcons.metrics} title="Logs health" description="VictoriaLogs availability, stored data, ingestion, and Robin Admin's ingestion queue." actions={<div className="flex gap-2">
-        <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={loading} title="Refresh Logs health" aria-label="Refresh Logs health"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /></button>
+        <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
         <Link className="btn btn-secondary" to="/administration/logs" title="Logs settings" aria-label="Logs settings"><Settings className="h-4 w-4" aria-hidden="true" /></Link>
       </div>} />
       {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}

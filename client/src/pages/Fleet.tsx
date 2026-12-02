@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link } from 'react-router-dom';
 import {
   ChartLine,
@@ -75,7 +79,7 @@ export function FleetPage() {
   const [services, setServices] = useState<FleetService[]>([]);
   const [healthStatus, setHealthStatus] = useState<Record<string, boolean | null>>({});
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('fleet-services');
   const [showModal, setShowModal] = useState(false);
   const [editingService, setEditingService] = useState<FleetService | null>(null);
   const [syncService, setSyncService] = useState<FleetService | null>(null);
@@ -87,47 +91,32 @@ export function FleetPage() {
 
   const isAdmin = user?.role === 'admin';
 
-  const loadServices = useCallback(async (showRefreshing = false) => {
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
+  const readServices = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await fleetServicesApi.list();
-      setServices(response.data ?? []);
-      setError('');
+      if (signal.aborted) return false;
+      const next = response.data ?? [];
+      setServices(next);
+      const health = await settleAll(next.map(async service => {
+        try {
+          const result = await fleetServicesApi.health(service.serviceId);
+          return [String(service.id), result.data?.healthy ?? false] as const;
+        } catch { return [String(service.id), null] as const; }
+      }));
+      if (signal.aborted) return false;
+      setHealthStatus(Object.fromEntries(health));
+      const failed = health.some(([, healthy]) => healthy === null);
+      setError(failed ? 'Some service health checks could not be refreshed.' : '');
+      return !failed;
     } catch (err) {
+      if (signal.aborted) return false;
       setError(err instanceof ApiError ? err.message : 'Failed to load fleet services');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, []);
-
-  const checkAllHealth = useCallback(async () => {
-    const nextHealth: Record<string, boolean | null> = {};
-    await Promise.all(services.map(async (service) => {
-      try {
-        const response = await fleetServicesApi.health(service.serviceId);
-        nextHealth[String(service.id)] = response.data?.healthy ?? false;
-      } catch {
-        nextHealth[String(service.id)] = false;
-      }
-    }));
-    setHealthStatus(nextHealth);
-  }, [services]);
-
-  useEffect(() => {
-    void loadServices();
-  }, [loadServices]);
-
-  useEffect(() => {
-    if (services.length > 0) {
-      void checkAllHealth();
-    } else {
-      setHealthStatus({});
-    }
-  }, [checkAllHealth, services]);
+  const { refresh: loadServices, ...refreshState } = useRefresh(readServices, { intervalSeconds: refreshSeconds, paused: showModal || !!syncService || isSaving });
 
   const filteredServices = useMemo(() => (
     services.filter((service) => {
@@ -187,7 +176,7 @@ export function FleetPage() {
 
     try {
       await fleetServicesApi.delete(service.serviceId);
-      await Promise.all([loadServices(), refreshServices(), refreshFeatures()]);
+      await Promise.all([loadServices({ afterPending: true }), refreshServices(), refreshFeatures()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete service');
     }
@@ -196,7 +185,7 @@ export function FleetPage() {
   const handleToggleEnabled = async (service: FleetService) => {
     try {
       await fleetServicesApi.update(service.serviceId, { enabled: !service.enabled });
-      await Promise.all([loadServices(), refreshServices(), refreshFeatures()]);
+      await Promise.all([loadServices({ afterPending: true }), refreshServices(), refreshFeatures()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to update service');
     }
@@ -240,7 +229,7 @@ export function FleetPage() {
       }
 
       setShowModal(false);
-      await Promise.all([loadServices(), refreshServices(), refreshFeatures()]);
+      await Promise.all([loadServices({ afterPending: true }), refreshServices(), refreshFeatures()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to save service');
     } finally {
@@ -264,10 +253,7 @@ export function FleetPage() {
         description="Manage Robin, Rspamd, ClamAV, Dovecot, Cyrus IMAP, Postfix, Redis, PostgreSQL, and MariaDB services from one registry. Navigation and page selectors follow the enabled fleet services here."
           actions={(
           <>
-            <Button variant="secondary" onClick={() => void checkAllHealth()}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Check health
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void loadServices()} />
             {isAdmin && (
               <Button onClick={openCreateModal}>
                 <Plus className="h-4 w-4" />

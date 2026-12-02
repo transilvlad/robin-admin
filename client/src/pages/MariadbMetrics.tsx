@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import {
   Activity,
   BarChart3,
@@ -8,7 +12,6 @@ import {
   Gauge,
   HardDrive,
   Lock,
-  RefreshCw,
   Server,
   Table2,
   TrendingUp,
@@ -68,14 +71,15 @@ export function MariadbMetricsPage() {
   const confirm = useConfirm();
   const { selectedMariadbService } = useServices();
   const serviceId = selectedMariadbService?.serviceId;
-  const [tab, setTab] = useState<TabType>('overview');
+  const [tab, setTab] = useViewPreference<TabType>('mariadb-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const permittedTabs = useMemo(() => TABS.filter((entry) => isAdmin || TAB_NEEDS[entry.id] !== 'admin'), [isAdmin]);
   const tabs = useCapableTabs(permittedTabs, TAB_NEEDS, serviceId, tab, setTab);
   // Operations run against the server directly, over robin-admin's admin connection.
   const canAdmin = useServiceCapabilities(serviceId).can('admin') && isAdmin;
-  const [window, setWindow] = useState<WindowType>('24h');
+  const [window, setWindow] = useViewPreference<WindowType>('mariadb-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('mariadb-metrics');
   const [stats, setStats] = useState<MariadbMetricsStats | null>(null);
   const [history, setHistory] = useState<MariadbMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
@@ -86,7 +90,6 @@ export function MariadbMetricsPage() {
   const [tables, setTables] = useState<MariadbTableRow[]>([]);
   const [statements, setStatements] = useState<MariadbStatementsResult>({ available: true, rows: [] });
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   // One operation at a time; only the button whose op is running spins.
@@ -95,55 +98,68 @@ export function MariadbMetricsPage() {
   // An operation's outcome belongs to the tab it ran on.
   useEffect(() => setSuccess(''), [tab, serviceId]);
 
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setIsLoading(false);
       return;
     }
-    if (showRefreshing) setIsRefreshing(true);
     try {
       setError('');
       if (tab === 'raw') {
-        setRawText(await mariadbApi.getMetricsRaw(serviceId));
+        const value = await mariadbApi.getMetricsRaw(serviceId);
+        if (signal.aborted) return false;
+        setRawText(value);
       } else if (tab === 'processes') {
-        setProcesses((await mariadbApi.getProcesses(serviceId)).data ?? []);
+        const value = (await mariadbApi.getProcesses(serviceId)).data ?? [];
+        if (signal.aborted) return false;
+        setProcesses(value);
       } else if (tab === 'transactions') {
-        setTransactions((await mariadbApi.getTransactions(serviceId)).data ?? []);
+        const value = (await mariadbApi.getTransactions(serviceId)).data ?? [];
+        if (signal.aborted) return false;
+        setTransactions(value);
       } else if (tab === 'schemas') {
-        const [schemaResponse, tableResponse] = await Promise.all([
+        const [schemaResponse, tableResponse] = await settleAll([
           mariadbApi.getSchemas(serviceId),
           mariadbApi.getTables(serviceId, schemaFilter || undefined),
         ]);
+        if (signal.aborted) return false;
         setSchemas(schemaResponse.data ?? []);
         setTables(tableResponse.data ?? []);
       } else if (tab === 'statements') {
-        setStatements((await mariadbApi.getStatements(serviceId)).data ?? { available: false, rows: [] });
+        const value = (await mariadbApi.getStatements(serviceId)).data ?? { available: false, rows: [] };
+        if (signal.aborted) return false;
+        setStatements(value);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           mariadbApi.getMetricsStats(serviceId),
           mariadbApi.getMetricsHistory(serviceId, WINDOW_HOURS[window]),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch (err) {
+      if (signal.aborted) return false;
       setError(err instanceof ApiError ? err.message : 'Failed to load MariaDB metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [schemaFilter, serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Overview and the lock view are worth watching live.
-  useEffect(() => {
-    if (tab !== 'overview' && tab !== 'transactions') return undefined;
-    const interval = setInterval(() => void load(true), tab === 'overview' ? 60000 : 10000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setProcesses([]);
+    setTransactions([]);
+    setSchemas([]);
+    setTables([]);
+    setStatements({ available: true, rows: [] });
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds, paused: !!runningOp });
 
   const chartData = useMemo(() => downsampleData(history, 200).filter((point) => point.reachable), [history]);
   const chartLabels = useMemo(() => formatChartLabels(chartData.map((point) => point.timestamp), window), [chartData, window]);
@@ -165,7 +181,7 @@ export function MariadbMetricsPage() {
     setSuccess('');
     try {
       setSuccess(await run());
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'The operation failed');
     } finally {
@@ -218,10 +234,7 @@ export function MariadbMetricsPage() {
                   </button>
                 ))}
               </div>
-              <Button variant="secondary" onClick={() => void load(true)}>
-                <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                Refresh
-              </Button>
+              <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
             </>
           )}
         </>

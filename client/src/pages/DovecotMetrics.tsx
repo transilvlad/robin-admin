@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BarChart3, FileText, Inbox, MonitorSmartphone, PieChart, RefreshCw, Server, Users } from 'lucide-react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Activity, BarChart3, FileText, Inbox, MonitorSmartphone, PieChart, Server, Users } from 'lucide-react';
 import { dovecotApi } from '../api/client';
 import { LineChart, downsampleData, formatChartLabels } from '../components/charts';
 import { DovecotQuotaPanel, DovecotSessionsPanel } from '../components/fleet/DovecotPanels';
 import { DovecotSharingPanel } from '../components/fleet/DovecotSharingPanel';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
-import { Button } from '../components/ui/Button';
 import { MetricCard } from '../components/ui/MetricCard';
 import { MetricTabs, type MetricTab } from '../components/ui/MetricTabs';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -40,13 +43,13 @@ const WINDOW_HOURS: Record<WindowType, number> = {
 
 export function DovecotMetricsPage() {
   const { selectedDovecotService } = useServices();
-  const [tab, setTab] = useState<TabType>('overview');
-  const [window, setWindow] = useState<WindowType>('24h');
+  const [tab, setTab] = useViewPreference<TabType>('dovecot-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
+  const [window, setWindow] = useViewPreference<WindowType>('dovecot-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('dovecot-metrics');
   const [stats, setStats] = useState<DovecotMetricsStats | null>(null);
   const [history, setHistory] = useState<DovecotMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const serviceId = selectedDovecotService?.serviceId;
@@ -55,7 +58,7 @@ export function DovecotMetricsPage() {
   // Session and user counts come from `doveadm who`; OpenMetrics has neither.
   const sessionCounts = can('sessions');
 
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setStats(null);
       setHistory([]);
@@ -64,45 +67,40 @@ export function DovecotMetricsPage() {
       return;
     }
 
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
     try {
       setError('');
       if (tab === 'sessions' || tab === 'quota' || tab === 'sharing') {
         return;
       } else if (tab === 'raw') {
-        setRawText(await dovecotApi.getMetricsRaw(serviceId));
+        const value = await dovecotApi.getMetricsRaw(serviceId);
+        if (signal.aborted) return false;
+        setRawText(value);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           dovecotApi.getMetricsStats(serviceId),
           dovecotApi.getMetricsHistory(serviceId, WINDOW_HOURS[window]),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load Dovecot metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (tab !== 'overview') {
-      return undefined;
-    }
-    const interval = setInterval(() => {
-      void load(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds, paused: tab !== 'overview' && tab !== 'raw' });
 
   const chartData = useMemo(() => {
     const samples = history.slice(1);
@@ -164,10 +162,7 @@ export function DovecotMetricsPage() {
                 </button>
               ))}
             </div>
-            <Button variant="secondary" onClick={() => void load(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            {(tab === 'overview' || tab === 'raw') && <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />}
           </>
         )}
       />

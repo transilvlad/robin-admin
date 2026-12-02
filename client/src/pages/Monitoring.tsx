@@ -1,6 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, CircleHelp, History, ListChecks, MapPin, Pause, PauseCircle, Play, Plus, RefreshCw, Search, Server, Settings, ShieldAlert, Trash2, Zap } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, CircleHelp, History, ListChecks, MapPin, Pause, PauseCircle, Play, Plus, Search, Server, Settings, ShieldAlert, Trash2, Zap } from 'lucide-react';
 import { ApiError, monitoringApi } from '../api/client';
 import { useConfirm } from '../context/ConfirmContext';
 import { Button } from '../components/ui/Button';
@@ -22,11 +25,8 @@ interface TargetForm { id: number | null; name: string; targetType: MonitoringTa
 type MonitoringTab = 'checks' | 'targets' | 'issues' | 'recent' | 'locations' | 'silences';
 type PageSize = 25 | 50 | 100;
 const PAGE_SIZE_OPTIONS: PageSize[] = [25, 50, 100];
-const STORAGE_KEYS = { tab: 'monitoring-tab' };
 const emptyTargetForm: TargetForm = { id: null, name: '', targetType: 'host', environment: 'production', description: '', enabled: true };
 function isMonitoringTab(value: unknown): value is MonitoringTab { return value === 'checks' || value === 'targets' || value === 'issues' || value === 'recent' || value === 'locations' || value === 'silences'; }
-function loadMonitoringTab(): MonitoringTab { try { const raw = localStorage.getItem(STORAGE_KEYS.tab); const parsed = raw ? JSON.parse(raw) : null; return isMonitoringTab(parsed) ? parsed : 'checks'; } catch { return 'checks'; } }
-function saveMonitoringTab(tab: MonitoringTab): void { try { localStorage.setItem(STORAGE_KEYS.tab, JSON.stringify(tab)); } catch {} }
 
 export function MonitoringPage() {
   const [params, setParams] = useSearchParams();
@@ -42,40 +42,45 @@ export function MonitoringPage() {
   const [pauseTarget, setPauseTarget] = useState<MonitoringCheck | null>(null);
   const [historyCheck, setHistoryCheck] = useState<MonitoringCheck | null>(null);
   const [pauseReason, setPauseReason] = useState('');
-  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [activeTab, setActiveTab] = useState<MonitoringTab>(() => linkedIssue ? 'issues' : loadMonitoringTab());
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('monitoring');
+  const [savedTab, setActiveTab] = useViewPreference<MonitoringTab>('monitoring.tab', 'checks', isMonitoringTab);
+  const activeTab = linkedIssue ? 'issues' : savedTab;
   const [checkPage, setCheckPage] = useState(1);
-  const [pageSize, setPageSize] = useState<PageSize>(25);
-  const [targetFilter, setTargetFilter] = useState('all');
-  const [environmentFilter, setEnvironmentFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<MonitoringStatus | 'all'>('all');
-  const [typeFilter, setTypeFilter] = useState<MonitoringCheckType | 'all'>('all');
-  const [pausedFilter, setPausedFilter] = useState<'all' | 'active' | 'paused'>('all');
-  const [targetSearch, setTargetSearch] = useState('');
-  const [targetEnvironmentFilter, setTargetEnvironmentFilter] = useState('all');
-  const [targetTypeFilter, setTargetTypeFilter] = useState<MonitoringTargetType | 'all'>('all');
-  const [targetEnabledFilter, setTargetEnabledFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
-  const [recentCheckFilter, setRecentCheckFilter] = useState('all');
-  const [recentStatusFilter, setRecentStatusFilter] = useState<MonitoringStatus | 'all'>('all');
-  const [recentTypeFilter, setRecentTypeFilter] = useState<MonitoringCheckType | 'all'>('all');
-  const [issueStatusFilter, setIssueStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
-  const [issueSeverityFilter, setIssueSeverityFilter] = useState<'all' | 'warning' | 'critical'>('all');
-  const [issueTargetFilter, setIssueTargetFilter] = useState('all');
-  const [issueCheckFilter, setIssueCheckFilter] = useState('all');
+  const [pageSize, setPageSize] = useViewPreference<PageSize>('monitoring.pageSize', 25, (value): value is PageSize => typeof value === 'number' && PAGE_SIZE_OPTIONS.includes(value as PageSize));
+  const [targetFilter, setTargetFilter] = useViewPreference('monitoring.targetFilter', 'all', (value): value is string => typeof value === 'string');
+  const [environmentFilter, setEnvironmentFilter] = useViewPreference('monitoring.environmentFilter', 'all', (value): value is string => typeof value === 'string');
+  const [statusFilter, setStatusFilter] = useViewPreference<MonitoringStatus | 'all'>('monitoring.statusFilter', 'all', (value): value is MonitoringStatus | 'all' => typeof value === 'string' && ['all', 'up', 'down', 'warning', 'unknown'].includes(value));
+  const [typeFilter, setTypeFilter] = useViewPreference<MonitoringCheckType | 'all'>('monitoring.typeFilter', 'all', (value): value is MonitoringCheckType | 'all' => typeof value === 'string' && ['all', 'http', 'tcp', 'dns', 'smtp', 'imap', 'push'].includes(value));
+  const [pausedFilter, setPausedFilter] = useViewPreference<'all' | 'active' | 'paused'>('monitoring.pausedFilter', 'all', (value): value is 'all' | 'active' | 'paused' => typeof value === 'string' && ['all', 'active', 'paused'].includes(value));
+  const [targetSearch, setTargetSearch] = useViewPreference<string>('monitoring.targetSearch', '', (value): value is string => typeof value === 'string');
+  const [targetEnvironmentFilter, setTargetEnvironmentFilter] = useViewPreference<string>('monitoring.targetEnvironmentFilter', 'all', (value): value is string => typeof value === 'string');
+  const [targetTypeFilter, setTargetTypeFilter] = useViewPreference<MonitoringTargetType | 'all'>('monitoring.targetTypeFilter', 'all', (value): value is MonitoringTargetType | 'all' => typeof value === 'string' && ['all', 'host', 'endpoint'].includes(value));
+  const [targetEnabledFilter, setTargetEnabledFilter] = useViewPreference<'all' | 'enabled' | 'disabled'>('monitoring.targetEnabledFilter', 'all', (value): value is 'all' | 'enabled' | 'disabled' => typeof value === 'string' && ['all', 'enabled', 'disabled'].includes(value));
+  const [recentCheckFilter, setRecentCheckFilter] = useViewPreference<string>('monitoring.recentCheckFilter', 'all', (value): value is string => typeof value === 'string');
+  const [recentStatusFilter, setRecentStatusFilter] = useViewPreference<MonitoringStatus | 'all'>('monitoring.recentStatusFilter', 'all', (value): value is MonitoringStatus | 'all' => typeof value === 'string' && ['all', 'up', 'down', 'warning', 'unknown'].includes(value));
+  const [recentTypeFilter, setRecentTypeFilter] = useViewPreference<MonitoringCheckType | 'all'>('monitoring.recentTypeFilter', 'all', (value): value is MonitoringCheckType | 'all' => typeof value === 'string' && ['all', 'http', 'tcp', 'dns', 'smtp', 'imap', 'push'].includes(value));
+  const [issueStatusFilter, setIssueStatusFilter] = useViewPreference<'all' | 'open' | 'closed'>('monitoring.issueStatusFilter', 'all', (value): value is 'all' | 'open' | 'closed' => typeof value === 'string' && ['all', 'open', 'closed'].includes(value));
+  const [issueSeverityFilter, setIssueSeverityFilter] = useViewPreference<'all' | 'warning' | 'critical'>('monitoring.issueSeverityFilter', 'all', (value): value is 'all' | 'warning' | 'critical' => typeof value === 'string' && ['all', 'warning', 'critical'].includes(value));
+  const [issueTargetFilter, setIssueTargetFilter] = useViewPreference<string>('monitoring.issueTargetFilter', 'all', (value): value is string => typeof value === 'string');
+  const [issueCheckFilter, setIssueCheckFilter] = useViewPreference<string>('monitoring.issueCheckFilter', 'all', (value): value is string => typeof value === 'string');
   const [expandedIssueTargets, setExpandedIssueTargets] = useState<Record<string, boolean>>({});
   const [expandedIssues, setExpandedIssues] = useState<Record<number, boolean>>(() => linkedIssue ? { [linkedIssue]: true } : {});
 
-  const load = useCallback(async (showSpinner = false) => {
-    if (showSpinner) setLoading(true); else setRefreshing(true);
-    try { const response = await monitoringApi.summary(); setSummary(response.data ?? null); setLastRefreshedAt(new Date()); setError(''); }
-    catch (err) { setError(err instanceof ApiError ? err.message : 'Failed to load monitoring'); }
-    finally { setLoading(false); setRefreshing(false); }
+  const readSummary = useCallback(async (signal: AbortSignal) => {
+    try {
+      const response = await monitoringApi.summary();
+      if (signal.aborted) return false;
+      setSummary(response.data ?? null);
+      setError('');
+    } catch (err) {
+      if (signal.aborted) return false;
+      setError(err instanceof ApiError ? err.message : 'Failed to load monitoring');
+      return false;
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
   }, []);
-  useEffect(() => { void load(true); }, [load]);
-  useEffect(() => { if (!autoRefresh) return undefined; const timer = window.setInterval(() => void load(false), 10_000); return () => window.clearInterval(timer); }, [autoRefresh, load]);
-  useEffect(() => { saveMonitoringTab(activeTab); }, [activeTab]);
+  const { refresh: load, ...refreshState } = useRefresh(readSummary, { intervalSeconds: refreshSeconds, paused: working || !!checkForm || !!targetForm || !!pauseTarget });
 
   const targets = summary?.targets ?? [];
   const checks = summary?.checks ?? [];
@@ -139,7 +144,7 @@ export function MonitoringPage() {
     { id: 'silences', label: 'Maintenance', icon: PauseCircle },
   ], [filteredChecks.length, filteredIssues.length, filteredObservations.length, filteredTargets.length]);  const run = async (successMessage: string, action: () => Promise<void>) => {
     setWorking(true); setError(''); setMessage('');
-    try { await action(); setMessage(successMessage); await load(false); }
+    try { await action(); setMessage(successMessage); await load({ afterPending: true }); }
     catch (err) { setError(err instanceof ApiError ? err.message : 'Action failed'); }
     finally { setWorking(false); }
   };
@@ -151,7 +156,7 @@ export function MonitoringPage() {
       const payload = checkPayload(checkForm);
       if (checkForm.id) await monitoringApi.updateCheck(checkForm.id, payload);
       else await monitoringApi.createCheck(payload);
-      setCheckForm(null); setMessage('Check saved'); await load(false);
+      setCheckForm(null); setMessage('Check saved'); await load({ afterPending: true });
     } finally { setWorking(false); }
   };
   const editTarget = (target: MonitoringTarget) => setTargetForm({ id: target.id, name: target.name, targetType: target.targetType, environment: target.environment, description: target.description ?? '', enabled: target.enabled });
@@ -169,12 +174,11 @@ export function MonitoringPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader icon={appIcons.monitoring} title="Monitoring" description={`External checks with independent issue history${lastRefreshedAt ? ` · refreshed ${formatTime(lastRefreshedAt)}` : ''}`} actions={(
+      <PageHeader icon={appIcons.monitoring} title="Monitoring" description="External checks with independent issue history" actions={(
         <div className="flex flex-wrap items-center gap-2">
-          <MonitoringConfigTransfer onImported={() => void load(false)} />
+          <MonitoringConfigTransfer onImported={() => void load({ afterPending: true })} />
           <Link className="btn btn-secondary" to="/administration/monitoring" aria-label="Monitoring settings" title="Monitoring settings"><Settings className="h-4 w-4" /></Link>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} className="h-4 w-4 rounded-sm accent-robin-orange" />Auto-refresh</label>
-          <Button variant="secondary" onClick={() => void load(false)}><RefreshCw aria-hidden="true" className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />Refresh</Button>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           <Button variant="secondary" onClick={() => setTargetForm(emptyTargetForm)}><Plus aria-hidden="true" className="h-4 w-4" />Target</Button>
           <Button onClick={() => setCheckForm(emptyCheckForm(defaultTargetId))} disabled={!targets.length}><Plus aria-hidden="true" className="h-4 w-4" />Check</Button>
         </div>
@@ -195,13 +199,16 @@ export function MonitoringPage() {
       </section>
 
       {openIssues.length > 0 && <OpenIssuesPanel issues={openIssues} />}
-      <MetricTabs tabs={tabs} activeTab={activeTab} onChange={setActiveTab} />
+      <MetricTabs tabs={tabs} activeTab={activeTab} onChange={tab => {
+        setActiveTab(tab);
+        if (linkedIssue && tab !== 'issues') setParams(previous => { const next = new URLSearchParams(previous); next.delete('issue'); return next; });
+      }} />
       {activeTab === 'issues' && linkedIssue && <Button variant="secondary" onClick={() => setParams(previous => {
         previous.delete('issue'); return previous;
       })}>Show all issues</Button>}
 
       {activeTab === 'locations' && <MonitoringLocations />}
-      {activeTab === 'silences' && <MonitoringSilences targets={targets} checks={checks} onChanged={() => void load(false)} />}
+      {activeTab === 'silences' && <MonitoringSilences targets={targets} checks={checks} onChanged={() => void load()} />}
       {activeTab === 'checks' && <ChecksFilter targets={targets} environments={environments} targetFilter={targetFilter} setTargetFilter={setTargetFilter} environmentFilter={environmentFilter} setEnvironmentFilter={setEnvironmentFilter} statusFilter={statusFilter} setStatusFilter={setStatusFilter} typeFilter={typeFilter} setTypeFilter={setTypeFilter} pausedFilter={pausedFilter} setPausedFilter={setPausedFilter} filtered={filteredChecks.length} total={checks.length} />}
       {activeTab === 'targets' && <TargetsFilter environments={environments} targetSearch={targetSearch} setTargetSearch={setTargetSearch} targetEnvironmentFilter={targetEnvironmentFilter} setTargetEnvironmentFilter={setTargetEnvironmentFilter} targetTypeFilter={targetTypeFilter} setTargetTypeFilter={setTargetTypeFilter} targetEnabledFilter={targetEnabledFilter} setTargetEnabledFilter={setTargetEnabledFilter} filtered={filteredTargets.length} total={targets.length} />}
       {activeTab === 'issues' && <IssuesFilter targets={targets} checks={checks} issueStatusFilter={issueStatusFilter} setIssueStatusFilter={setIssueStatusFilter} issueSeverityFilter={issueSeverityFilter} setIssueSeverityFilter={setIssueSeverityFilter} issueTargetFilter={issueTargetFilter} setIssueTargetFilter={setIssueTargetFilter} issueCheckFilter={issueCheckFilter} setIssueCheckFilter={setIssueCheckFilter} filtered={filteredIssues.length} total={issues.length} />}
@@ -282,7 +289,6 @@ function StatusBadge({ status }: { status: MonitoringStatus }) { const classes =
 function DeliveryStatusBadge({ status }: { status: MonitoringSummary['recentIssues'][number]['deliveries'][number]['status'] }) { const classes = { pending: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-200', processing: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-200', accepted: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-200', failed: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-200', cancelled: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-200', expired: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-200' }[status]; return <span className={`inline-flex rounded-full px-2.5 py-1 font-medium ${classes}`}>{status}</span>; }
 function Notice({ tone, children }: { tone: 'error' | 'success'; children: string }) { return <div className={`rounded-lg border p-3 text-sm ${tone === 'error' ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300' : 'border-green-200 bg-green-50 text-green-700 dark:border-green-800 dark:bg-green-900/20 dark:text-green-300'}`}>{children}</div>; }
 function formatDate(value: string): string { return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)); }
-function formatTime(value: Date): string { return new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }).format(value); }
 function formatDuration(start: string, end: string | null): string { const started = new Date(start).getTime(); const ended = end ? new Date(end).getTime() : Date.now(); const seconds = Math.max(0, Math.round((ended - started) / 1000)); if (seconds < 60) return `${seconds}s`; const minutes = Math.floor(seconds / 60); if (minutes < 60) return `${minutes}m`; const hours = Math.floor(minutes / 60); if (hours < 48) return `${hours}h ${minutes % 60}m`; const days = Math.floor(hours / 24); return `${days}d ${hours % 24}h`; }
 function issueDetailText(details: Record<string, unknown>): string { const error = typeof details.error === 'string' ? details.error : null; const latestError = typeof details.latestError === 'string' ? details.latestError : null; const recovery = typeof details.recovery === 'string' ? details.recovery : null; const manuallyClosed = details.manuallyClosedAsStale === true ? 'Closed as stale' : null; return error ?? latestError ?? recovery ?? manuallyClosed ?? formatDetails(details); }
 function formatDetails(details: Record<string, unknown>): string { const certDays = typeof details.certDaysRemaining === 'number' ? `${details.certDaysRemaining} cert days` : null; const statusCode = typeof details.statusCode === 'number' ? `HTTP ${details.statusCode}` : null; const banner = typeof details.banner === 'string' ? details.banner : null; const records = typeof details.recordCount === 'number' ? `${details.recordType} · ${details.recordCount} records` : null; const assertions = Array.isArray(details.assertions) ? details.assertions.filter((item) => item?.passed === false).map((item) => `Assertion ${item.index} failed`).join(', ') : null; return [statusCode, certDays, banner, records, assertions].filter(Boolean).join(' · ') || '-'; }

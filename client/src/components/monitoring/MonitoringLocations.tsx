@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useState, type FormEvent, type ReactNode } from 'react';
+import { useRefresh } from '../../hooks/useRefresh';
+import { useRefreshPreference } from '../../hooks/useViewPreference';
+import { RefreshControls } from '../ui/RefreshControls';
 import { Activity, Clock3, MapPin, Save, Wifi, WifiOff } from 'lucide-react';
 import { ApiError, monitoringApi } from '../../api/client';
 import { Button } from '../ui/Button';
@@ -18,30 +21,30 @@ export function MonitoringLocations() {
   const [concurrency, setConcurrency] = useState(4);
   const [drafts, setDrafts] = useState<Record<number, { name: string; region: string; concurrency: number }>>({});
 
-  const load = useCallback(async () => {
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('monitoring-locations', 300);
+  const readLocations = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await monitoringApi.listLocations();
+      if (signal.aborted) return false;
       setData(response.data ?? EMPTY);
       setError('');
     } catch (err) {
+      if (signal.aborted) return false;
       setError(err instanceof ApiError ? err.message : 'Failed to load monitoring locations');
+      return false;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  const { refresh: load, ...refreshState } = useRefresh(readLocations, { intervalSeconds: refreshSeconds, paused: working || !!agentId || Object.keys(drafts).length > 0 });
 
   const run = async (action: () => Promise<unknown>) => {
     setWorking(true);
     setError('');
     try {
       await action();
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Location update failed');
     } finally {
@@ -77,13 +80,14 @@ export function MonitoringLocations() {
       name: draft.name.trim(),
       region: draft.region.trim() || null,
       probeConcurrency: draft.concurrency,
-    }));
+    }).then(() => setDrafts(previous => { const next = { ...previous }; delete next[location.id]; return next; })));
   };
 
   if (loading) return <div className="flex justify-center py-10"><Spinner className="text-robin-orange" /></div>;
 
   return (
     <div className="space-y-4">
+      <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
       {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">{error}</div>}
       <form onSubmit={grant} className="card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_8rem_auto] lg:items-end">
         <label className="block text-sm font-medium text-gray-700 dark:text-gray-200">

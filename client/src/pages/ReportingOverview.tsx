@@ -11,7 +11,10 @@
  *     whether there genuinely were no problems.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link } from 'react-router-dom';
 import { BarChart3, Globe, Inbox, Server, ShieldAlert } from 'lucide-react';
 import { MetricCard } from '../components/ui/MetricCard';
@@ -44,13 +47,15 @@ export default function ReportingOverviewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const load = useCallback(async () => {
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('reporting-overview', 0);
+  const readOverview = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
       // One request serves the whole screen: the server folds sources and
       // domains once and returns the top of each.
       const overviewRes = await reportingApi.getOverview(query);
+      if (signal.aborted) return false;
       const data = overviewRes.data ?? null;
       setOverview(data);
       setAttention((data?.topSources ?? []).filter((s) => s.breakdown.actionableFailureVolume > 0));
@@ -58,15 +63,15 @@ export default function ReportingOverviewPage() {
         (data?.topDomains ?? []).filter((d) => d.breakdown.actionableFailureVolume > 0)
       );
     } catch (err) {
+      if (signal.aborted) return false;
       setError(err instanceof Error ? err.message : 'Failed to load reporting overview');
+      return false;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [query]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { refresh: load, ...refreshState } = useRefresh(readOverview, { intervalSeconds: refreshSeconds, paused: !!from || !!to });
 
   const timeframe = overview?.timeframe ?? null;
   const totals = overview?.totals ?? null;
@@ -80,6 +85,7 @@ export default function ReportingOverviewPage() {
       <PageHeader
         icon={BarChart3}
         title="Reporting overview"
+        actions={<RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />}
         description="What receivers told us about mail claiming to be from your domains, for one explicit window. Every figure below links to the list it was counted from."
       />
 

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BarChart3, FileText, Inbox, MonitorSmartphone, PieChart, RefreshCw, Server, Users } from 'lucide-react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Activity, BarChart3, FileText, Inbox, MonitorSmartphone, PieChart, Server, Users } from 'lucide-react';
 import { cyrusApi } from '../api/client';
 import { LineChart, downsampleData, formatChartLabels } from '../components/charts';
 import { CyrusQuotaPanel, CyrusSessionsPanel } from '../components/fleet/CyrusPanels';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
-import { Button } from '../components/ui/Button';
 import { MetricCard } from '../components/ui/MetricCard';
 import { MetricTabs, type MetricTab } from '../components/ui/MetricTabs';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -37,13 +40,13 @@ const WINDOW_HOURS: Record<WindowType, number> = {
 
 export function CyrusMetricsPage() {
   const { selectedCyrusService } = useServices();
-  const [tab, setTab] = useState<TabType>('overview');
-  const [window, setWindow] = useState<WindowType>('24h');
+  const [tab, setTab] = useViewPreference<TabType>('cyrus-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
+  const [window, setWindow] = useViewPreference<WindowType>('cyrus-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('cyrus-metrics');
   const [stats, setStats] = useState<CyrusMetricsStats | null>(null);
   const [history, setHistory] = useState<CyrusMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const serviceId = selectedCyrusService?.serviceId;
@@ -51,7 +54,7 @@ export function CyrusMetricsPage() {
   const tabs = useCapableTabs(TABS, TAB_NEEDS, serviceId, tab, setTab);
   const sessionCounts = can('sessions');
 
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setStats(null);
       setHistory([]);
@@ -60,45 +63,40 @@ export function CyrusMetricsPage() {
       return;
     }
 
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
     try {
       setError('');
       if (tab === 'sessions' || tab === 'quota') {
         return;
       } else if (tab === 'raw') {
-        setRawText(await cyrusApi.getMetricsRaw(serviceId));
+        const value = await cyrusApi.getMetricsRaw(serviceId);
+        if (signal.aborted) return false;
+        setRawText(value);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           cyrusApi.getMetricsStats(serviceId),
           cyrusApi.getMetricsHistory(serviceId, WINDOW_HOURS[window]),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load Cyrus metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (tab !== 'overview') {
-      return undefined;
-    }
-    const interval = setInterval(() => {
-      void load(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds, paused: tab !== 'overview' && tab !== 'raw' });
 
   const chartData = useMemo(() => {
     const samples = history.slice(1);
@@ -160,10 +158,7 @@ export function CyrusMetricsPage() {
                 </button>
               ))}
             </div>
-            <Button variant="secondary" onClick={() => void load(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            {(tab === 'overview' || tab === 'raw') && <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />}
           </>
         )}
       />

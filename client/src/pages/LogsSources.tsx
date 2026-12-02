@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link, useSearchParams } from 'react-router-dom';
-import { CalendarClock, CircleAlert, CircleCheck, KeyRound, PlugZap, RadioTower, RefreshCw, Settings } from 'lucide-react';
+import { CalendarClock, CircleAlert, CircleCheck, KeyRound, PlugZap, RadioTower, Settings } from 'lucide-react';
 import { ApiError, logsApi } from '../api/client';
 import { MetricCard } from '../components/ui/MetricCard';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -70,27 +73,20 @@ export function LogsSourcesPage() {
   const requestedWindow = Number(params.get('windowDays'));
   const windowDays = [1, 7, 30].includes(requestedWindow) ? requestedWindow : 7;
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const requestRef = useRef(0);
-  const load = useCallback(async () => {
-    const request = ++requestRef.current;
-    setLoading(true);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('logs-sources', 300);
+  const readData = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await logsApi.listSources(windowDays);
-      if (request !== requestRef.current) return;
+      if (signal.aborted) return false;
       setData(response.data ?? null);
       setError('');
     } catch (err) {
-      if (request === requestRef.current) setError(err instanceof ApiError ? err.message : 'Failed to load Logs sources');
-    } finally {
-      if (request === requestRef.current) setLoading(false);
+      if (signal.aborted) return false;
+      setError(err instanceof ApiError ? err.message : 'Failed to load Logs sources');
+      return false;
     }
   }, [windowDays]);
-
-  useEffect(() => {
-    void load();
-    return () => { requestRef.current += 1; };
-  }, [load]);
+  const { refresh: load, ...refreshState } = useRefresh(readData, { intervalSeconds: refreshSeconds });
 
   const quietAfterMs = (data?.quietAfterSeconds ?? 900) * 1000;
   const isQuiet = (lastSeen: string | null) => !lastSeen || !Number.isFinite(Date.parse(lastSeen)) || Date.now() - Date.parse(lastSeen) > quietAfterMs;
@@ -117,7 +113,7 @@ export function LogsSourcesPage() {
           <div className="flex items-center gap-2">
             <label className="sr-only" htmlFor="logs-source-window">Inventory window</label>
             <select id="logs-source-window" name="windowDays" className="input" value={windowDays} onChange={(event) => setParams({ windowDays: event.target.value }, { replace: true })}><option value={1}>1 day</option><option value={7}>7 days</option><option value={30}>30 days</option></select>
-            <button type="button" className="btn btn-secondary" onClick={() => void load()} disabled={loading} title="Refresh sources" aria-label="Refresh sources"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /></button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           </div>
         </div>
         {error && <p role="alert" className="px-4 pt-4 text-sm text-red-600 dark:text-red-400">{error}</p>}

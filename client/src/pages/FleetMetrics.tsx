@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, RefreshCw, Search, Server } from 'lucide-react';
+import { CheckCircle2, Search, Server } from 'lucide-react';
 import { dashboardApi, metricsApi } from '../api/client';
 import { LineChart, downsampleData, formatChartLabels } from '../components/charts';
-import { Button } from '../components/ui/Button';
 import { MetricValue } from '../components/ui/MetricCard';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Spinner } from '../components/ui/Spinner';
@@ -57,29 +60,6 @@ const WINDOW_HOURS: Record<WindowType, number> = {
   '7d': 24 * 7,
 };
 
-const STORAGE_KEYS = {
-  window: 'fleet-metrics-window',
-  search: 'fleet-metrics-search',
-  status: 'fleet-metrics-status',
-};
-
-function loadState<T>(key: string, fallback: T): T {
-  try {
-    const stored = localStorage.getItem(key);
-    return stored ? JSON.parse(stored) as T : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveState<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore localStorage failures.
-  }
-}
-
 export function FleetMetricsPage() {
   const navigate = useNavigate();
   const {
@@ -113,79 +93,41 @@ export function FleetMetricsPage() {
     mariadb: [],
   });
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [window, setWindow] = useState<WindowType>(() => loadState(STORAGE_KEYS.window, '24h'));
-  const [search, setSearch] = useState<string>(() => loadState(STORAGE_KEYS.search, ''));
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => loadState(STORAGE_KEYS.status, 'all'));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('fleet-metrics');
+  const [window, setWindow] = useViewPreference<WindowType>('fleet-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [search, setSearch] = useViewPreference<string>('fleet-metrics.search', '', (value): value is string => typeof value === 'string');
+  const [statusFilter, setStatusFilter] = useViewPreference<StatusFilter>('fleet-metrics.statusFilter', 'all', (value): value is StatusFilter => typeof value === 'string' && ['all', 'healthy', 'down'].includes(value));
 
-  useEffect(() => { saveState(STORAGE_KEYS.window, window); }, [window]);
-  useEffect(() => { saveState(STORAGE_KEYS.search, search); }, [search]);
-  useEffect(() => { saveState(STORAGE_KEYS.status, statusFilter); }, [statusFilter]);
-
-  const loadFleetMetrics = useCallback(async (showRefreshing = false) => {
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
+  const readFleetMetrics = useCallback(async (signal: AbortSignal) => {
     try {
       const fleetResponse = await dashboardApi.getFleet();
-      setFleet(fleetResponse.data ?? null);
+      if (signal.aborted) return false;
+      const nextFleet = fleetResponse.data ?? null;
+      setFleet(nextFleet);
+      if (nextFleet) {
+        const [robin, rspamd, clamav, dovecot, cyrus, postfix, redis, postgres, mariadb] = await settleAll([
+          loadRobinTrend(nextFleet.byType.robin, window), loadRspamdTrend(nextFleet.byType.rspamd, window),
+          loadClamavTrend(nextFleet.byType.clamav, window), loadDovecotTrend(nextFleet.byType.dovecot, window),
+          loadCyrusTrend(nextFleet.byType.cyrus, window), loadPostfixTrend(nextFleet.byType.postfix, window),
+          loadRedisTrend(nextFleet.byType.redis, window), loadPostgresTrend(nextFleet.byType.postgres, window),
+          loadMariadbTrend(nextFleet.byType.mariadb, window),
+        ]);
+        if (signal.aborted) return false;
+        setHistoryByType({ robin, rspamd, clamav, dovecot, cyrus, postfix, redis, postgres, mariadb });
+      } else {
+        setHistoryByType({ robin: [], rspamd: [], clamav: [], dovecot: [], cyrus: [], postfix: [], redis: [], postgres: [], mariadb: [] });
+      }
       setError('');
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load fleet metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
-    void loadFleetMetrics();
-  }, [loadFleetMetrics]);
-
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      void loadFleetMetrics(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, loadFleetMetrics]);
-
-  useEffect(() => {
-    if (!fleet) {
-      setHistoryByType({
-        robin: [], rspamd: [], clamav: [], dovecot: [],
-        cyrus: [], postfix: [], redis: [], postgres: [], mariadb: []
-      });
-      return;
-    }
-
-    const loadHistory = async () => {
-      try {
-        const [robin, rspamd, clamav, dovecot, cyrus, postfix, redis, postgres, mariadb] = await Promise.all([
-          loadRobinTrend(fleet.byType.robin, window),
-          loadRspamdTrend(fleet.byType.rspamd, window),
-          loadClamavTrend(fleet.byType.clamav, window),
-          loadDovecotTrend(fleet.byType.dovecot, window),
-          loadCyrusTrend(fleet.byType.cyrus, window),
-          loadPostfixTrend(fleet.byType.postfix, window),
-          loadRedisTrend(fleet.byType.redis, window),
-          loadPostgresTrend(fleet.byType.postgres, window),
-          loadMariadbTrend(fleet.byType.mariadb, window),
-        ]);
-        setHistoryByType({ robin, rspamd, clamav, dovecot, cyrus, postfix, redis, postgres, mariadb });
-      } catch {
-        setHistoryByType({
-          robin: [], rspamd: [], clamav: [], dovecot: [],
-          cyrus: [], postfix: [], redis: [], postgres: [], mariadb: []
-        });
-      }
-    };
-
-    void loadHistory();
-  }, [fleet, window]);
+  }, [window]);
+  const { refresh: loadFleetMetrics, ...refreshState } = useRefresh(readFleetMetrics, { intervalSeconds: refreshSeconds });
 
   const filteredRobin = useMemo(
     () => filterServices(fleet?.byType.robin ?? [], search, statusFilter).sort(compareRobinServices),
@@ -823,19 +765,7 @@ export function FleetMetricsPage() {
                 </button>
               ))}
             </div>
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={autoRefresh}
-                onChange={(event) => setAutoRefresh(event.target.checked)}
-                className="h-4 w-4 rounded-sm accent-robin-orange"
-              />
-              Auto-refresh
-            </label>
-            <Button variant="secondary" onClick={() => void loadFleetMetrics(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void loadFleetMetrics()} />
           </>
         )}
       />
@@ -1463,17 +1393,13 @@ async function loadRobinTrend(services: RobinFleetDashboardService[], window: Wi
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<MetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'robin', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<MetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'robin', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1485,17 +1411,13 @@ async function loadRspamdTrend(services: RspamdFleetDashboardService[], window: 
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<RspamdMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'rspamd', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<RspamdMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'rspamd', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1507,17 +1429,13 @@ async function loadClamavTrend(services: ClamavFleetDashboardService[], window: 
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<ClamavMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'clamav', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<ClamavMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'clamav', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1529,17 +1447,13 @@ async function loadDovecotTrend(services: DovecotFleetDashboardService[], window
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<DovecotMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'dovecot', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<DovecotMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'dovecot', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1550,17 +1464,13 @@ async function loadCyrusTrend(services: CyrusFleetDashboardService[], window: Wi
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<CyrusMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'cyrus', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<CyrusMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'cyrus', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1572,17 +1482,13 @@ async function loadPostfixTrend(services: PostfixFleetDashboardService[], window
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<PostfixMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'postfix', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<PostfixMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'postfix', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1594,17 +1500,13 @@ async function loadRedisTrend(services: RedisFleetDashboardService[], window: Wi
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<RedisMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'redis', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<RedisMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'redis', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1616,17 +1518,13 @@ async function loadPostgresTrend(services: PostgresFleetDashboardService[], wind
     return [];
   }
 
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<PostgresMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'postgres', serviceId: service.serviceId },
-        );
-        return response.data ?? [];
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<PostgresMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'postgres', serviceId: service.serviceId },
+      );
+      return response.data ?? [];
     }),
   );
 
@@ -1637,17 +1535,14 @@ async function loadMariadbTrend(services: MariadbFleetDashboardService[], window
   if (services.length === 0) {
     return [];
   }
-  const histories = await Promise.all(
+  const histories = await settleAll(
     services.map(async (service) => {
-      try {
-        const response = await metricsApi.getHistory<MariadbMetricsSnapshot[]>(
-          WINDOW_HOURS[window],
-          { serviceType: 'mariadb', serviceId: service.serviceId },
-        );
-        return (response.data ?? []).filter((point) => point.reachable);
-      } catch {
-        return [];
-      }
+      const response = await metricsApi.getHistory<MariadbMetricsSnapshot[]>(
+        WINDOW_HOURS[window],
+        { serviceType: 'mariadb', serviceId: service.serviceId },
+      );
+      return (response.data ?? []).filter((point) => point.reachable);
+
     }),
   );
   return aggregateCounterHistory(histories, window, (point) => [point.questions, point.slowQueries, point.deadlocks]);

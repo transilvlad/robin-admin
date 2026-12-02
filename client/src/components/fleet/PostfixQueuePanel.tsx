@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Eye, Pause, Play, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react';
+import { useRefresh } from '../../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../../hooks/useViewPreference';
+import { RefreshControls } from '../ui/RefreshControls';
+import { Eye, Pause, Play, RotateCcw, Send, Trash2 } from 'lucide-react';
 import { ApiError, postfixApi } from '../../api/client';
 import { useConfirm } from '../../context/ConfirmContext';
 import { formatBytes } from '../../utils/format';
@@ -40,7 +43,7 @@ export function PostfixQueuePanel({ serviceId }: { serviceId: string }) {
   const confirm = useConfirm();
   const [messages, setMessages] = useState<PostfixQueueMessage[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [filter, setFilter] = useState<QueueFilter>('all');
+  const [filter, setFilter] = useViewPreference<QueueFilter>('postfix-queue.filter', 'all', (value): value is QueueFilter => QUEUE_FILTERS.some(filter => filter === value));
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [running, setRunning] = useState(false);
@@ -48,24 +51,26 @@ export function PostfixQueuePanel({ serviceId }: { serviceId: string }) {
   const [success, setSuccess] = useState('');
   const [viewing, setViewing] = useState<{ queueId: string; content: string | null } | null>(null);
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('postfix-queue', 0);
+  const readQueue = useCallback(async (signal: AbortSignal) => {
     setError('');
     try {
       const response = await postfixApi.getQueue(serviceId);
+      if (signal.aborted) return false;
       const list = response.data ?? [];
       setMessages(list);
       setSelected((prev) => new Set(list.filter((m) => prev.has(m.queueId)).map((m) => m.queueId)));
     } catch (err) {
+      if (signal.aborted) return false;
       setError(errorMessage(err, 'Failed to list the Postfix queue'));
+      return false;
     } finally {
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { setIsLoading(true); }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readQueue, { intervalSeconds: refreshSeconds, paused: running || selected.size > 0 || !!viewing });
 
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -85,7 +90,7 @@ export function PostfixQueuePanel({ serviceId }: { serviceId: string }) {
     try {
       const response = await work();
       setSuccess(response.data?.response || `${label} done`);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(errorMessage(err, `${label} failed`));
     } finally {
@@ -234,10 +239,7 @@ export function PostfixQueuePanel({ serviceId }: { serviceId: string }) {
           value={filter}
           onChange={setFilter}
         />
-        <Button variant="secondary" onClick={() => void load()} disabled={isLoading}>
-          <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-          Refresh
-        </Button>
+        <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
       </div>
 
       <BulkActionBar count={selectedIds.length}>

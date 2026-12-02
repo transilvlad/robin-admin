@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { CalendarRange, RefreshCw, X } from 'lucide-react';
+import { RefreshControls } from '../ui/RefreshControls';
+import { CalendarRange, X } from 'lucide-react';
 import { SegmentedFilter } from '../ui/SegmentedFilter';
 import {
   describeRange,
   fromLocalInput,
   RANGE_PRESETS,
-  REFRESH_OPTIONS,
   resolveRange,
   toLocalInput,
   type RangePreset,
@@ -18,10 +18,14 @@ interface TimeRangePickerProps {
   refreshSeconds: number;
   onRefreshSecondsChange: (seconds: number) => void;
   onRefresh: () => void;
+  refreshing?: boolean;
+  lastUpdated?: Date | null;
+  failed?: boolean;
+  paused?: boolean;
 }
 
 /** Presets, a custom window, auto refresh and a manual refresh button. */
-export function TimeRangePicker({ range, onRangeChange, refreshSeconds, onRefreshSecondsChange, onRefresh }: TimeRangePickerProps) {
+export function TimeRangePicker({ range, onRangeChange, refreshSeconds, onRefreshSecondsChange, onRefresh, refreshing, lastUpdated, failed, paused }: TimeRangePickerProps) {
   const [editing, setEditing] = useState(false);
   const current = resolveRange(range);
   const [from, setFrom] = useState(toLocalInput(current.start));
@@ -65,24 +69,7 @@ export function TimeRangePicker({ range, onRangeChange, refreshSeconds, onRefres
         <CalendarRange aria-hidden="true" className="h-4 w-4" />
         Custom
       </button>
-      <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
-        <span className="sr-only">Auto refresh</span>
-        <select
-          className="input w-auto py-1.5 text-sm"
-          value={refreshSeconds}
-          onChange={(event) => onRefreshSecondsChange(Number(event.target.value))}
-          disabled={range.kind === 'absolute'}
-          aria-label="Auto refresh"
-          title={range.kind === 'absolute' ? 'Auto refresh applies to relative ranges' : 'Auto refresh'}
-        >
-          {REFRESH_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{option.value ? `Every ${option.label}` : 'Refresh off'}</option>
-          ))}
-        </select>
-      </label>
-      <button type="button" className="btn btn-secondary px-3 py-1.5 text-sm" onClick={onRefresh} aria-label="Refresh now" title="Refresh now">
-        <RefreshCw aria-hidden="true" className="h-4 w-4" />
-      </button>
+      <RefreshControls intervalSeconds={refreshSeconds} onIntervalChange={onRefreshSecondsChange} onRefresh={onRefresh} refreshing={refreshing} lastUpdated={lastUpdated} failed={failed} paused={paused || range.kind === 'absolute'} pauseReason={range.kind === 'absolute' ? 'Auto refresh applies to relative ranges' : 'Auto refresh is paused while editing'} />
       {editing && (
         <form
           className="flex w-full flex-wrap items-end gap-2 rounded-lg border border-gray-200 p-3 dark:border-robin-gray-700"

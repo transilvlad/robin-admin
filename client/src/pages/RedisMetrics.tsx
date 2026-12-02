@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BarChart3, Clock, Database, FileText, RefreshCw, Server, Users, Zap } from 'lucide-react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Activity, BarChart3, Clock, Database, FileText, Server, Users, Zap } from 'lucide-react';
 import { ApiError, redisApi } from '../api/client';
 import { LineChart, downsampleData, formatChartLabels } from '../components/charts';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
@@ -39,18 +43,18 @@ const WINDOW_HOURS: Record<WindowType, number> = {
 export function RedisMetricsPage() {
   const confirm = useConfirm();
   const { selectedRedisService } = useServices();
-  const [tab, setTab] = useState<TabType>('overview');
+  const [tab, setTab] = useViewPreference<TabType>('redis-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
   const tabs = useCapableTabs(TABS, TAB_NEEDS, selectedRedisService?.serviceId, tab, setTab);
   // Operations run against the service directly, with robin-admin's admin connection.
   const canAdmin = useServiceCapabilities(selectedRedisService?.serviceId).can('admin');
-  const [window, setWindow] = useState<WindowType>('24h');
+  const [window, setWindow] = useViewPreference<WindowType>('redis-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('redis-metrics');
   const [stats, setStats] = useState<RedisMetricsStats | null>(null);
   const [history, setHistory] = useState<RedisMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
   const [slowlog, setSlowlog] = useState<RedisSlowlogEntry[]>([]);
   const [clients, setClients] = useState<RedisClientEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   // Keyed by `${op}:${target}` so only the button whose op is running shows the
@@ -59,7 +63,7 @@ export function RedisMetricsPage() {
 
   const serviceId = selectedRedisService?.serviceId;
 
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setStats(null);
       setHistory([]);
@@ -70,49 +74,48 @@ export function RedisMetricsPage() {
       return;
     }
 
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
     try {
       setError('');
       if (tab === 'raw') {
-        setRawText(await redisApi.getMetricsRaw(serviceId));
+        const value = await redisApi.getMetricsRaw(serviceId);
+        if (signal.aborted) return false;
+        setRawText(value);
       } else if (tab === 'slowlog') {
         const response = await redisApi.getSlowlog(serviceId);
+        if (signal.aborted) return false;
         setSlowlog(response.data ?? []);
       } else if (tab === 'clients') {
         const response = await redisApi.getClients(serviceId);
+        if (signal.aborted) return false;
         setClients(response.data ?? []);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           redisApi.getMetricsStats(serviceId),
           redisApi.getMetricsHistory(serviceId, WINDOW_HOURS[window]),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load Redis metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (tab !== 'overview') {
-      return undefined;
-    }
-    const interval = setInterval(() => {
-      void load(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setSlowlog([]);
+    setClients([]);
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds, paused: !!runningOp });
 
   const chartData = useMemo(() => downsampleData(history, 200), [history]);
   const chartLabels = useMemo(() => formatChartLabels(chartData.map((point) => point.timestamp), window), [chartData, window]);
@@ -132,7 +135,7 @@ export function RedisMetricsPage() {
     try {
       await redisApi.resetSlowlog(serviceId);
       setSuccess('Slowlog reset');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to reset slowlog');
     } finally {
@@ -150,7 +153,7 @@ export function RedisMetricsPage() {
     try {
       await redisApi.killClient(serviceId, clientId);
       setSuccess(`Client ${clientId} killed`);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to kill client');
     } finally {
@@ -202,7 +205,7 @@ export function RedisMetricsPage() {
     try {
       await redisApi.resetStats(serviceId);
       setSuccess('Stats reset');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to reset stats');
     } finally {
@@ -250,10 +253,7 @@ export function RedisMetricsPage() {
                 </button>
               ))}
             </div>
-            <Button variant="secondary" onClick={() => void load(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           </>
         )}
       />

@@ -2,6 +2,9 @@
 
 The dashboard is a **fleet-first operational landing page**. It prioritizes live fleet activity, protection pressure, and which services need attention, rather than duplicating queue-specific detail.
 
+See [Refreshing views](view-refresh.md) for automatic refresh intervals, saved
+view preferences, and behaviour while a tab is hidden or a request fails.
+
 ## Data model
 
 ```mermaid

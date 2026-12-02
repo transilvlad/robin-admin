@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, RefreshCw, Trash2 } from 'lucide-react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Copy, Trash2 } from 'lucide-react';
 import { agentsApi, configApi, fleetServicesApi, ApiError } from '../api/client';
 import { Button } from '../components/ui/Button';
 import { Spinner } from '../components/ui/Spinner';
@@ -188,7 +191,7 @@ export function AgentsPage() {
       await agentsApi.assignService(managing.agentId, assignId);
       setAssignId('');
       await loadServices(managing);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to assign service');
     } finally {
@@ -204,7 +207,7 @@ export function AgentsPage() {
       await agentsApi.assignLogService(managing.agentId, logAssignId);
       setLogAssignId('');
       await loadServices(managing);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to assign log service');
     } finally {
@@ -220,7 +223,7 @@ export function AgentsPage() {
       await agentsApi.assignConfigService(managing.agentId, configAssignId);
       setConfigAssignId('');
       await loadServices(managing);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to assign config service');
     } finally {
@@ -245,7 +248,7 @@ export function AgentsPage() {
         await agentsApi.releaseLogService(managing.agentId, svc.serviceId);
       }
       await loadServices(managing);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to release service');
     } finally {
@@ -253,9 +256,11 @@ export function AgentsPage() {
     }
   };
 
-  const load = useCallback(async () => {
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('agents', 60);
+  const readData = useCallback(async (signal: AbortSignal) => {
     try {
       const [res, config] = await Promise.all([agentsApi.list(), configApi.get()]);
+      if (signal.aborted) return false;
       if (!config.data) throw new Error('Agent deployment settings missing');
       setAgents(res.data ?? []);
       setDeployConfig({
@@ -266,18 +271,15 @@ export function AgentsPage() {
       });
       setError('');
     } catch (err) {
+      if (signal.aborted) return false;
       setDeployConfig(null);
       setError(err instanceof Error ? err.message : 'Failed to load agents');
+      return false;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
-
-  useEffect(() => {
-    void load();
-    const interval = setInterval(() => void load(), 15000);
-    return () => clearInterval(interval);
-  }, [load]);
+  const { refresh: load, ...refreshState } = useRefresh(readData, { intervalSeconds: refreshSeconds, paused: creating || !!managing || svcBusy });
 
   const handleCreate = async () => {
     const trimmed = name.trim();
@@ -289,7 +291,7 @@ export function AgentsPage() {
       const created = res.data as CreatedFleetAgent;
       setEnrollment({ agent: created.agent, token: created.enrollment.token, expiresAt: created.enrollment.expiresAt });
       setName('');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create agent');
     } finally {
@@ -318,7 +320,7 @@ export function AgentsPage() {
     try {
       await agentsApi.remove(agent.agentId);
       if (enrollment?.agent.agentId === agent.agentId) setEnrollment(null);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete agent');
     } finally {
@@ -354,7 +356,7 @@ export function AgentsPage() {
       <PageHeader
         icon={appIcons.fleetAgents}
         title="Fleet agents"
-        actions={<Button variant="secondary" onClick={() => void load()}><RefreshCw className="h-4 w-4" /> Refresh</Button>}
+        actions={<RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />}
       />
 
       {error && (

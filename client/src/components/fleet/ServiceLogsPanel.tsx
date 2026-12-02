@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { RefreshControls } from '../ui/RefreshControls';
+import { useRefresh } from '../../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../../hooks/useViewPreference';
 import { Link } from 'react-router-dom';
-import { RefreshCw, ScrollText, TextSearch } from 'lucide-react';
+import { ScrollText, TextSearch } from 'lucide-react';
 import { configApi, logsApi } from '../../api/client';
-import { Button } from '../ui/Button';
 import { useFeatures } from '../../context/FeaturesContext';
 import type { FleetServiceType, ServiceLogs } from '../../types';
 
@@ -16,18 +18,16 @@ const LINE_OPTIONS = [100, 200, 500, 1000];
 export function ServiceLogsPanel({ serviceType, serviceId }: { serviceType: FleetServiceType; serviceId: string | undefined }) {
   const { features } = useFeatures();
   const [logs, setLogs] = useState<ServiceLogs | null>(null);
-  const [lines, setLines] = useState(200);
+  const [defaultLines, setDefaultLines] = useState(200);
+  const [lines, setLines] = useViewPreference(`service-logs.${serviceType}.lines`, defaultLines, (value): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 10000);
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference(`service-logs.${serviceType}`, 0);
   const [lineOptions, setLineOptions] = useState(LINE_OPTIONS);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-  const [autoScroll, setAutoScroll] = useState(true);
+  const [autoScroll, setAutoScroll] = useViewPreference(`service-logs.${serviceType}.follow`, true, (value): value is boolean => typeof value === 'boolean');
   const logRef = useRef<HTMLPreElement>(null);
-  // The selected service can change while a request is in flight (the page
-  // selector switches to a service that has logs); only the newest one lands.
-  const requestRef = useRef(0);
-
-  const load = useCallback(async () => {
-    const request = ++requestRef.current;
+  const effectiveLines = Math.max(...lineOptions.filter(option => option <= lines), Math.min(...lineOptions));
+  const readLogs = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setLogs(null);
       return;
@@ -35,14 +35,16 @@ export function ServiceLogsPanel({ serviceType, serviceId }: { serviceType: Flee
     setIsLoading(true);
     setError('');
     try {
-      const response = await logsApi.get(serviceType, serviceId, lines);
-      if (request === requestRef.current) setLogs(response.data ?? null);
+      const response = await logsApi.get(serviceType, serviceId, effectiveLines);
+      if (!signal.aborted) setLogs(response.data ?? null);
     } catch (err) {
-      if (request === requestRef.current) setError(err instanceof Error ? err.message : 'Failed to load logs');
+      if (!signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load logs');
+      return false;
     } finally {
-      if (request === requestRef.current) setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
-  }, [serviceType, serviceId, lines]);
+  }, [serviceType, serviceId, effectiveLines]);
+  const { refresh: load, ...refreshState } = useRefresh(readLogs, { intervalSeconds: refreshSeconds });
 
   useEffect(() => {
     configApi.get()
@@ -54,16 +56,12 @@ export function ServiceLogsPanel({ serviceType, serviceId }: { serviceType: Flee
           .filter((value) => value > 0 && value <= max)
           .sort((a, b) => a - b);
         setLineOptions(options);
-        setLines(config.logDefaultLines);
+        setDefaultLines(config.logDefaultLines);
       })
       .catch(() => {
         setLineOptions(LINE_OPTIONS);
       });
   }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   useEffect(() => {
     if (autoScroll && logRef.current) {
@@ -100,12 +98,12 @@ export function ServiceLogsPanel({ serviceType, serviceId }: { serviceType: Flee
               onChange={(event) => setAutoScroll(event.target.checked)}
               className="h-4 w-4 accent-robin-orange"
             />
-            Auto-scroll to latest
+            Follow latest
           </label>
           <label className="text-sm text-gray-500 dark:text-gray-400">
             Lines
             <select
-              value={lines}
+              value={effectiveLines}
               onChange={(event) => setLines(Number(event.target.value))}
               className="ml-2 rounded-md border border-gray-200 bg-white px-2 py-1 text-sm dark:border-robin-gray-700 dark:bg-robin-gray-800"
             >
@@ -114,10 +112,7 @@ export function ServiceLogsPanel({ serviceType, serviceId }: { serviceType: Flee
               ))}
             </select>
           </label>
-          <Button variant="secondary" onClick={() => void load()} disabled={isLoading}>
-            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
         </div>
       </div>
 

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BarChart3, FileText, RefreshCw, Server, ShieldAlert, TrendingUp } from 'lucide-react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Activity, BarChart3, FileText, Server, ShieldAlert, TrendingUp } from 'lucide-react';
 import { metricsApi } from '../api/client';
 import { LineChart, downsampleData, formatChartLabels } from '../components/charts';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
-import { Button } from '../components/ui/Button';
 import { MetricCard } from '../components/ui/MetricCard';
 import { MetricTabs, type MetricTab } from '../components/ui/MetricTabs';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -33,46 +36,21 @@ const WINDOW_HOURS: Record<WindowType, number> = {
   '7d': 24 * 7,
 };
 
-const STORAGE_KEYS = {
-  tab: 'rspamd-metrics-tab',
-  window: 'rspamd-metrics-window',
-};
-
-function loadState<T>(key: string, fallback: T): T {
-  try {
-    const stored = localStorage.getItem(key);
-    return stored ? JSON.parse(stored) as T : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveState<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
 export function RspamdMetricsPage() {
   const { selectedRspamdService } = useServices();
-  const [tab, setTab] = useState<TabType>(() => loadState(STORAGE_KEYS.tab, 'overview'));
+  const [tab, setTab] = useViewPreference<TabType>('rspamd-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
   const tabs = useCapableTabs(TABS, TAB_NEEDS, selectedRspamdService?.serviceId, tab, setTab);
-  const [window, setWindow] = useState<WindowType>(() => loadState(STORAGE_KEYS.window, '24h'));
+  const [window, setWindow] = useViewPreference<WindowType>('rspamd-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('rspamd-metrics');
   const [stats, setStats] = useState<RspamdMetricsStats | null>(null);
   const [history, setHistory] = useState<RspamdMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const serviceId = selectedRspamdService?.serviceId;
 
-  useEffect(() => { saveState(STORAGE_KEYS.tab, tab); }, [tab]);
-  useEffect(() => { saveState(STORAGE_KEYS.window, window); }, [window]);
-
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setStats(null);
       setHistory([]);
@@ -81,45 +59,39 @@ export function RspamdMetricsPage() {
       return;
     }
 
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
     try {
       setError('');
       const scope = { serviceType: 'rspamd' as const, serviceId };
       if (tab === 'raw') {
         const text = await metricsApi.getRaw(scope);
+        if (signal.aborted) return false;
         setRawText(text);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           metricsApi.getStats<RspamdMetricsStats>(scope),
           metricsApi.getHistory<RspamdMetricsSnapshot[]>(WINDOW_HOURS[window], scope),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load Rspamd metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (tab !== 'overview') {
-      return undefined;
-    }
-    const interval = setInterval(() => {
-      void load(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds });
 
   const chartData = useMemo(() => {
     const samples = history.slice(1);
@@ -194,10 +166,7 @@ export function RspamdMetricsPage() {
                 </button>
               ))}
             </div>
-            <Button variant="secondary" onClick={() => void load(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           </>
         )}
       />

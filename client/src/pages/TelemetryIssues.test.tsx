@@ -74,7 +74,7 @@ describe('TelemetryIssuesPage', () => {
       reason: 'Reviewed',
       until: null,
     }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Issue dismissed.');
+    expect(await screen.findByText(/Issue dismissed\./)).toHaveAttribute('role', 'status');
   });
 
   it('refreshes stale issue state and surfaces the conflict', async () => {

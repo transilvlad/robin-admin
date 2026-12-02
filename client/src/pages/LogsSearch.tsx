@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { useTimeRangePreference, useRestoreViewParams } from '../hooks/useTimeRangePreference';
+import { Link } from 'react-router-dom';
+import { useSearchParamsUpdater } from '../hooks/useSearchParamsUpdater';
 import { AlertTriangle, Bookmark, ChevronDown, Play, Search, Settings, Trash2 } from 'lucide-react';
 import { fleetServicesApi, logsApi } from '../api/client';
 import { useConfirm } from '../context/ConfirmContext';
@@ -10,7 +14,7 @@ import { Spinner } from '../components/ui/Spinner';
 import { appIcons } from '../constants/appIcons';
 import { formatBytes } from '../utils/format';
 import type { FleetService, LogSearchResult, LogsSavedSearch, LogsStoreStatus } from '../types';
-import { hasTimeRange, parseTimeRange, REFRESH_OPTIONS, resolveRange, writeTimeRange, type RangePreset, type TimeRange } from '../utils/telemetry';
+import { resolveRange, writeTimeRange, type RangePreset, type TimeRange } from '../utils/telemetry';
 
 const LIMIT_OPTIONS = [100, 200, 500, 1000];
 const DEFAULT_LIMIT = 200;
@@ -23,15 +27,14 @@ function formatTime(value: string): string {
 }
 
 export function LogsSearchPage() {
-  const [params, setParams] = useSearchParams();
-  const range = hasTimeRange(params) ? parseTimeRange(params) : DEFAULT_LOGS_RANGE;
+  const [params, updateParams] = useSearchParamsUpdater();
+  const range = useTimeRangePreference('logs-search', params, DEFAULT_LOGS_RANGE);
   const serviceId = params.get('service') ?? '';
   const sourceName = params.get('source') ?? '';
   const query = params.get('q') ?? '';
   const limitParam = Number(params.get('limit'));
   const limit = LIMIT_OPTIONS.includes(limitParam) ? limitParam : DEFAULT_LIMIT;
-  const refreshParam = Number(params.get('refresh'));
-  const refreshSeconds = REFRESH_OPTIONS.some((option) => option.value === refreshParam) ? refreshParam : 0;
+  const [refreshSeconds] = useRefreshPreference('logs-search', 0, params.has('refresh') ? Number(params.get('refresh')) : undefined);
 
   const [draft, setDraft] = useState(query);
   const [sourceDraft, setSourceDraft] = useState(sourceName);
@@ -55,17 +58,12 @@ export function LogsSearchPage() {
   const [result, setResult] = useState<LogSearchResult | null>(null);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const requestRef = useRef(0);
 
   const update = useCallback((mutate: (next: URLSearchParams) => void) => {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      mutate(next);
-      return next;
-    }, { replace: true });
-  }, [setParams]);
+    updateParams(mutate, true);
+  }, [updateParams]);
 
+  useRestoreViewParams(params, update, range, refreshSeconds);
   useEffect(() => { setDraft(query); }, [query]);
   useEffect(() => { setSourceDraft(sourceName); }, [sourceName]);
 
@@ -117,46 +115,27 @@ export function LogsSearchPage() {
     return () => { cancelled = true; };
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    setStatusError('');
-    logsApi.status()
-      .then((response) => {
-        if (!cancelled) setStatus(response.data ?? null);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setStatusError(err instanceof Error ? err.message : 'Logs store status is unavailable');
-      });
-    return () => { cancelled = true; };
-  }, [refreshKey]);
-
-  const rangeKey = range.kind === 'absolute' ? `${range.from}-${range.to}` : range.preset;
-  useEffect(() => {
-    const request = ++requestRef.current;
+  const readSearch = useCallback(async (signal: AbortSignal) => {
     const { start, end } = resolveRange(range);
     setIsLoading(true);
-    setError('');
-    logsApi.search({ start, end, serviceIds: serviceId ? [serviceId] : undefined, sourceNames: sourceName ? [sourceName] : undefined, q: query, limit })
-      .then((response) => {
-        if (request === requestRef.current) setResult(response.data ?? null);
-      })
-      .catch((err: unknown) => {
-        if (request === requestRef.current) {
-          setResult(null);
-          setError(err instanceof Error ? err.message : 'Logs search failed');
-        }
-      })
-      .finally(() => {
-        if (request === requestRef.current) setIsLoading(false);
-      });
-    return () => { requestRef.current += 1; };
-  }, [rangeKey, serviceId, sourceName, query, limit, refreshKey]);
-
-  useEffect(() => {
-    if (!refreshSeconds || range.kind === 'absolute') return undefined;
-    const timer = setInterval(() => setRefreshKey((key) => key + 1), refreshSeconds * 1000);
-    return () => clearInterval(timer);
-  }, [refreshSeconds, range.kind]);
+    const [search, health] = await Promise.allSettled([
+      logsApi.search({ start, end, serviceIds: serviceId ? [serviceId] : undefined, sourceNames: sourceName ? [sourceName] : undefined, q: query, limit }),
+      logsApi.status(),
+    ]);
+    if (signal.aborted) return false;
+    if (search.status === 'fulfilled') {
+      setResult(search.value.data ?? null);
+      setError('');
+    } else setError(search.reason instanceof Error ? search.reason.message : 'Logs search failed');
+    if (health.status === 'fulfilled') {
+      setStatus(health.value.data ?? null);
+      setStatusError('');
+    } else setStatusError(health.reason instanceof Error ? health.reason.message : 'Logs store status is unavailable');
+    setIsLoading(false);
+    return search.status === 'fulfilled' && health.status === 'fulfilled';
+  }, [range, serviceId, sourceName, query, limit]);
+  const { refresh, ...refreshState } = useRefresh(readSearch, { intervalSeconds: refreshSeconds, paused: range.kind === 'absolute' || draft.trim() !== query || sourceDraft.trim() !== sourceName });
+  useEffect(() => { setResult(null); }, [range, serviceId, sourceName, query, limit]);
 
   const sortedServices = useMemo(() => {
     const options = new Map<string, { serviceId: string; serviceType: string; name: string }>();
@@ -181,7 +160,7 @@ export function LogsSearchPage() {
       if (draft.trim()) next.set('q', draft.trim()); else next.delete('q');
       if (sourceDraft.trim()) next.set('source', sourceDraft.trim()); else next.delete('source');
     });
-    if (draft.trim() === query && sourceDraft.trim() === sourceName) setRefreshKey((key) => key + 1);
+    if (draft.trim() === query && sourceDraft.trim() === sourceName) void refresh();
   }
 
   function applySavedSearch(searchId: string) {
@@ -195,7 +174,7 @@ export function LogsSearchPage() {
       if (saved.filters.serviceId) next.set('service', saved.filters.serviceId); else next.delete('service');
       writeTimeRange(next, { kind: 'relative', preset: saved.filters.rangePreset as RangePreset }, true);
     });
-    setRefreshKey((key) => key + 1);
+    void refresh();
   }
 
   async function deleteSavedSearch(saved: LogsSavedSearch) {
@@ -264,8 +243,9 @@ export function LogsSearchPage() {
               range={range}
               onRangeChange={(next) => update((p) => writeTimeRange(p, next, true))}
               refreshSeconds={refreshSeconds}
-              onRefreshSecondsChange={(seconds) => update((p) => { if (seconds) p.set('refresh', String(seconds)); else p.delete('refresh'); })}
-              onRefresh={() => setRefreshKey((key) => key + 1)}
+              {...refreshState}
+              onRefreshSecondsChange={(seconds) => update((p) => p.set('refresh', String(seconds)))}
+              onRefresh={() => void refresh()}
             />
             <Link className="btn btn-secondary" to="/administration/logs" title="Logs settings" aria-label="Logs settings"><Settings className="h-4 w-4" aria-hidden="true" /></Link>
           </div>
@@ -448,7 +428,7 @@ export function LogsSearchPage() {
         </div>
       )}
 
-      {result && !error && (
+      {result && (
         <div className="card flex min-h-64 flex-1 flex-col overflow-hidden p-0" aria-busy={isLoading}>
           <div
             className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3 text-sm text-gray-500 dark:border-robin-gray-700 dark:text-gray-400"
@@ -457,6 +437,7 @@ export function LogsSearchPage() {
             aria-atomic="true"
           >
             <span>
+              {error && 'Showing previous results · '}
               {result.rows.length === 0 ? 'No matching lines.' : `${result.rows.length} line${result.rows.length === 1 ? '' : 's'}, newest first`}
               {result.truncated && ` — showing the newest ${result.limit}; narrow the time range or filter to see older lines.`}
             </span>

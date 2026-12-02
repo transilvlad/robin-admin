@@ -5,7 +5,8 @@
  * preview endpoint, so edits show live.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { useRefresh } from '../../hooks/useRefresh';
 import { AlertTriangle, Compass, Copy, ExternalLink, GripVertical, Info, Maximize2, OctagonAlert, Pencil, Trash2 } from 'lucide-react';
 import { ApiError, telemetryApi } from '../../api/client';
 import type {
@@ -220,8 +221,7 @@ function TableView({ panel, data, onOpenLink }: { panel: PanelDefinition; data: 
   );
 }
 
-/** A panel's content for data that has already been loaded. */
-export function PanelBody({ panel, data, error, syncKey, onZoom, annotations, onOpenLink, height }: {
+interface PanelBodyProps {
   panel: PanelDefinition;
   data: TelemetryRangeData | null;
   error: string | null;
@@ -230,9 +230,18 @@ export function PanelBody({ panel, data, error, syncKey, onZoom, annotations, on
   annotations?: ChartSpan[];
   onOpenLink?: OpenLink;
   height?: number;
-}) {
+}
+
+/** Preserve the last successful result when a background read fails. */
+export function PanelBody(props: PanelBodyProps) {
+  if (!props.error) return <PanelContents {...props} />;
+  const warning = <p role="alert" className="py-2 text-center text-sm text-red-600 dark:text-red-400">{props.error}{props.data ? ' · Showing previous results' : ''}</p>;
+  if (!props.data) return warning;
+  return <div className="flex h-full min-h-0 flex-col">{warning}<div className="min-h-0 flex-1"><PanelContents {...props} /></div></div>;
+}
+
+function PanelContents({ panel, data, syncKey, onZoom, annotations, onOpenLink, height }: PanelBodyProps) {
   const sorted = useMemo(() => (data ? { ...data, series: sortSeries(data.series) } : null), [data]);
-  if (error) return <p role="alert" className="py-6 text-center text-sm text-red-600 dark:text-red-400">{error}</p>;
   if (!sorted) return <div className="flex justify-center py-10"><Spinner size="sm" label={`Loading ${panel.title}`} /></div>;
   if (panel.type === 'stat') return <StatView panel={panel} data={sorted} onOpenLink={onOpenLink} />;
   if (panel.type === 'table') return <TableView panel={panel} data={sorted} onOpenLink={onOpenLink} />;
@@ -270,32 +279,26 @@ export function usePanelData(panel: PanelDefinition, source: PanelSource, start:
   const panelKey = queryKey(panel);
   const sourceKey = source.kind === 'saved' ? `saved:${source.dashboardUid}` : `draft:${JSON.stringify(source.variables)}`;
 
-  useEffect(() => {
-    let cancelled = false;
+  const readPanel = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     const currentValues = JSON.parse(valuesKey) as TelemetryVariableValues;
-    const request = source.kind === 'saved'
-      ? telemetryApi.panel(source.dashboardUid, panel.id, { start, end }, currentValues)
-      : telemetryApi.previewPanel({ panel, variables: source.variables, values: currentValues, start, end });
-    request
-      .then((response) => {
-        if (cancelled) return;
-        setData(response.data ?? null);
-        setError(null);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof ApiError ? err.message : 'Failed to load panel');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // The panel and source objects change identity on every edit; their keys
-    // only change when the data would.
+    try {
+      const response = await (source.kind === 'saved'
+        ? telemetryApi.panel(source.dashboardUid, panel.id, { start, end }, currentValues)
+        : telemetryApi.previewPanel({ panel, variables: source.variables, values: currentValues, start, end }));
+      if (signal.aborted) return false;
+      setData(response.data ?? null);
+      setError(null);
+    } catch (err) {
+      if (signal.aborted) return false;
+      setError(err instanceof ApiError ? err.message : 'Failed to load panel');
+      return false;
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+    // The keys change only when the query inputs change, including an explicit refresh.
   }, [sourceKey, panel.id, panelKey, start, end, valuesKey, refreshKey]);
+  useRefresh(readPanel, { intervalSeconds: 0 });
 
   return { data, error, loading };
 }

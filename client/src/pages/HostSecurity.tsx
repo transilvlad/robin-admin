@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Clock3, FileCheck2, FileDiff, ListTree, LogIn, RefreshCw, Server } from 'lucide-react';
+import { ArrowLeft, Clock3, FileCheck2, FileDiff, ListTree, LogIn, Server } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { hostSecurityApi } from '../api/client';
 import { HostSecurityChanges } from '../components/fleet/HostSecurityChanges';
@@ -79,17 +82,21 @@ const fleetColumns: Column<HostSecurityPosture>[] = [
 export function FleetSecurityPage() {
   const pagination = useSecurityPagination();
   const hosts = useQuery({
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryKey: ['host-security', 'hosts', pagination.cursor],
     queryFn: async () => (await hostSecurityApi.hosts(pagination.cursor)).data,
   });
+
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('host-security', 300);
+  const readHosts = useCallback(async () => !(await hosts.refetch({ cancelRefetch: false })).isError, [hosts.refetch]);
+  const { refresh, ...refreshState } = useRefresh(readHosts, { intervalSeconds: refreshSeconds, refreshOnMount: false });
 
   return (
     <div className="space-y-6">
       <PageHeader icon={appIcons.hostSecurity} title="Host security" description="Review baseline changes, sign-ins, and security updates across Fleet hosts." actions={
         <>
-          <Button variant="secondary" onClick={() => void hosts.refetch()} disabled={hosts.isFetching}>
-            <RefreshCw aria-hidden="true" className="h-4 w-4" /> Refresh
-          </Button>
+          <RefreshControls {...refreshState} refreshing={hosts.isFetching} lastUpdated={hosts.dataUpdatedAt ? new Date(hosts.dataUpdatedAt) : null} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void refresh()} />
           <Link className="btn btn-secondary" to="/fleet/security/known-addresses">Known addresses</Link>
         </>
       } />
@@ -131,13 +138,23 @@ function HostSecurityDetails({ hostId }: { hostId: string }) {
   const tab = tabs.find(entry => entry.id === searchParams.get('tab'))?.id ?? 'changes';
   const inventorySection = sectionNames.find(name => name === searchParams.get('section'));
   const snapshot = useQuery({
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryKey: ['host-security', 'host', hostId, 'snapshot'],
     queryFn: async () => (await hostSecurityApi.snapshot(hostId)).data,
   });
   const diff = useQuery({
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryKey: ['host-security', 'host', hostId, 'diff'],
     queryFn: async () => (await hostSecurityApi.diff(hostId)).data,
   });
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('host-security-details', 300);
+  const readPosture = useCallback(async () => {
+    const results = await Promise.all([snapshot.refetch({ cancelRefetch: false }), diff.refetch({ cancelRefetch: false })]);
+    return results.every(result => !result.isError);
+  }, [snapshot.refetch, diff.refetch]);
+  const { refresh, ...refreshState } = useRefresh(readPosture, { intervalSeconds: refreshSeconds, refreshOnMount: false });
   const currentSnapshot = snapshot.data;
   const currentDiff = diff.data;
   const coverage = currentSnapshot ? sectionNames.map(name => ({
@@ -166,9 +183,7 @@ function HostSecurityDetails({ hostId }: { hostId: string }) {
       <PageHeader icon={appIcons.hostSecurity} title={snapshot.data?.name ?? 'Host security details'} description={
         <span>Agent ID <code className="break-all">{hostId}</code></span>
       } actions={
-        <Button variant="secondary" onClick={() => { void snapshot.refetch(); void diff.refetch(); }} disabled={snapshot.isFetching || diff.isFetching}>
-          <RefreshCw aria-hidden="true" className="h-4 w-4" /> Refresh posture
-        </Button>
+        <RefreshControls {...refreshState} refreshing={snapshot.isFetching || diff.isFetching} lastUpdated={snapshot.dataUpdatedAt ? new Date(snapshot.dataUpdatedAt) : null} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void refresh()} />
       } />
       <SecurityError error={snapshot.error} label="Could not load the current snapshot" retry={() => void snapshot.refetch()} isRetrying={snapshot.isFetching} />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

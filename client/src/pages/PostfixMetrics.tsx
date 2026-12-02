@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, BarChart3, Clock, FileText, Inbox, Layers, RefreshCw, Server } from 'lucide-react';
+import { settleAll } from '../utils/settleAll';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
+import { Activity, BarChart3, Clock, FileText, Inbox, Layers, Server } from 'lucide-react';
 import { postfixApi } from '../api/client';
 import { LineChart, downsampleData, formatChartLabels } from '../components/charts';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
-import { Button } from '../components/ui/Button';
 import { MetricCard } from '../components/ui/MetricCard';
 import { MetricTabs, type MetricTab } from '../components/ui/MetricTabs';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -25,7 +28,6 @@ const TABS: readonly MetricTab<TabType>[] = [
 
 // Tabs the selected service's setup must support.
 const TAB_NEEDS: Partial<Record<TabType, string>> = { raw: 'raw' };
-
 
 const WINDOW_HOURS: Record<WindowType, number> = {
   '1h': 1,
@@ -53,14 +55,14 @@ function formatAgeSecs(seconds: number | null | undefined): string {
 
 export function PostfixMetricsPage() {
   const { selectedPostfixService } = useServices();
-  const [tab, setTab] = useState<TabType>('overview');
+  const [tab, setTab] = useViewPreference<TabType>('postfix-metrics.tab', 'overview', (value): value is TabType => TABS.some(entry => entry.id === value));
   const tabs = useCapableTabs(TABS, TAB_NEEDS, selectedPostfixService?.serviceId, tab, setTab);
-  const [window, setWindow] = useState<WindowType>('24h');
+  const [window, setWindow] = useViewPreference<WindowType>('postfix-metrics.window', '24h', (value): value is WindowType => typeof value === 'string' && Object.prototype.hasOwnProperty.call(WINDOW_HOURS, value));
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('postfix-metrics');
   const [stats, setStats] = useState<PostfixMetricsStats | null>(null);
   const [history, setHistory] = useState<PostfixMetricsSnapshot[]>([]);
   const [rawText, setRawText] = useState('');
   const [isLoading, setIsLoading] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
 
   const serviceId = selectedPostfixService?.serviceId;
@@ -70,7 +72,7 @@ export function PostfixMetricsPage() {
   const messageCounters = can('messageCounters');
   const deferredAge = can('deferredAge');
 
-  const load = useCallback(async (showRefreshing = false) => {
+  const readMetrics = useCallback(async (signal: AbortSignal) => {
     if (!serviceId) {
       setStats(null);
       setHistory([]);
@@ -79,43 +81,38 @@ export function PostfixMetricsPage() {
       return;
     }
 
-    if (showRefreshing) {
-      setIsRefreshing(true);
-    }
-
     try {
       setError('');
       if (tab === 'raw') {
-        setRawText(await postfixApi.getMetricsRaw(serviceId));
+        const value = await postfixApi.getMetricsRaw(serviceId);
+        if (signal.aborted) return false;
+        setRawText(value);
       } else {
-        const [statsResponse, historyResponse] = await Promise.all([
+        const [statsResponse, historyResponse] = await settleAll([
           postfixApi.getMetricsStats(serviceId),
           postfixApi.getMetricsHistory(serviceId, WINDOW_HOURS[window]),
         ]);
+        if (signal.aborted) return false;
         setStats(statsResponse.data ?? null);
         setHistory(historyResponse.data ?? []);
       }
     } catch {
+      if (signal.aborted) return false;
       setError('Failed to load Postfix metrics');
+      return false;
     } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
+      if (!signal.aborted) setIsLoading(false);
     }
   }, [serviceId, tab, window]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (tab !== 'overview') {
-      return undefined;
-    }
-    const interval = setInterval(() => {
-      void load(true);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [load, tab]);
+    setStats(null);
+    setHistory([]);
+    setRawText('');
+    setIsLoading(true);
+    setError('');
+  }, [serviceId]);
+  const { refresh: load, ...refreshState } = useRefresh(readMetrics, { intervalSeconds: refreshSeconds });
 
   const chartData = useMemo(() => downsampleData(history, 200), [history]);
   const chartLabels = useMemo(() => formatChartLabels(chartData.map((point) => point.timestamp), window), [chartData, window]);
@@ -188,10 +185,7 @@ export function PostfixMetricsPage() {
                 </button>
               ))}
             </div>
-            <Button variant="secondary" onClick={() => void load(true)}>
-              <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
+            <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           </>
         )}
       />

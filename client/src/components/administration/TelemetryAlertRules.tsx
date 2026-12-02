@@ -3,7 +3,10 @@
  * a duration. Each result series (for example each host) fires and recovers on
  * its own; webhooks subscribed to "Telemetry rule" receive the notifications.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
+import { useRefresh } from '../../hooks/useRefresh';
+import { useRefreshPreference } from '../../hooks/useViewPreference';
+import { RefreshControls } from '../ui/RefreshControls';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { alertsApi, ApiError } from '../../api/client';
@@ -93,23 +96,23 @@ export function TelemetryAlertRules() {
   const [working, setWorking] = useState(false);
   const [deleting, setDeleting] = useState<TelemetryAlertRule | null>(null);
 
-  const load = useCallback(async () => {
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('telemetry-rules', 0);
+  const readRules = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await alertsApi.listTelemetryRules();
+      if (signal.aborted) return false;
       setRules(response.data ?? []);
       setError('');
     } catch (err) {
+      if (signal.aborted) return false;
       setError(err instanceof ApiError ? err.message : 'Failed to load telemetry rules');
+      return false;
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  const { refresh: load, ...refreshState } = useRefresh(readRules, { intervalSeconds: refreshSeconds, paused: !!form || working || !!deleting });
 
   const openForm = (rule: TelemetryAlertRule | null) => {
     setFormError('');
@@ -160,7 +163,7 @@ export function TelemetryAlertRules() {
       if (form.id === null) await alertsApi.createTelemetryRule(input);
       else await alertsApi.updateTelemetryRule(form.id, input);
       setForm(null);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : 'Failed to save rule');
     } finally {
@@ -174,7 +177,7 @@ export function TelemetryAlertRules() {
     try {
       await alertsApi.deleteTelemetryRule(deleting.id);
       setDeleting(null);
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to delete rule');
     } finally {
@@ -197,6 +200,7 @@ export function TelemetryAlertRules() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Link className="btn btn-secondary" to="/telemetry/issues">View issues</Link>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
           <Button onClick={() => openForm(null)}>
             <Plus aria-hidden="true" className="h-4 w-4" />
             Add rule

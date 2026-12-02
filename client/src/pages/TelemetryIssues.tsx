@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRefresh } from '../hooks/useRefresh';
+import { useRefreshPreference, useViewPreference } from '../hooks/useViewPreference';
+import { RefreshControls } from '../components/ui/RefreshControls';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, BellOff, ExternalLink, RefreshCw } from 'lucide-react';
+import { AlertTriangle, BellOff, ExternalLink } from 'lucide-react';
 import { alertsApi, ApiError } from '../api/client';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -56,7 +59,8 @@ function eventLabel(eventType: TelemetryAlertIssue['events'][number]['eventType'
 export function TelemetryIssuesPage() {
   const [params, setParams] = useSearchParams();
   const linked = params.get('issue');
-  const [status, setStatus] = useState<TelemetryAlertIssueStatus>('active');
+  const [status, setStatus] = useViewPreference<TelemetryAlertIssueStatus>('telemetry-issues.status', 'active', (value): value is TelemetryAlertIssueStatus => ISSUE_TABS.some(tab => tab.status === value));
+  const queryStatus = linked ? 'active' : status;
   const [issues, setIssues] = useState<TelemetryAlertIssue[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -70,12 +74,13 @@ export function TelemetryIssuesPage() {
   const [until, setUntil] = useState('');
   const requestVersion = useRef(0);
 
-  const load = useCallback(async () => {
+  const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('telemetry-issues', 60);
+  const readData = useCallback(async (signal: AbortSignal) => {
     const version = ++requestVersion.current;
-    setLoading(true);
     try {
       if (linked) {
         const response = await alertsApi.getTelemetryIssue(linked);
+        if (signal.aborted) return false;
         if (version !== requestVersion.current) return;
         setIssues(response.data ? [response.data] : []);
         setTotal(response.data ? 1 : 0);
@@ -83,24 +88,23 @@ export function TelemetryIssuesPage() {
         setError('');
         return;
       }
-      const response = await alertsApi.listTelemetryIssues(status, PAGE_SIZE, offset);
+      const response = await alertsApi.listTelemetryIssues(queryStatus, PAGE_SIZE, offset);
+      if (signal.aborted) return false;
       if (requestVersion.current !== version) return;
       setIssues(response.data?.issues ?? []);
       setTotal(response.data?.total ?? 0);
       setError('');
     } catch (err) {
+      if (signal.aborted) return false;
       if (requestVersion.current !== version) return;
       setError(err instanceof ApiError ? err.message : 'Failed to load telemetry issues');
+      return false;
     } finally {
-      if (requestVersion.current === version) setLoading(false);
+      if (!signal.aborted && requestVersion.current === version) setLoading(false);
     }
-  }, [status, offset, linked]);
-
-  useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
+  }, [queryStatus, offset, linked]);
+  useEffect(() => { setLoading(true); }, [queryStatus, offset, linked]);
+  const { refresh: load, ...refreshState } = useRefresh(readData, { intervalSeconds: refreshSeconds, paused: !!dismissing || !!workingId });
 
   const changeStatus = (next: TelemetryAlertIssueStatus) => {
     if (linked) setParams(previous => { previous.delete('issue'); return previous; });
@@ -136,11 +140,11 @@ export function TelemetryIssuesPage() {
       });
       setDismissing(null);
       setNotice('Issue dismissed. It remains visible here while the condition is firing.');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       const staleMessage = err instanceof ApiError && err.status === 409 ? err.message : null;
       if (staleMessage) {
-        await load();
+        await load({ afterPending: true });
         setError(staleMessage);
       } else {
         setError(err instanceof ApiError ? err.message : 'Failed to dismiss telemetry issue');
@@ -158,11 +162,11 @@ export function TelemetryIssuesPage() {
     try {
       await alertsApi.resumeTelemetryIssue(issue.id, { expectedRevision: issue.revision });
       setNotice('Issue returned to Active. A notification will be sent after the next successful evaluation confirms it is still firing.');
-      await load();
+      await load({ afterPending: true });
     } catch (err) {
       const staleMessage = err instanceof ApiError && err.status === 409 ? err.message : null;
       if (staleMessage) {
-        await load();
+        await load({ afterPending: true });
         setError(staleMessage);
       } else {
         setError(err instanceof ApiError ? err.message : 'Failed to resume telemetry issue');
@@ -180,9 +184,7 @@ export function TelemetryIssuesPage() {
         description={<>A firing issue continues to be evaluated while dismissed. Dismissal changes notification state only; recovery happens when its condition ends or its rule stops tracking the series.</>}
         actions={<div className="flex gap-2">
           <Link className="btn btn-secondary whitespace-nowrap" to="/administration/alerts">Telemetry rules</Link>
-          <Button variant="secondary" onClick={() => void load()} disabled={loading} aria-label="Refresh telemetry issues">
-            <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
-          </Button>
+          <RefreshControls {...refreshState} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void load()} />
         </div>}
       />
 

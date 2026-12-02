@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ViewPreferenceScope } from '../hooks/useViewPreference';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { ConfirmProvider } from '../context/ConfirmContext';
 import { LogsSearchPage } from './LogsSearch';
 
@@ -39,12 +40,40 @@ function renderPage(path = '/logs') {
 describe('LogsSearchPage', () => {
   beforeEach(() => {
     cleanup();
+    localStorage.clear();
     vi.clearAllMocks();
     status.mockResolvedValue({ data: healthy });
     listSources.mockResolvedValue({ data: { sources: [], truncated: false } });
     listServices.mockResolvedValue({ data: [{ serviceId: 'suite-dovecot', name: 'Suite Mailbox', serviceType: 'dovecot' }] });
     listSavedSearches.mockResolvedValue({ data: [] });
     search.mockResolvedValue({ data: { rows: [], limit: 200, truncated: false, query: '*' } });
+  });
+
+  it('restores saved refresh and range choices and includes them in copied links', async () => {
+    localStorage.setItem('robin-admin.view.reader.logs-search.refresh', '0');
+    localStorage.setItem('robin-admin.view.reader.logs-search.range', JSON.stringify({ kind: 'relative', preset: '24h' }));
+    function Location() { return <output data-testid="view-location">{useLocation().search}</output>; }
+    render(<MemoryRouter initialEntries={['/logs']}><ViewPreferenceScope value="reader"><ConfirmProvider><LogsSearchPage /><Location /></ConfirmProvider></ViewPreferenceScope></MemoryRouter>);
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText('Auto refresh')).toHaveValue('0');
+    await waitFor(() => expect(screen.getByTestId('view-location')).toHaveTextContent('range=24h'));
+    expect(screen.getByTestId('view-location')).toHaveTextContent('refresh=0');
+    const { start, end } = search.mock.calls[0][0];
+    expect(end - start).toBe(86400);
+  });
+
+  it('keeps the previous search result visible when refreshing fails', async () => {
+    search.mockResolvedValueOnce({ data: {
+      rows: [{ time: '2026-11-03T10:00:00Z', message: 'Previous successful result', serviceId: '', serviceType: '', source: '', sourceName: '', sourceType: '', severity: '', host: '', environment: '', receivedAt: '', eventId: '' }],
+      limit: 200, truncated: false, query: '*',
+    } }).mockRejectedValueOnce(new Error('Store unavailable'));
+    renderPage();
+    await screen.findByText('Previous successful result');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh now' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh now' }));
+    expect(await screen.findByText('Store unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Previous successful result')).toBeInTheDocument();
+    expect(screen.getByLabelText('Refresh status')).toHaveTextContent(/Refresh failed.*last updated/);
   });
 
   it('searches the deep-linked service and shows rows with service names', async () => {

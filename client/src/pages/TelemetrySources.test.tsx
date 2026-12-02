@@ -90,7 +90,7 @@ describe('Telemetry sources', () => {
     api.telemetry.sources.mockResolvedValue({ success: true, data: { ...data, truncated: true } });
     renderPage();
     expect(await screen.findByText(/counts may be incomplete/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh sources' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh now' }));
     await waitFor(() => expect(api.telemetry.sources).toHaveBeenCalledTimes(2));
   });
   it('shows viewers the host list only', async () => {
