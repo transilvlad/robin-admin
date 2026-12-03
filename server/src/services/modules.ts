@@ -40,6 +40,7 @@ const MAX_LEASE_MS = 24 * 60 * 60_000;
 const MAX_OFFLINE_GRACE_MS = 72 * 60 * 60_000;
 const LICENSE_REFRESH_RETRY_MS = 60_000;
 let sheriffPublicKeysCache: { checkedAt: number; keys: SheriffPublicKey[] } | null = null;
+let sheriffPublicKeysRequest: Promise<SheriffPublicKey[]> | null = null;
 const moduleLicenseRefreshes = new Map<string, Promise<void>>();
 
 export interface ModuleViewModel extends ModuleSummary {
@@ -540,6 +541,12 @@ async function getSheriffPublicKeys(): Promise<SheriffPublicKey[]> {
     return sheriffPublicKeysCache.keys;
   }
 
+  if (sheriffPublicKeysRequest) return sheriffPublicKeysRequest;
+  sheriffPublicKeysRequest = loadSheriffPublicKeys().finally(() => { sheriffPublicKeysRequest = null; });
+  return sheriffPublicKeysRequest;
+}
+
+async function loadSheriffPublicKeys(): Promise<SheriffPublicKey[]> {
   const discoveredKeys = extractSheriffPublicKeys(
     (await fetchSheriffDiscovery())?.data?.publicKeys,
     config.sheriff.rootPublicKeyPem,
@@ -757,13 +764,12 @@ export async function listModulesForUi(): Promise<ModuleViewModel[]> {
     (moduleEntry) => refreshModuleLicenseIfNeeded(moduleEntry.slug),
   ));
   modules = await listModuleSummaries();
-  const runtimeStates = await Promise.all(modules.map((moduleSummary) => probeModuleRuntime(moduleSummary)));
-  const sheriffPublicKeys = modules.some((moduleEntry) => moduleEntry.tier === 'paid')
-    ? await getSheriffPublicKeys()
-    : [];
-  const identity = modules.some((moduleEntry) => moduleEntry.tier === 'paid')
-    ? await getModuleLicenseIdentity()
-    : null;
+  const hasPaidModules = modules.some((moduleEntry) => moduleEntry.tier === 'paid');
+  const [runtimeStates, sheriffPublicKeys, identity] = await Promise.all([
+    Promise.all(modules.map((moduleSummary) => probeModuleRuntime(moduleSummary))),
+    hasPaidModules ? getSheriffPublicKeys() : Promise.resolve([]),
+    hasPaidModules ? getModuleLicenseIdentity() : Promise.resolve(null),
+  ]);
   return Promise.all(modules.map(async (moduleSummary, index) => ({ ...buildModuleViewModel(
     moduleSummary,
     runtimeStates[index],
