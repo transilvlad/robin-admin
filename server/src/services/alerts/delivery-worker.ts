@@ -1,6 +1,7 @@
 import { operationsPolicy } from '../operations-settings.js';
 import { completeAlertDelivery, claimDueAlertDeliveries, expireStaleAlertDeliveries, getAlertWebhook, type ClaimedAlertDelivery } from '../../db/queries/alerts.js';
 import { logger } from '../../logger.js';
+import { runBackgroundTask } from '../background-tasks.js';
 import { validateOutboundUrl } from '../../middleware/security.js';
 import { sendAlertWebhook } from './webhook-transport.js';
 import { sendSentryAlert, sentryDeliveryUrl } from './sentry.js';
@@ -65,7 +66,11 @@ export function stopAlertDeliveryWorker(): void {
   logger.info('Alert delivery worker stopped');
 }
 
-async function runOnce(): Promise<void> {
+function runOnce(): Promise<void> {
+  return runBackgroundTask(runOnceWork);
+}
+
+async function runOnceWork(): Promise<void> {
   if (running || !operationsPolicy().alertsEnabled) {
     return;
   }

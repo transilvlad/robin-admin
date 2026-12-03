@@ -20,6 +20,7 @@ import {
 } from '../db/queries/fleet-service-secrets.js';
 import { recordFleetServiceObservation } from '../db/queries/fleet-service-observations.js';
 import { logger } from '../logger.js';
+import { runBackgroundTask, trackBackgroundTask } from './background-tasks.js';
 import { robinAuthHeaders } from './robin-api.js';
 import {
   getClamavLiveMetrics,
@@ -3276,7 +3277,11 @@ async function pollOnce(): Promise<void> {
   }
 }
 
-async function runPollCycle(): Promise<void> {
+function runPollCycle(): Promise<void> {
+  return runBackgroundTask(runPollCycleWork);
+}
+
+async function runPollCycleWork(): Promise<void> {
   if (pollInFlight) {
     logger.warn('Skipping metrics poll because the previous cycle is still running');
     return;
@@ -3315,7 +3320,7 @@ export function startMetricsPoller(): void {
 
   pollStarting = true;
   const startGeneration = ++pollStartGeneration;
-  void getConfig().then((config) => {
+  void trackBackgroundTask(getConfig().then((config) => {
     if (startGeneration !== pollStartGeneration) {
       return;
     }
@@ -3329,7 +3334,7 @@ export function startMetricsPoller(): void {
     logger.error('Failed to start metrics poller', { error: (error as Error).message });
   }).finally(() => {
     pollStarting = false;
-  });
+  }));
 }
 
 // Docker sends SIGKILL 10s after SIGTERM; leave room for the rest of shutdown.

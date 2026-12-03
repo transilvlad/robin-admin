@@ -1,4 +1,5 @@
 import { logger } from '../../logger.js';
+import { runBackgroundTask } from '../background-tasks.js';
 import { runLogsAlertEvaluation } from './logs-rules.js';
 
 const EVALUATION_INTERVAL_MS = 60_000;
@@ -19,7 +20,11 @@ export function stopLogsRuleScheduler(): void {
   timer = null;
 }
 
-async function runOnce(): Promise<void> {
+function runOnce(): Promise<void> {
+  return runBackgroundTask(runOnceWork);
+}
+
+async function runOnceWork(): Promise<void> {
   if (running) return;
   running = true;
   try {

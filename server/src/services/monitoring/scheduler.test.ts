@@ -4,6 +4,7 @@ import { getConfig } from '../../db/queries/config.js';
 vi.mock('../../db/queries/config.js', () => ({ getConfig: vi.fn() }));
 import { getMonitoringCheck, getMonitoringCheckSecrets, isMonitoringCheckPlacedLocally, listDueMonitoringChecks, pruneMonitoringHistory, recordMonitoringObservation } from '../../db/queries/monitoring.js';
 import { runMonitoringProbe } from './probes.js';
+import { drainBackgroundTasks } from '../background-tasks.js';
 import { runMonitoringCheckNow, runMonitoringMaintenance, runMonitoringSchedulerOnce } from './scheduler.js';
 
 vi.mock('../../db/queries/monitoring.js', () => ({
@@ -198,6 +199,27 @@ it('expires waiting manual work without running it and releases failed execution
     delayed.resolve(UP);
     await settled;
     vi.useRealTimers();
+  }
+});
+
+it('drains queued checks started by another check finishing', async () => {
+  vi.mocked(getConfig).mockResolvedValue({ ...policy, monitoringConcurrency: 1, monitoringManualConcurrency: 1 } as never);
+  const probes = holdProbes();
+  const first = runMonitoringCheckNow(9001);
+  const second = runMonitoringCheckNow(9002);
+  const work = Promise.all([first, second]);
+  try {
+    await vi.waitFor(() => expect(runMonitoringProbe).toHaveBeenCalledTimes(1));
+    let drained = false;
+    const drain = drainBackgroundTasks().then(() => { drained = true; });
+    probes.release();
+    await vi.waitFor(() => expect(runMonitoringProbe).toHaveBeenCalledTimes(2));
+    expect(drained).toBe(false);
+    probes.release();
+    await Promise.all([work, drain]);
+    expect(recordMonitoringObservation).toHaveBeenCalledTimes(2);
+  } finally {
+    await probes.drain(work);
   }
 });
 

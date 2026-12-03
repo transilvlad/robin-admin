@@ -12,6 +12,7 @@
  */
 
 import { logger } from '../logger.js';
+import { runBackgroundTask } from './background-tasks.js';
 import {
   getDomainAggregates,
   getReporterAggregates,
@@ -21,7 +22,11 @@ import {
 } from './reporting-aggregate.js';
 import { getSourceAggregates } from './reporting-sources.js';
 
-export async function warmReportingCache(): Promise<void> {
+export function warmReportingCache(): Promise<void> {
+  return runBackgroundTask(warmReportingCacheWork);
+}
+
+async function warmReportingCacheWork(): Promise<void> {
   const started = Date.now();
   try {
     // The timeframe every screen defaults to: anchored to the newest report,

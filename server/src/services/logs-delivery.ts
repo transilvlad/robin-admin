@@ -9,6 +9,7 @@ import {
   type LogsStoreRow,
 } from '../db/queries/logs-spool.js';
 import { logger } from '../logger.js';
+import { runBackgroundTask } from './background-tasks.js';
 import { LogsStoreWriteError, MAX_BATCH_LINES, storedBatchSequences, writeStoreRows } from './logs-store.js';
 
 const LEASE_MS = 2 * 60 * 1000;
@@ -114,7 +115,11 @@ export async function deliverQueuedLogs(): Promise<number> {
   return batches.length;
 }
 
-async function tick(): Promise<void> {
+function tick(): Promise<void> {
+  return runBackgroundTask(tickWork);
+}
+
+async function tickWork(): Promise<void> {
   timer = null;
   if (running) return;
   running = true;

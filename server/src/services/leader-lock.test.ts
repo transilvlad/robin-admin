@@ -46,7 +46,7 @@ vi.mock('../config.js', () => ({
 }));
 
 import pg from 'pg';
-import { runAsLeader, isBackgroundJobsLeader, releaseLeaderLock } from './leader-lock.js';
+import { runAsLeader, isBackgroundJobsLeader, releaseLeaderLock, stopLeaderLockRetries } from './leader-lock.js';
 
 describe('leader-lock', () => {
   beforeEach(() => {
@@ -106,6 +106,37 @@ describe('leader-lock', () => {
     await vi.runOnlyPendingTimersAsync();
 
     expect(losing.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start jobs when a pending acquisition finishes after shutdown', async () => {
+    let finish!: () => void;
+    const candidate = makeClient(true);
+    candidate.connect.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    nextClients = [candidate];
+    const onLeader = vi.fn();
+    runAsLeader(onLeader);
+    stopLeaderLockRetries();
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onLeader).not.toHaveBeenCalled();
+    expect(candidate.end).toHaveBeenCalledTimes(1);
+    expect(isBackgroundJobsLeader()).toBe(false);
+  });
+
+  it('stops leadership retries without releasing a held lock', async () => {
+    const winner = makeClient(true);
+    nextClients = [winner];
+    runAsLeader(vi.fn());
+    await vi.runOnlyPendingTimersAsync();
+    expect(isBackgroundJobsLeader()).toBe(true);
+
+    stopLeaderLockRetries();
+
+    expect(isBackgroundJobsLeader()).toBe(true);
+    expect(winner.query).not.toHaveBeenCalledWith('SELECT pg_advisory_unlock($1)', [847_362_910_142]);
+    expect(winner.end).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(clientInstances).toHaveLength(1);
   });
 
   it('releaseLeaderLock unlocks and closes the held connection', async () => {

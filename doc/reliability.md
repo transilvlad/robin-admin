@@ -1,5 +1,13 @@
 # Reliability validation
 
+On SIGTERM or SIGINT, Admin closes its HTTP listener, ends idle agent command
+polls and stops scheduled producers. Active requests and tracked background
+work drain before session, application and service pools close. Shutdown has
+an eight-second deadline; an incomplete drain exits with failure without
+closing pools underneath unfinished work. Configure the container stop grace
+period above that deadline. Durable queues retain pending work for the next
+process; a forced stop does not prove that every external delivery completed.
+
 Run `node scripts/reliability-soak.mjs` from `server` after building the backend
 and `docker build -t robin-agent:reliability agent` from the repository root.
 Linux, Node 22.23.4+, 24.22.1+ or 26.12.1+, PostgreSQL, Docker and OpenSSL are required. Database

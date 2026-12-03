@@ -8,6 +8,7 @@
 import { getConfig } from '../../db/queries/config.js';
 import { observabilityDefaults } from '../observability-settings.js';
 import { logger } from '../../logger.js';
+import { runBackgroundTask, trackBackgroundTask } from '../background-tasks.js';
 import {
   getMonitoringCheck,
   getMonitoringCheckSecrets,
@@ -51,7 +52,11 @@ function capacityError(message: string): Error {
   return error;
 }
 
-async function runExpiredSilenceEvaluation(): Promise<void> {
+function runExpiredSilenceEvaluation(): Promise<void> {
+  return runBackgroundTask(runExpiredSilenceEvaluationWork);
+}
+
+async function runExpiredSilenceEvaluationWork(): Promise<void> {
   try {
     const timedOutChecks = await expireOverdueMonitoringPushRuns();
     for (const checkId of timedOutChecks) {
@@ -98,14 +103,14 @@ function drainChecks(): void {
     clearTimeout(item.timer);
     active += 1;
     if (!item.scheduled) manualActive += 1;
-    void executeCheck(item).then(item.resolve, item.reject).finally(() => {
+    void trackBackgroundTask(executeCheck(item).then(item.resolve, item.reject).finally(() => {
       active -= 1;
       if (!item.scheduled) manualActive -= 1;
       drainChecks();
       // A full claim means more checks were probably due: refill now rather
       // than waiting for the next tick.
       if (timer && backlog) void runOnce();
-    });
+    }));
   }
 }
 
@@ -146,7 +151,7 @@ export function startMonitoringScheduler(): void {
   maintenanceTimer = setInterval(() => void runMonitoringMaintenance(), MAINTENANCE_INTERVAL_MS);
   maintenanceTimer.unref();
   locationEvaluationTimer = setInterval(() => {
-    void evaluateAllMonitoringChecks().catch(error => {
+    void runBackgroundTask(evaluateAllMonitoringChecks).catch(error => {
       logger.error('Monitoring location evaluation failed', { error: (error as Error).message });
       reportError(error, 'monitoring-locations');
     });
@@ -178,7 +183,11 @@ export function stopMonitoringScheduler(): void {
   logger.info('Monitoring scheduler stopped');
 }
 
-export async function runMonitoringMaintenance(): Promise<void> {
+export function runMonitoringMaintenance(): Promise<void> {
+  return runBackgroundTask(runMonitoringMaintenanceWork);
+}
+
+async function runMonitoringMaintenanceWork(): Promise<void> {
   try {
     const settings = await getConfig();
     const removed = await pruneMonitoringHistory(settings.monitoringObservationRetentionDays, settings.monitoringHistoryRetentionDays);
@@ -211,7 +220,11 @@ function freeScheduledSlots(): number {
   return policy.monitoringConcurrency - active - waitingScheduled - waitingManual;
 }
 
-async function runOnce(): Promise<void> {
+function runOnce(): Promise<void> {
+  return runBackgroundTask(runOnceWork);
+}
+
+async function runOnceWork(): Promise<void> {
   if (claiming) {
     return;
   }

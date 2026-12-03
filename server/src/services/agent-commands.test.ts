@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../db/queries/agent-commands.js', async () => (await import('../../tests/agent-command-query-mock.js')).agentCommandQueryMock);
 
 import { advertiseAgentActions, agentCommandQueryMock, resetAgentCommandQueryMock } from '../../tests/agent-command-query-mock.js';
-import { agentSupports, completeAgentCommand, pollAgentCommands, resetAgentCommandsForTests, runAgentCommand } from './agent-commands.js';
+import { agentSupports, completeAgentCommand, pollAgentCommands, resetAgentCommandsForTests, runAgentCommand, stopAgentCommandPolls } from './agent-commands.js';
 
 afterEach(() => {
   resetAgentCommandsForTests();
@@ -34,6 +34,16 @@ describe('result at the timeout boundary', () => {
 });
 
 describe('pollAgentCommands', () => {
+  it('drains idle polls on shutdown and does not open another database-backed poll', async () => {
+    const first = pollAgentCommands('agent-1', [], 60_000, []);
+    stopAgentCommandPolls();
+    await expect(first.commands).resolves.toEqual([]);
+    const calls = agentCommandQueryMock.acknowledgeAgentCommands.mock.calls.length;
+    const next = pollAgentCommands('agent-2', [], 60_000, []);
+    await expect(next.commands).resolves.toEqual([]);
+    expect(agentCommandQueryMock.acknowledgeAgentCommands).toHaveBeenCalledTimes(calls);
+  });
+
   it('settles an idle poll with no commands when cancelled, idempotently', async () => {
     const poll = pollAgentCommands('agent-1', ['postfix.queue.flush'], 60_000, []);
     poll.cancel();

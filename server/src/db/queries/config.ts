@@ -6,6 +6,7 @@ import { query, getClient } from '../connection.js';
 import type { PoolClient } from 'pg';
 import { validatePostgresIdentifier } from '../postgres-identifier.js';
 import { logger } from '../../logger.js';
+import { runBackgroundTask } from '../../services/background-tasks.js';
 import { OBSERVABILITY_SETTINGS, observabilityDefaults, type ObservabilityKey, type ObservabilitySettings } from '../../services/observability-settings.js';
 import { REPORTING_SETTINGS, reportingDefaults, applyReportingSettings, type ReportingSettings } from '../../services/reporting-settings.js';
 import { OPERATIONS_SETTINGS, OPERATIONS_KEYS, operationsDefaults, applyOperationsSettings, validateOperationsSettings, type OperationsSettings } from '../../services/operations-settings.js';
@@ -905,7 +906,11 @@ export async function cleanupOldAuditLog(): Promise<number> {
 let reportingMaintenanceTimer: NodeJS.Timeout | null = null;
 const REPORTING_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-async function runReportingMaintenance(): Promise<void> {
+function runReportingMaintenance(): Promise<void> {
+  return runBackgroundTask(runReportingMaintenanceWork);
+}
+
+async function runReportingMaintenanceWork(): Promise<void> {
   try {
     const reporting = await cleanupOldReportingReports();
     const auditLog = await cleanupOldAuditLog();

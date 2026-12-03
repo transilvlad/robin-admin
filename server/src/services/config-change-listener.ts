@@ -29,7 +29,9 @@ let leaderSnapshot: BackgroundConfigSnapshot | null = null;
 let workerUpdateQueue = Promise.resolve();
 
 function serializeWorkerUpdate(operation: () => Promise<void>): Promise<void> {
-  workerUpdateQueue = workerUpdateQueue.then(operation).catch(error => {
+  workerUpdateQueue = workerUpdateQueue.then(async () => {
+    if (!stopped) await operation();
+  }).catch(error => {
     logger.error('Failed to apply configuration change on background-jobs leader', { error: (error as Error).message });
   });
   return workerUpdateQueue;
@@ -184,8 +186,9 @@ export async function stopConfigChangeListener(): Promise<void> {
   leaderSnapshot = null;
   const client = listenerClient;
   listenerClient = null;
+  client?.removeAllListeners('notification');
+  await workerUpdateQueue;
   if (!client) return;
-  client.removeAllListeners('notification');
   try {
     await client.query(`UNLISTEN ${CHANNEL}`);
     client.release();

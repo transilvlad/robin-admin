@@ -1,4 +1,5 @@
 import { logger } from '../../logger.js';
+import { runBackgroundTask } from '../background-tasks.js';
 import { operationsPolicy } from '../operations-settings.js';
 import { runTelemetryRuleEvaluation } from './telemetry-rules.js';
 import { reportError } from '../error-reporting.js';
@@ -25,7 +26,11 @@ export function stopTelemetryRuleScheduler(): void {
   timer = null;
 }
 
-async function runOnce(): Promise<void> {
+function runOnce(): Promise<void> {
+  return runBackgroundTask(runOnceWork);
+}
+
+async function runOnceWork(): Promise<void> {
   if (running) return;
   running = true;
   try {

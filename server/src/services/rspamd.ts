@@ -76,6 +76,7 @@ import {
 import { getFleetServiceById } from '../db/queries/fleet-services.js';
 import { encryptStoredSecret } from '../db/queries/secret-crypto.js';
 import { logger } from '../logger.js';
+import { runBackgroundTask } from './background-tasks.js';
 import { commandAgentFor, runAgentCommand } from './agent-commands.js';
 
 const execFileAsync = promisify(execFile);
@@ -1039,7 +1040,11 @@ export async function revokeDkimSelector(selectorId: number): Promise<boolean> {
   return revokeSelector(selectorId);
 }
 
-export async function runRspamdDkimMaintenance(): Promise<void> {
+export function runRspamdDkimMaintenance(): Promise<void> {
+  return runBackgroundTask(runRspamdDkimMaintenanceWork);
+}
+
+async function runRspamdDkimMaintenanceWork(): Promise<void> {
   for (const domain of await listDomainsDueForRotation()) {
     try {
       await createOrRotateDkimKey(domain.id, 'rotate');

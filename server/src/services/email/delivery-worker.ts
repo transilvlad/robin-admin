@@ -8,6 +8,7 @@ import {
 } from '../../db/queries/email.js';
 import { createAlertDelivery, listAlertWebhooks } from '../../db/queries/alerts.js';
 import { logger } from '../../logger.js';
+import { runBackgroundTask } from '../background-tasks.js';
 import { buildSentryAlertPayload } from '../alerts/sentry.js';
 import { resolveEmailRelays, sendEmailViaRelay } from './transport.js';
 
@@ -36,7 +37,11 @@ export function stopEmailDeliveryWorker(): void {
   logger.info('Email delivery worker stopped');
 }
 
-async function runOnce(): Promise<void> {
+function runOnce(): Promise<void> {
+  return runBackgroundTask(runOnceWork);
+}
+
+async function runOnceWork(): Promise<void> {
   if (running) return;
   running = true;
   try {

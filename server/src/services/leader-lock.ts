@@ -36,6 +36,7 @@ let retryTimer: NodeJS.Timeout | null = null;
 let isLeader = false;
 let leaderLost: (() => void) | null = null;
 let startRetrying: (() => void) | null = null;
+let generation = 0;
 
 /**
  * The lock connection dropped (Postgres restart, network blip): the lock is
@@ -56,7 +57,7 @@ function handleLostLock(candidate: pg.Client): void {
   startRetrying?.();
 }
 
-async function tryAcquire(): Promise<boolean> {
+async function tryAcquire(attemptGeneration: number): Promise<boolean> {
   const candidate = new pg.Client({
     host: config.postgres.host,
     port: config.postgres.port,
@@ -71,7 +72,7 @@ async function tryAcquire(): Promise<boolean> {
       'SELECT pg_try_advisory_lock($1) AS locked',
       [LOCK_KEY]
     );
-    if (!result.rows[0]?.locked) {
+    if (attemptGeneration !== generation || !result.rows[0]?.locked) {
       await candidate.end();
       return false;
     }
@@ -103,11 +104,12 @@ async function tryAcquire(): Promise<boolean> {
  * safe to call more than once. Safe to call once at startup.
  */
 export function runAsLeader(onLeader: () => void, onLost?: () => void): void {
+  const attemptGeneration = ++generation;
   leaderLost = onLost ?? null;
   const attempt = async () => {
-    if (isLeader) return;
-    const acquired = await tryAcquire();
-    if (acquired) {
+    if (isLeader || attemptGeneration !== generation) return;
+    const acquired = await tryAcquire(attemptGeneration);
+    if (acquired && attemptGeneration === generation) {
       isLeader = true;
       if (retryTimer) {
         clearInterval(retryTimer);
@@ -131,13 +133,19 @@ export function isBackgroundJobsLeader(): boolean {
   return isLeader;
 }
 
-/** Release the lock and stop retrying, for graceful shutdown. */
-export async function releaseLeaderLock(): Promise<void> {
+/** Stop acquiring leadership while retaining any lock already held. */
+export function stopLeaderLockRetries(): void {
+  generation += 1;
   startRetrying = null;
   if (retryTimer) {
     clearInterval(retryTimer);
     retryTimer = null;
   }
+}
+
+/** Release the lock and stop retrying, for graceful shutdown. */
+export async function releaseLeaderLock(): Promise<void> {
+  stopLeaderLockRetries();
   const current = client;
   client = null;
   isLeader = false;

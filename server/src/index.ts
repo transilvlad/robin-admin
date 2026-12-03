@@ -34,6 +34,9 @@ import rateLimit from 'express-rate-limit';
 
 import { config } from './config.js';
 import { logger } from './logger.js';
+import { createShutdownHandler } from './services/shutdown.js';
+import { stopBackgroundTasks, drainBackgroundTasks, runBackgroundTask } from './services/background-tasks.js';
+import { stopAgentCommandPolls } from './services/agent-commands.js';
 import { testConnection, closePool } from './db/connection.js';
 import { initializeSchema } from './db/schema.js';
 import { getConfig, startReportingMaintenanceScheduler, stopReportingMaintenanceScheduler } from './db/queries/config.js';
@@ -109,7 +112,7 @@ import { startConfigChangeListener, stopConfigChangeListener } from './services/
 import { startEmailDeliveryWorker, stopEmailDeliveryWorker } from './services/email/delivery-worker.js';
 import { warmReportingCache } from './services/reporting-warmup.js';
 import { startRspamdMaintenance, stopRspamdMaintenance } from './services/rspamd.js';
-import { runAsLeader, releaseLeaderLock } from './services/leader-lock.js';
+import { runAsLeader, releaseLeaderLock, stopLeaderLockRetries } from './services/leader-lock.js';
 import { closeRedisClients } from './services/redis.js';
 import { closePostgresPools } from './services/postgres.js';
 import { closeMariadbPools } from './services/mariadb.js';
@@ -508,30 +511,52 @@ app.use((err: Error, req: express.Request, res: express.Response, _next: express
   });
 });
 
-// Graceful shutdown
-async function shutdown() {
-  logger.info('Shutting down gracefully...');
-  // Let a running metrics cycle finish before the service pools close below.
-  await stopMetricsPoller();
-  stopAlertScheduler();
-  stopHostSecurityScheduler();
-  stopTelemetryRuleScheduler();
-  stopAlertDeliveryWorker();
-  stopEmailDeliveryWorker();
-  stopMonitoringScheduler();
-  stopMonitoringHeartbeats();
-  stopRspamdMaintenance();
-  stopReportingMaintenanceScheduler();
-  await stopConfigChangeListener();
-  await releaseLeaderLock();
-  await Promise.all([closeRedisClients(), closePostgresPools(), closeMariadbPools()]);
-  await sessionPool.end();
-  await closePool();
-  process.exit(0);
-}
+let httpServer: import('node:http').Server | undefined;
+let shuttingDown = false;
+const shutdown = createShutdownHandler({
+  closeHttp: () => {
+    shuttingDown = true;
+    stopBackgroundTasks();
+    const closed = new Promise<void>((resolve, reject) => {
+      if (!httpServer) return resolve();
+      httpServer.close(error => error ? reject(error) : resolve());
+    });
+    stopAgentCommandPolls();
+    return closed;
+  },
+  stopJobs: async () => {
+    logger.info('Shutting down gracefully...');
+    stopLeaderLockRetries();
+    stopAlertScheduler();
+    stopHostSecurityScheduler();
+    stopTelemetryRuleScheduler();
+    stopLogsRuleScheduler();
+    stopLogsDeliveryWorker();
+    stopAlertDeliveryWorker();
+    stopEmailDeliveryWorker();
+    stopMonitoringScheduler();
+    stopMonitoringHeartbeats();
+    stopRspamdMaintenance();
+    stopReportingMaintenanceScheduler();
+    await Promise.all([stopMetricsPoller(), stopConfigChangeListener()]);
+  },
+  drainJobs: drainBackgroundTasks,
+  releaseLeaderLock,
+  closeResources: async () => {
+    await Promise.all([closeRedisClients(), closePostgresPools(), closeMariadbPools()]);
+    await sessionPool.end();
+    await closePool();
+  },
+});
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+function handleShutdown(): void {
+  void shutdown().then(() => process.exit(0), error => {
+    logger.error('Graceful shutdown failed', { error: (error as Error).message });
+    process.exit(1);
+  });
+}
+process.on('SIGTERM', handleShutdown);
+process.on('SIGINT', handleShutdown);
 
 // Start server
 async function start() {
@@ -554,6 +579,8 @@ async function start() {
     // Services after agents: the axis wiring (agent/log/config) FKs to fleet_agents.
     await bootstrapFleetServicesFromConfig();
 
+    if (shuttingDown) return;
+
     // Singleton background jobs (metrics polling, alert scheduling/delivery,
     // Logs delivery, Rspamd DKIM maintenance) must run on exactly one replica
     // at a time — see services/leader-lock.ts. This is a no-op wait when
@@ -568,9 +595,9 @@ async function start() {
       startAlertDeliveryWorker();
       startEmailDeliveryWorker();
       startMonitoringHeartbeats();
-      void getConfig()
+      void runBackgroundTask(() => getConfig()
         .then((adminConfig) => {
-          if (adminConfig.monitoringEnabled) {
+          if (!shuttingDown && adminConfig.monitoringEnabled) {
             startMonitoringScheduler();
           } else {
             logger.info('Monitoring scheduler not started because Monitoring is disabled.');
@@ -578,7 +605,7 @@ async function start() {
         })
         .catch((error) => {
           logger.error('Failed to read monitoring capability state', { error: (error as Error).message });
-        });
+        }));
       startRspamdMaintenance();
       startReportingMaintenanceScheduler();
     }, () => {
@@ -598,7 +625,8 @@ async function start() {
     startConfigChangeListener();
 
     // Start listening
-    app.listen(config.port, config.host, () => {
+    if (shuttingDown) return;
+    httpServer = app.listen(config.port, config.host, () => {
       logger.info(`Robin Admin server started on ${config.host}:${config.port}`);
       logger.info(`Environment: ${config.nodeEnv}`);
       // After the port is open, so warming never delays readiness.
@@ -610,4 +638,4 @@ async function start() {
   }
 }
 
-start();
+void runBackgroundTask(start);

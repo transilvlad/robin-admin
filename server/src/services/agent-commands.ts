@@ -80,6 +80,13 @@ const POLL_SLEEP_MS = 500;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const pollers = new Map<string, AgentPoller>();
+let stopping = false;
+
+/** End idle long-polls before the HTTP listener drains on shutdown. */
+export function stopAgentCommandPolls(): void {
+  stopping = true;
+  for (const poller of pollers.values()) poller.cancelOpenPoll?.();
+}
 
 function isAction(value: string): value is AgentCommandAction {
   return (AGENT_COMMAND_ACTIONS as readonly string[]).includes(value);
@@ -194,6 +201,7 @@ export function pollAgentCommands(
   waitMs: number,
   acked: string[],
 ): { commands: Promise<AgentCommand[]>; cancel: () => void } {
+  if (stopping) return { commands: Promise.resolve([]), cancel: () => undefined };
   const poller = pollers.get(agentId) ?? { actions: new Set<string>(), lastPollAt: 0, cancelOpenPoll: null, wakeOpenPoll: null };
   poller.cancelOpenPoll?.();
   poller.actions = new Set(actions.filter(isAction));
@@ -271,6 +279,7 @@ export async function completeAgentCommand(
 
 /** Test hook: forget all process-local agent channel state. */
 export function resetAgentCommandsForTests(): void {
+  stopping = false;
   for (const poller of pollers.values()) {
     poller.cancelOpenPoll?.();
   }
