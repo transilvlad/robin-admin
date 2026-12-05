@@ -19,6 +19,7 @@ import (
 	"github.com/transilvlad/robin-admin/beacon/internal/autostart"
 	"github.com/transilvlad/robin-admin/beacon/internal/browser"
 	"github.com/transilvlad/robin-admin/beacon/internal/icon"
+	"github.com/transilvlad/robin-admin/beacon/internal/notifications"
 	"github.com/transilvlad/robin-admin/beacon/internal/storage"
 	selfupdate "github.com/transilvlad/robin-admin/beacon/internal/update"
 	"golang.org/x/mod/semver"
@@ -26,6 +27,7 @@ import (
 
 type trayUI struct {
 	client            *app.App
+	store             *storage.Store
 	busy              atomic.Bool
 	mu                sync.Mutex
 	wg                sync.WaitGroup
@@ -36,6 +38,12 @@ type trayUI struct {
 	applying          bool
 	updating          bool
 	latest            app.State
+	notifications     notifications.Tracker
+	notifyEnabled     bool
+	notifyContext     context.Context
+	notifyCancel      context.CancelFunc
+	notifySend        func(context.Context, string) error
+	notificationError string
 	staged            *selfupdate.Staged
 	stageURL          string
 	lastUpdateVersion string
@@ -50,6 +58,7 @@ type trayUI struct {
 	update            *systray.MenuItem
 	open              *systray.MenuItem
 	start             *systray.MenuItem
+	notificationMenu  *systray.MenuItem
 	restart           *systray.MenuItem
 	about             *systray.MenuItem
 	signOut           *systray.MenuItem
@@ -58,7 +67,7 @@ type trayUI struct {
 
 func runTray(ctx context.Context, store *storage.Store, onReady func()) {
 	updateCtx, cancel := context.WithCancel(ctx)
-	ui := &trayUI{ctx: updateCtx, cancel: cancel, onReady: onReady}
+	ui := &trayUI{ctx: updateCtx, cancel: cancel, onReady: onReady, store: store, notifySend: notifications.Send}
 	ui.client = app.New(ctx, store, version, ui.refresh)
 	systray.Run(func() { ui.ready(ctx) }, ui.close)
 }
@@ -80,13 +89,21 @@ func (ui *trayUI) ready(ctx context.Context) {
 	ui.open = systray.AddMenuItem("Open Robin Admin", "Manage your devices")
 	systray.AddSeparator()
 	ui.start = systray.AddMenuItemCheckbox("Start at login", "Launch Beacon when you sign in", false)
+	enabled, err := ui.store.NotificationsEnabled()
+	if err != nil {
+		go showError(fmt.Errorf("could not read notification preference: %w", err))
+	}
+	ui.mu.Lock()
+	ui.setNotificationStateLocked(enabled)
+	ui.mu.Unlock()
+	ui.notificationMenu = systray.AddMenuItemCheckbox("Desktop notifications", "Show address and sync notifications", enabled)
 	ui.restart = systray.AddMenuItem("Restart to update", "Install the verified update")
 	ui.restart.Hide()
 	ui.about = systray.AddMenuItem("About", "About Robin Beacon")
 	systray.AddSeparator()
 	ui.signOut = systray.AddMenuItem("Sign out", "Revoke the device and expire its addresses")
 	ui.quit = systray.AddMenuItem("Quit", "Exit without revoking the device")
-	enabled, err := autostart.Enabled()
+	enabled, err = autostart.Enabled()
 	if err != nil {
 		go showError(fmt.Errorf("could not read start-at-login setting: %w", err))
 	} else if enabled {
@@ -123,6 +140,8 @@ func (ui *trayUI) ready(ctx context.Context) {
 				go ui.openAction()
 			case <-ui.start.ClickedCh:
 				go ui.autostartAction()
+			case <-ui.notificationMenu.ClickedCh:
+				go ui.notificationAction()
 			case <-ui.restart.ClickedCh:
 				go ui.restartAction()
 			case <-ui.about.ClickedCh:
@@ -139,10 +158,17 @@ func (ui *trayUI) ready(ctx context.Context) {
 
 func (ui *trayUI) refresh(state app.State) {
 	ui.mu.Lock()
-	defer ui.mu.Unlock()
-	if ui.status == nil {
+	if ui.status == nil || ui.closing {
+		ui.mu.Unlock()
 		return
 	}
+	current := ui.client.State()
+	if state.SignedIn != current.SignedIn ||
+		(state.SignedIn && (state.DeviceID != current.DeviceID || state.Server != current.Server)) {
+		ui.mu.Unlock()
+		return
+	}
+	notice := ui.notifications.Observe(state)
 	ui.latest = state
 	iconState := "signed-out"
 	if state.SignedIn {
@@ -187,9 +213,13 @@ func (ui *trayUI) refresh(state app.State) {
 	regular, template, err := icon.Images(iconState)
 	if err != nil {
 		log.Printf("load tray icon: %v", err)
-		return
+	} else {
+		systray.SetTemplateIcon(template, regular)
 	}
-	systray.SetTemplateIcon(template, regular)
+	if notice != "" {
+		ui.sendNotificationLocked(notice, false)
+	}
+	ui.mu.Unlock()
 }
 
 func (ui *trayUI) scheduleUpdateLocked(state app.State) {
@@ -294,9 +324,13 @@ func (ui *trayUI) statusAction() {
 	message := statusText(ui.client.State())
 	ui.mu.Lock()
 	updateError := ui.updateError
+	notificationError := ui.notificationError
 	ui.mu.Unlock()
 	if updateError != "" {
 		message += "\nUpdate: " + updateError
+	}
+	if notificationError != "" {
+		message += "\nNotifications: " + notificationError
 	}
 	showInfo(message)
 }
@@ -334,12 +368,23 @@ func (ui *trayUI) updateAction(ctx context.Context) {
 	defer ui.busy.Store(false)
 	timeout, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	if err := ui.client.UpdateNow(timeout); err != nil {
+	ui.mu.Lock()
+	ui.notifications.BeginManualUpdate()
+	ui.mu.Unlock()
+	err := ui.client.UpdateNow(timeout)
+	ui.mu.Lock()
+	notice := ui.notifications.EndManualUpdate(err == nil)
+	sent := false
+	if err == nil {
+		sent = ui.sendNotificationLocked(notice, true)
+	}
+	ui.mu.Unlock()
+	if err != nil {
 		showError(fmt.Errorf("could not refresh the address: %w", err))
 		return
 	}
-	if err := zenity.Notify("Robin Beacon updated your known address.", zenity.Title("Robin Beacon")); err != nil {
-		showInfo("Robin Beacon updated your known address.")
+	if !sent && ctx.Err() == nil {
+		showInfo(notice)
 	}
 }
 
@@ -368,6 +413,78 @@ func (ui *trayUI) autostartAction() {
 	} else {
 		ui.start.Check()
 	}
+}
+
+func (ui *trayUI) notificationAction() {
+	ui.mu.Lock()
+	if ui.closing {
+		ui.mu.Unlock()
+		return
+	}
+	enabled := !ui.notifyEnabled
+	err := ui.store.SetNotificationsEnabled(enabled)
+	if err == nil {
+		ui.setNotificationStateLocked(enabled)
+		ui.notificationError = ""
+		if enabled {
+			ui.notificationMenu.Check()
+			ui.sendNotificationLocked("Desktop notifications are enabled.", true)
+		} else {
+			ui.notificationMenu.Uncheck()
+		}
+	}
+	ui.mu.Unlock()
+	if err != nil {
+		showError(fmt.Errorf("could not change notification preference: %w", err))
+		return
+	}
+}
+
+func (ui *trayUI) setNotificationStateLocked(enabled bool) {
+	if ui.notifyCancel != nil {
+		ui.notifyCancel()
+		ui.notifyCancel = nil
+		ui.notifyContext = nil
+	}
+	ui.notifyEnabled = enabled
+	if enabled {
+		ui.notifyContext, ui.notifyCancel = context.WithCancel(ui.ctx)
+	}
+}
+
+func (ui *trayUI) sendNotificationLocked(message string, reportFailure bool) bool {
+	if !ui.notifyEnabled || ui.closing {
+		return false
+	}
+	parent := ui.notifyContext
+	ui.wg.Add(1)
+	go func() {
+		defer ui.wg.Done()
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		defer cancel()
+		err := ui.notifySend(ctx, message)
+		if parent.Err() != nil {
+			return
+		}
+		ui.mu.Lock()
+		if ui.notifyContext != parent || ui.closing {
+			ui.mu.Unlock()
+			return
+		}
+		if err != nil {
+			ui.notificationError = err.Error()
+		} else {
+			ui.notificationError = ""
+		}
+		ui.mu.Unlock()
+		if err != nil {
+			log.Printf("Beacon notification: %v", err)
+			if reportFailure {
+				go showError(fmt.Errorf("could not display a desktop notification: %w", err))
+			}
+		}
+	}()
+	return true
 }
 
 func (ui *trayUI) signOutAction(ctx context.Context) {

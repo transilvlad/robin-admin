@@ -33,6 +33,16 @@ password. HTTPS is required except for loopback development servers.
 The tray provides status, an immediate address refresh, profile access,
 start-at-login, sign-out, and quit.
 
+Desktop notifications are optional. Enable **Desktop notifications** in the
+tray to receive a notification when a known address changes, an update fails,
+or a failed update recovers. Routine heartbeats do not generate notifications.
+The setting is saved for your operating-system user and can be turned off from
+the tray at any time. On Linux, notifications require a desktop notification
+service on the session D-Bus. On Windows, enabling notifications creates a
+per-user Start Menu shortcut; no installer is required. The shortcut remains
+if notifications are turned off and can be removed manually. Windows
+notifications use the system PowerShell.
+
 **Quit** does not revoke the device or invalidate its address; the existing
 lease expires normally. **Sign out** first revokes the device and immediately
 expires its addresses. If revocation cannot reach the server, Beacon remains
@@ -131,6 +141,11 @@ silently.
 - **Address does not update:** open **Check status** for the last error. Check
   network access, the account and global CIDR policies, trusted proxies, and
   whether Beacon remains enabled.
+- **Notifications do not appear:** enable them in the Beacon tray and check
+  your operating system's notification settings. On Linux, check that the
+  desktop notification service and session D-Bus are running; **Check status**
+  shows any notification delivery error. If Beacon was moved on Windows,
+  update or remove its old Start Menu shortcut.
 - **Updates do not appear:** check the advertised release version, HTTPS
   mirror, embedded signing key, and write permissions on the executable.
 - **A device was lost:** revoke it in Profile or have an administrator revoke
