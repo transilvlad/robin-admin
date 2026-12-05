@@ -104,8 +104,18 @@ vi.mock('../context/FeaturesContext', () => ({
   }),
 }));
 
+vi.mock('../components/beacon/BeaconDevices', () => ({
+  BeaconDevices: () => <div>Device list</div>,
+}));
+
 function buildAdminConfig() {
   return {
+    beaconEnabled: true,
+    beaconLeaseMinutes: 120,
+    beaconIpv6Prefix: 64,
+    beaconExpireOnUserDisable: true,
+    beaconAutoUpdate: true,
+    beaconUpdateBaseUrl: 'https://github.com/transilvlad/robin-admin/releases',
     reportingRetentionDays: 365,
     reportingCacheMiB: 128,
     reportingCacheEntries: 200,

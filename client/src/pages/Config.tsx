@@ -19,6 +19,7 @@ import { useIsAdmin } from '../hooks/useAuth';
 import { OperationsPolicyFields } from '../components/administration/OperationsPolicyFields';
 import { ModuleHostPolicies, type ModuleHostPoliciesHandle } from '../components/administration/ModuleHostPolicies';
 import { ModuleIdentityRotation } from '../components/administration/ModuleIdentityRotation';
+import { BeaconDevices } from '../components/beacon/BeaconDevices';
 import { operationsDefaults, type OperationsPolicy } from '../constants/operationsSettings';
 
 export type ConfigSection =
@@ -27,6 +28,12 @@ export type ConfigSection =
   | 'reporting';
 
 interface AdminConfig extends OperationsPolicy {
+  beaconEnabled: boolean;
+  beaconLeaseMinutes: number;
+  beaconIpv6Prefix: number;
+  beaconExpireOnUserDisable: boolean;
+  beaconAutoUpdate: boolean;
+  beaconUpdateBaseUrl: string;
   reportingCacheMiB: number;
   reportingCacheEntries: number;
   reportingCacheTtlSeconds: number;
@@ -126,7 +133,7 @@ type NewJailForm = {
   expiresAt: string;
 };
 
-type SecurityTab = 'login' | 'network' | 'jail' | 'runtime' | 'audit' | 'identity';
+type SecurityTab = 'login' | 'network' | 'jail' | 'runtime' | 'audit' | 'identity' | 'beacon';
 type IntegrationTab = 'capabilities' | 'configStore' | 'modules' | 'avatars';
 type ReportingTab = 'workspaces' | 'analysis' | 'detection' | 'dns' | 'ingestion' | 'retention';
 type ConfigTab = SecurityTab | IntegrationTab | ReportingTab;
@@ -138,6 +145,7 @@ const SECURITY_TABS: readonly MetricTab<SecurityTab>[] = [
   { id: 'runtime', label: 'Runtime', icon: ScrollText },
   { id: 'audit', label: 'Audit', icon: Activity },
   { id: 'identity', label: 'Module identity', icon: KeyRound },
+  { id: 'beacon', label: 'Robin Beacon', icon: Radio },
 ];
 
 const INTEGRATION_TABS: readonly MetricTab<IntegrationTab>[] = [
@@ -258,6 +266,12 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
   const { refresh: refreshFeatures } = useFeatures();
   const [config, setConfig] = useState<AdminConfig>({
     ...operationsDefaults(),
+    beaconEnabled: true,
+    beaconLeaseMinutes: 120,
+    beaconIpv6Prefix: 64,
+    beaconExpireOnUserDisable: true,
+    beaconAutoUpdate: true,
+    beaconUpdateBaseUrl: 'https://github.com/transilvlad/robin-admin/releases',
     reportingRetentionDays: 365,
     reportingCacheMiB: 128,
     reportingCacheEntries: 200,
@@ -1266,6 +1280,54 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
             <div className="xl:col-span-2" data-testid="module-identity-rotation-card">
               <ModuleIdentityRotation disabled={!isAdmin} />
             </div>
+          )}
+
+          {section === 'security' && activeTab === 'beacon' && (
+            <SectionCard
+              title="Robin Beacon"
+              description="Control device enrollment and the lifetime of device-managed known addresses."
+              icon={Radio}
+              className="xl:col-span-2"
+            >
+              <div className="grid gap-4 md:grid-cols-2">
+                <label className="flex items-start gap-3">
+                  <input type="checkbox" checked={config.beaconEnabled} disabled={!isAdmin}
+                    onChange={event => setConfig({ ...config, beaconEnabled: event.target.checked })} />
+                  <span><span className="block font-medium">Enable Robin Beacon</span>
+                    <span className="text-sm text-gray-500">Disabling stops enrollment and updates; existing addresses expire at the end of their leases.</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-3">
+                  <input type="checkbox" checked={config.beaconExpireOnUserDisable} disabled={!isAdmin}
+                    onChange={event => setConfig({ ...config, beaconExpireOnUserDisable: event.target.checked })} />
+                  <span><span className="block font-medium">Expire addresses when an account is disabled or deleted</span>
+                    <span className="text-sm text-gray-500">Devices are always revoked. Otherwise their addresses remain until lease expiry.</span>
+                  </span>
+                </label>
+                <Input label="Lease duration (minutes)" type="number" min={15} max={10080}
+                  value={config.beaconLeaseMinutes} disabled={!isAdmin}
+                  onChange={event => setConfig({ ...config, beaconLeaseMinutes: Number(event.target.value) })} />
+                <div>
+                  <Input label="IPv6 prefix length" type="number" min={64} max={128}
+                    value={config.beaconIpv6Prefix} disabled={!isAdmin}
+                    onChange={event => setConfig({ ...config, beaconIpv6Prefix: Number(event.target.value) })} />
+                  <p className="mt-1 text-xs text-gray-500">A /64 treats the whole subnet as known. Use /128 to trust only the observed address.</p>
+                </div>
+                <label className="flex items-start gap-3">
+                  <input type="checkbox" checked={config.beaconAutoUpdate} disabled={!isAdmin}
+                    onChange={event => setConfig({ ...config, beaconAutoUpdate: event.target.checked })} />
+                  <span className="font-medium">Allow verified automatic updates</span>
+                </label>
+                <Input label="Update release URL" type="url" value={config.beaconUpdateBaseUrl} disabled={!isAdmin}
+                  onChange={event => setConfig({ ...config, beaconUpdateBaseUrl: event.target.value })} />
+              </div>
+              {isAdmin && (
+                <div className="space-y-3 border-t border-gray-200 pt-5 dark:border-robin-gray-700">
+                  <h3 className="font-semibold">All Beacon devices</h3>
+                  <BeaconDevices admin />
+                </div>
+              )}
+            </SectionCard>
           )}
 
           {section === 'security' && activeTab === 'network' && (

@@ -1,5 +1,6 @@
 import type { CyrusSession, CyrusQuotaResult, CyrusUserLookup, CyrusMetricsSnapshot, CyrusMetricsStats } from '../types';
 import type { ClientErrorReport } from '../types/client-errors';
+import type { BeaconAuthorization, BeaconDevice } from '../types/beacon';
 import type {
   HostSecurityApproval, HostSecurityCounter, HostSecurityCurrentDiff, HostSecurityEvent, HostSecurityKnownAddress,
   HostSecurityPage, HostSecurityPosture, HostSecuritySnapshot,
@@ -2912,11 +2913,31 @@ export const hostSecurityApi = {
   counters: (id: string) => request<ApiResponse<HostSecurityPage<HostSecurityCounter>>>(`/security/hosts/${encodeURIComponent(id)}/counters?limit=60`),
   approve: (id: string, approval: HostSecurityApproval) => request<ApiResponse<{ baselineRevision: number }>>(
     `/security/hosts/${encodeURIComponent(id)}/approve`, { method: 'POST', body: JSON.stringify(approval) }),
-  addresses: (cursor?: string) => request<ApiResponse<HostSecurityPage<HostSecurityKnownAddress>>>(
-    `/security/known-addresses${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`),
-  saveAddress: (address: Omit<HostSecurityKnownAddress, 'id'>, id?: string) => request<ApiResponse<HostSecurityKnownAddress>>(
+  addresses: (cursor?: string, source?: 'manual' | 'beacon') => {
+    const params = new URLSearchParams();
+    if (cursor) params.set('cursor', cursor);
+    if (source) params.set('source', source);
+    const query = params.toString();
+    return request<ApiResponse<HostSecurityPage<HostSecurityKnownAddress>>>(
+      `/security/known-addresses${query ? `?${query}` : ''}`);
+  },
+  saveAddress: (address: Pick<HostSecurityKnownAddress, 'network' | 'label' | 'expiresAt'>, id?: string) => request<ApiResponse<HostSecurityKnownAddress>>(
     id ? `/security/known-addresses/${encodeURIComponent(id)}` : '/security/known-addresses',
     { method: id ? 'PATCH' : 'POST', body: JSON.stringify(address) }),
   deleteAddress: (id: string) => request<ApiResponse<null>>(
     `/security/known-addresses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+};
+
+export const beaconApi = {
+  authorize: (authorization: BeaconAuthorization) => request<ApiResponse<{ redirectTo: string }>>('/beacon/authorize', {
+    method: 'POST',
+    body: JSON.stringify(authorization),
+  }),
+  devices: (admin = false) => request<ApiResponse<BeaconDevice[]>>(
+    admin ? '/security/beacon-devices' : '/profile/beacon-devices',
+  ),
+  revoke: (id: string, admin = false) => request<ApiResponse<null>>(
+    `${admin ? '/security/beacon-devices' : '/profile/beacon-devices'}/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  ),
 };

@@ -6,6 +6,7 @@ import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { PageHeader } from '../components/ui/PageHeader';
 import { UserAvatar } from '../components/ui/UserAvatar';
+import { BeaconDevices } from '../components/beacon/BeaconDevices';
 import { appIcons } from '../constants/appIcons';
 import type { CurrentUser } from '../types';
 
@@ -310,6 +311,13 @@ export function ProfilePage() {
           </form>
         </div>
       </div>
+      <section className="card space-y-3 p-6" aria-labelledby="beacon-devices-heading">
+        <h2 id="beacon-devices-heading" className="text-lg font-semibold">Robin Beacon devices</h2>
+        <p className="text-sm text-gray-500 dark:text-gray-400">
+          Revoke a device to sign it out and expire its known addresses immediately.
+        </p>
+        <BeaconDevices />
+      </section>
     </div>
   );
 }

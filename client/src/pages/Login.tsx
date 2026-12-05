@@ -3,7 +3,7 @@
  */
 
 import { useState, useEffect } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
@@ -12,6 +12,7 @@ import { ApiError, authApi } from '../api/client';
 
 export function LoginPage() {
   const { login, isAuthenticated, isLoading: authLoading } = useAuth();
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -45,7 +46,11 @@ export function LoginPage() {
   }
 
   if (isAuthenticated) {
-    return <Navigate to="/" replace />;
+    const state: unknown = location.state;
+    const returnTo = state && typeof state === 'object' && 'returnTo' in state
+      && typeof state.returnTo === 'string' && state.returnTo.startsWith('/beacon/authorize?')
+      ? state.returnTo : '/';
+    return <Navigate to={returnTo} replace />;
   }
 
   const handleSubmit = async (e: React.FormEvent) => {

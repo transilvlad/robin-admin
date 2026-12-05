@@ -201,6 +201,12 @@ export interface SetupStatus {
 
 // Admin configuration
 export interface AdminConfig extends OperationsPolicy {
+  beaconEnabled: boolean;
+  beaconLeaseMinutes: number;
+  beaconIpv6Prefix: number;
+  beaconExpireOnUserDisable: boolean;
+  beaconAutoUpdate: boolean;
+  beaconUpdateBaseUrl: string;
   telemetrySourceWindowDays: number;
   telemetrySourceLabel: string;
   telemetryGroupLabel: string;

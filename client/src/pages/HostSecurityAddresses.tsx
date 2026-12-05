@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { useConfirm } from '../context/ConfirmContext';
 import type { HostSecurityKnownAddress } from '../types/host-security';
 
-const emptyAddress: HostSecurityKnownAddress = { id: '', network: '', label: '', expiresAt: null };
+const emptyAddress: HostSecurityKnownAddress = { id: '', network: '', label: '', expiresAt: null, source: 'manual', beaconDeviceId: null };
 type AddressChange =
   | { kind: 'save'; entry: HostSecurityKnownAddress }
   | { kind: 'remove'; id: string };
@@ -26,9 +26,10 @@ export function HostSecurityAddressesPage() {
   const pagination = useSecurityPagination();
   const [entry, setEntry] = useState<HostSecurityKnownAddress | null>(null);
   const [notice, setNotice] = useState('');
+  const [source, setSource] = useState<'' | 'manual' | 'beacon'>('');
   const addresses = useQuery({
-    queryKey: ['host-security', 'addresses', pagination.cursor],
-    queryFn: async () => (await hostSecurityApi.addresses(pagination.cursor)).data,
+    queryKey: ['host-security', 'addresses', pagination.cursor, source],
+    queryFn: async () => (await hostSecurityApi.addresses(pagination.cursor, source || undefined)).data,
   });
   const mutation = useMutation({
     mutationFn: async (change: AddressChange) => {
@@ -72,6 +73,7 @@ export function HostSecurityAddressesPage() {
 
   const columns: Column<HostSecurityKnownAddress>[] = [
     { key: 'label', header: 'Label', render: address => <span className="font-medium">{address.label}</span> },
+    { key: 'source', header: 'Source', render: address => <SecurityBadge tone={address.source === 'beacon' ? 'info' : 'neutral'}>{address.source === 'beacon' ? 'Robin Beacon' : 'Manual'}</SecurityBadge> },
     { key: 'network', header: 'IP / CIDR', render: address => <span className="whitespace-nowrap font-mono text-sm">{address.network}</span> },
     {
       key: 'expiresAt', header: 'Expiry (UTC)',
@@ -86,7 +88,9 @@ export function HostSecurityAddressesPage() {
   if (user?.role === 'admin') {
     columns.push({
       key: 'actions', header: <span className="block text-right">Actions</span>,
-      render: address => (
+      render: address => address.source === 'beacon' ? (
+        <span className="block text-right text-xs text-gray-500">Managed by device</span>
+      ) : (
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="secondary" aria-label={'Edit ' + address.label} disabled={mutation.isPending} onClick={() => edit(address)}>Edit</Button>
           <Button size="sm" variant="danger" aria-label={'Remove ' + address.label} disabled={mutation.isPending} onClick={() => void remove(address)}>Remove</Button>
@@ -107,6 +111,17 @@ export function HostSecurityAddressesPage() {
       } />
       {notice && <p role="status" className="text-sm text-green-700 dark:text-green-300">{notice}</p>}
       {!entry && <SecurityError error={mutation.error} label="Could not remove the address" />}
+      <label className="flex items-center gap-2 text-sm">
+        Source
+        <select className="input w-auto" value={source} onChange={event => {
+          setSource(event.target.value as '' | 'manual' | 'beacon');
+          pagination.reset();
+        }}>
+          <option value="">All addresses</option>
+          <option value="manual">Manual</option>
+          <option value="beacon">Robin Beacon</option>
+        </select>
+      </label>
       <section aria-label="Known address entries" className="card overflow-hidden">
         {addresses.error && <div className="p-4"><SecurityError error={addresses.error} label="Could not load known addresses" retry={() => void addresses.refetch()} isRetrying={addresses.isFetching} /></div>}
         {(addresses.isPending || addresses.data) && (

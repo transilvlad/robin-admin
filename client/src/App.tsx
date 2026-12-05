@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { ViewPreferenceScope } from './hooks/useViewPreference';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { FeaturesProvider, capabilityAvailable, useFeatures } from './context/FeaturesContext';
@@ -40,6 +40,7 @@ const DmarcPage = lazy(() => import('./pages/Dmarc').then((m) => ({ default: m.D
 const TlsrptPage = lazy(() => import('./pages/Tlsrpt').then((m) => ({ default: m.TlsrptPage })));
 const ForensicPage = lazy(() => import('./pages/Forensic').then((m) => ({ default: m.ForensicPage })));
 const ProfilePage = lazy(() => import('./pages/Profile').then((m) => ({ default: m.ProfilePage })));
+const BeaconAuthorizePage = lazy(() => import('./pages/BeaconAuthorize').then((m) => ({ default: m.BeaconAuthorizePage })));
 const RobinConfigPage = lazy(() => import('./pages/RobinConfigPage').then((m) => ({ default: m.RobinConfigPage })));
 const ConfigDiffPage = lazy(() => import('./pages/ConfigDiffPage').then((m) => ({ default: m.ConfigDiffPage })));
 const SendEmailPage = lazy(() => import('./pages/SendEmailPage').then((m) => ({ default: m.SendEmailPage })));
@@ -108,6 +109,7 @@ function SessionQueryProvider({ children }: { children: React.ReactNode }) {
  */
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -118,7 +120,10 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    const state = location.pathname === '/beacon/authorize'
+      ? { returnTo: location.pathname + location.search }
+      : undefined;
+    return <Navigate to="/login" state={state} replace />;
   }
 
   return <SessionQueryProvider key={user.uid}><ViewPreferenceScope value={user.uid}>{children}</ViewPreferenceScope></SessionQueryProvider>;
@@ -362,6 +367,7 @@ export function App() {
                   <Route path="reporting/domains" element={<ReportingRoute><Suspended><DomainsPage /></Suspended></ReportingRoute>} />
                   <Route path="reporting/domains/:domain" element={<ReportingRoute><Suspended><DomainWorkspacePage /></Suspended></ReportingRoute>} />
                   <Route path="profile" element={<Suspended><ProfilePage /></Suspended>} />
+                  <Route path="beacon/authorize" element={<Suspended><BeaconAuthorizePage /></Suspended>} />
                   <Route path="rspamd/config" element={<ServiceRoute type="rspamd" capability="config" requireAdmin><Suspended><RspamdConfigPage /></Suspended></ServiceRoute>} />
                   <Route path="rspamd/rules" element={<ServiceRoute type="rspamd" capability="rules" requireAdmin><Suspended><RspamdRulesPage /></Suspended></ServiceRoute>} />
                   <Route path="rspamd/dkim" element={<ServiceRoute type="rspamd" capability="dkim" requireAdmin><Suspended><RspamdDkimPage /></Suspended></ServiceRoute>} />

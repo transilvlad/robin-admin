@@ -23,6 +23,10 @@ vi.mock('../context/AuthContext', () => ({
   useAuth: () => useAuthMock(),
 }));
 
+vi.mock('../components/beacon/BeaconDevices', () => ({
+  BeaconDevices: () => <div>Device list</div>,
+}));
+
 vi.mock('../components/ui/PageHeader', () => ({
   PageHeader: ({ title, description }: any) => (
     <div>
