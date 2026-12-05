@@ -52,6 +52,25 @@ X-CSRF-Token: <token>
 
 The token is returned by `POST /auth/login` and can be refreshed with `GET /auth/csrf`.
 
+### Robin Beacon device authentication
+
+Beacon enrollment uses a browser session and CSRF-protected approval, followed
+by a one-time PKCE code exchange. The resulting device token is accepted only
+by Beacon device endpoints, not general API routes. Message schemas live in
+[`contracts/beacon-v1`](../contracts/beacon-v1/).
+
+| Method | Path | Authentication and purpose |
+|--------|------|----------------------------|
+| POST | `/beacon/authorize` | Browser session and CSRF; approve a loopback callback |
+| POST | `/beacon/token` | Exchange a one-time code and PKCE verifier |
+| POST | `/beacon/heartbeat` | Device token; register the server-observed address and renew its lease |
+| GET | `/beacon/status` | Device token; read the device and its leases |
+| DELETE | `/beacon/session` | Device token; revoke the device and expire its addresses |
+| GET | `/profile/beacon-devices` | Browser session; list the user's devices |
+| DELETE | `/profile/beacon-devices/:id` | Browser session; revoke the user's device |
+| GET | `/security/beacon-devices` | Admin session or API key with `security:read`; list all devices |
+| DELETE | `/security/beacon-devices/:id` | Admin session or API key with `security:manage`; revoke a device |
+
 ### Automation authentication
 
 API keys use:

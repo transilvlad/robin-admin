@@ -25,6 +25,7 @@ reporting, fleet management, modules, and the public API.
 18. [Telemetry](telemetry.md)
 19. [Logs](logs.md)
 20. [Configuration reference](configuration.md)
+21. [Robin Beacon desktop client](beacon.md)
 
 ## Product map
 

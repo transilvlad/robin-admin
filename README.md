@@ -25,6 +25,7 @@ analysis, modular extensions, access control, and audit logging in one console.
 - **Administration**: administrators, API keys, security policy, integrations,
   reporting and ingestion settings, and activity history
 - **Security controls**: brute-force protection, CSRF, IP allowlists, CORS origins, scoped API keys, and authenticated report ingestion
+- **Robin Beacon**: optional per-user desktop client for keeping Fleet Security known addresses current ([setup and operation](doc/beacon.md))
 
 ## Architecture
 

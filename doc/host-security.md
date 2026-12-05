@@ -116,6 +116,11 @@ inclusive `from` and exclusive `until`. Expired known addresses do not
 classify subsequent logins. Host arrival, inventory approval and telemetry
 staleness are distinct states.
 
+Known addresses can also be maintained by [Robin Beacon](beacon.md) on users'
+computers. Beacon leases are read-only in the known-address list; revoke a
+device to expire its addresses. These entries classify logins and do not
+grant SSH access.
+
 ## Deploy a collector
 
 Enable the source on each enrolled Linux agent by setting

@@ -1,0 +1,135 @@
+# Robin Beacon
+
+Robin Beacon keeps a user's current public network address known to Fleet host
+security. It is separate from the server-side `robin-agent`: it runs on each
+user's Windows, macOS, or Linux computer. A known address classifies sign-ins;
+it does **not** grant SSH access or change a firewall.
+
+## Install and sign in
+
+Download the matching portable archive from the
+[Robin Admin releases](https://github.com/transilvlad/robin-admin/releases).
+Extract it to a writable, permanent location; moving it later can break start at
+login. No installer is required.
+
+- **Windows:** run the extracted `robin-beacon-windows-*.exe`.
+- **macOS:** move `Robin Beacon.app` out of the archive and open it.
+- **Linux:** run the extracted `robin-beacon` binary. The desktop entry and icon
+  are optional: they expect the binary in `PATH` and the icon installed under
+  the user's desktop icon directory.
+
+Windows and macOS binaries are not yet signed by a platform publisher or
+notarized. SmartScreen or Gatekeeper may warn or block their first launch.
+Verify that the archive came from the expected release before using the OS
+option to run an unrecognized app. On Linux, a StatusNotifier/AppIndicator tray
+and one of `zenity`, `matedialog`, or `qarma` are needed for the tray and
+dialogs; GNOME may need an AppIndicator extension.
+
+Choose **Sign in**, enter the Robin Admin URL, and approve the device in the
+browser. You sign in to Robin Admin itself; Beacon never receives your
+password. HTTPS is required except for loopback development servers.
+The tray provides status, an immediate address refresh, profile access,
+start-at-login, sign-out, and quit.
+
+**Quit** does not revoke the device or invalidate its address; the existing
+lease expires normally. **Sign out** first revokes the device and immediately
+expires its addresses. If revocation cannot reach the server, Beacon remains
+signed in and reports the error. Users can also revoke their devices in
+**Profile → Devices**; administrators can revoke any device under
+**Administration → Security → Robin Beacon**.
+
+On Windows and macOS the device credential is stored in the system credential
+manager or keychain. Linux uses Secret Service when available and otherwise
+warns before using a private `0600` credential file in the user's configuration
+directory. A failure to remove an inaccessible keyring entry is reported and
+cleanup is retried rather than restoring that older credential.
+
+For a machine without a tray, run the following on first sign-in:
+
+```sh
+robin-beacon --headless --server https://your-robin-admin.example
+```
+
+The browser approval must run on the same machine as Beacon because its
+callback listens on loopback. `--sign-out` revokes the stored device. Stopping
+a headless client, like quitting the tray, leaves the current lease in place.
+
+## Address policy
+
+Administrators can enable Beacon, set the lease from 15 minutes to seven days
+(default two hours), configure IPv6 prefix length, select the update source,
+and decide whether disabling or deleting a user immediately expires their
+addresses. Disabling or deleting a user always revokes their devices. Turning
+Beacon off stops enrollment and renewal but does not immediately revoke
+existing leases.
+
+The server records the address it observes, not an address supplied by the
+client. Configure trusted reverse proxies correctly so forwarded client IPs
+are accepted only from those proxies. The global and account CIDR restrictions
+still apply to enrollment and heartbeats. If the observed address is a trusted
+proxy, loopback, link-local, or otherwise unusable, the heartbeat is rejected.
+Beacon attempts IPv4 and IPv6 separately when the server is reachable by both.
+
+Each address family has its own lease. A changed network expires the previous
+lease and records a new one; other devices sharing the same NAT remain
+independent. IPv4 uses `/32`. The default IPv6 `/64` treats the **entire
+subnet** as known, including other devices on that subnet; choose `/128` for
+individual-address classification or another prefix appropriate to the
+network. Historical events retain the classification valid when they occurred.
+
+## Verified updates
+
+When enabled, Beacon checks for the exact newer release version advertised by
+its Robin Admin server. A build or server that does not advertise an exact
+release version does not update automatically. Beacon verifies the Ed25519
+signature and SHA-256 checksum before staging a binary; select **Restart to
+update** to install it. A failed startup restores the previous executable.
+The install directory must be writable. Platform publisher signing and
+notarization are separate from this update signature.
+
+On macOS, an update replaces the executable inside the existing app and
+re-signs the bundle ad hoc. The original bundle icon and metadata remain until
+the app is replaced from a newer archive.
+
+The default update source is the GitHub release URL. An HTTPS mirror must serve
+`download/<version>/SHA256SUMS.beacon`, `SHA256SUMS.beacon.sig`, and the
+matching raw `robin-beacon-<platform>-<architecture>` binary. The signed
+checksum manifest begins with `# robin-beacon-version: <version>`, binding it
+to the server-advertised version. A mirror cannot select a different version
+or downgrade the client.
+
+## Release maintainer setup
+
+Before tagging a release, generate one Ed25519 signing key **outside the
+repository** on a trusted machine:
+
+```sh
+cd beacon
+go run ./cmd/beacon-sign -generate "$HOME/robin-beacon-update.key"
+```
+
+The command prints the base64 public key and writes the base64 private key to
+the new file. Configure the repository Actions variable
+`BEACON_UPDATE_PUBLIC_KEY` with the printed public key and the Actions secret
+`BEACON_UPDATE_SIGNING_KEY` with the private file's contents. Keep an offline
+backup of the private key; never commit or publish it. The release workflow
+refuses missing, invalid, or mismatched keys, builds portable packages with the
+Beacon logo, signs version-bound checksums, scans the binaries, and records
+GitHub build provenance.
+
+Released clients pin the public key. Changing it without a planned key
+transition prevents existing clients from accepting later updates; those
+clients need a separately trusted reinstall. Never replace a lost key
+silently.
+
+## Troubleshooting
+
+- **No tray or dialogs on Linux:** install the tray integration and a supported
+  dialog program listed above; check the desktop session's D-Bus availability.
+- **Address does not update:** open **Check status** for the last error. Check
+  network access, the account and global CIDR policies, trusted proxies, and
+  whether Beacon remains enabled.
+- **Updates do not appear:** check the advertised release version, HTTPS
+  mirror, embedded signing key, and write permissions on the executable.
+- **A device was lost:** revoke it in Profile or have an administrator revoke
+  it. Its known addresses expire immediately.
