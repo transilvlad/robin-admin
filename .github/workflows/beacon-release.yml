@@ -1,0 +1,234 @@
+name: Beacon Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'beacon/**'
+      - 'contracts/beacon-v1/**'
+      - '.github/workflows/beacon-release.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test Beacon (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: beacon/go.mod
+          cache: false
+      - name: Test, vet and build
+        working-directory: beacon
+        run: |
+          go test ./...
+          go vet ./...
+          go build ./...
+
+  build:
+    name: Package ${{ matrix.target }}
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-amd64
+            runner: windows-latest
+            arch: amd64
+            platform: windows
+          - target: windows-arm64
+            runner: windows-latest
+            arch: arm64
+            platform: windows
+          - target: linux-amd64
+            runner: ubuntu-latest
+            arch: amd64
+            platform: linux
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            platform: linux
+          - target: darwin-universal
+            runner: macos-latest
+            arch: universal
+            platform: darwin
+    env:
+      BEACON_VERSION: ${{ github.ref_name }}
+      BEACON_UPDATE_PUBLIC_KEY: ${{ vars.BEACON_UPDATE_PUBLIC_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: beacon/go.mod
+          cache: false
+      - name: Validate release key and version
+        working-directory: beacon
+        run: go run ./cmd/beacon-sign -check-public -version "$env:BEACON_VERSION"
+        shell: pwsh
+      - name: Package Windows
+        if: matrix.platform == 'windows'
+        working-directory: beacon
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          New-Item -ItemType Directory -Force dist, package | Out-Null
+          go run ./cmd/beacon-icon -output dist\robin.ico
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run github.com/akavel/rsrc -ico dist\robin.ico -arch $env:ARCH -o "robin_windows_$env:ARCH.syso"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go run ./cmd/beacon-licenses -goos windows -goarch $env:ARCH -output package\third-party-licenses
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:GOOS = 'windows'
+          $env:GOARCH = $env:ARCH
+          $env:CGO_ENABLED = '0'
+          $binary = "robin-beacon-windows-$env:ARCH.exe"
+          $flags = "-s -w -H windowsgui -X main.version=$env:BEACON_VERSION -X main.updatePublicKey=$env:BEACON_UPDATE_PUBLIC_KEY"
+          go build -trimpath -ldflags $flags -o "dist\$binary" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "dist\$binary" package\
+          Copy-Item ..\LICENSE package\LICENSE.txt
+          Compress-Archive -Path package\* -DestinationPath "dist\robin-beacon-windows-$env:ARCH.zip"
+      - name: Package Linux
+        if: matrix.platform == 'linux'
+        working-directory: beacon
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist package
+          binary="robin-beacon-linux-$ARCH"
+          go run ./cmd/beacon-licenses -goos linux -goarch "$ARCH" -output package/third-party-licenses
+          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build -trimpath \
+            -ldflags "-s -w -X main.version=$BEACON_VERSION -X main.updatePublicKey=$BEACON_UPDATE_PUBLIC_KEY" \
+            -o "dist/$binary" .
+          cp "dist/$binary" package/robin-beacon
+          cp internal/icon/robin.png package/robin-beacon.png
+          cp ../LICENSE package/LICENSE.txt
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Robin Beacon' \
+            'Exec=robin-beacon' 'Icon=robin-beacon' 'Terminal=false' \
+            'Categories=Network;Security;' > package/robin-beacon.desktop
+          tar -C package -czf "dist/robin-beacon-linux-$ARCH.tar.gz" \
+            robin-beacon robin-beacon.png robin-beacon.desktop LICENSE.txt third-party-licenses
+      - name: Package macOS
+        if: matrix.platform == 'darwin'
+        working-directory: beacon
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist "package/Robin Beacon.app/Contents/MacOS" \
+            "package/Robin Beacon.app/Contents/Resources" package/robin.iconset
+          go run ./cmd/beacon-licenses -goos darwin -goarch amd64 \
+            -output "package/Robin Beacon.app/Contents/Resources/third-party-licenses"
+          go run ./cmd/beacon-licenses -goos darwin -goarch arm64 \
+            -output "package/Robin Beacon.app/Contents/Resources/third-party-licenses"
+          flags="-s -w -X main.version=$BEACON_VERSION -X main.updatePublicKey=$BEACON_UPDATE_PUBLIC_KEY"
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" \
+            go build -trimpath -ldflags "$flags" -o package/beacon-amd64 .
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CC="clang -arch arm64" \
+            go build -trimpath -ldflags "$flags" -o package/beacon-arm64 .
+          lipo -create package/beacon-amd64 package/beacon-arm64 -output dist/robin-beacon-darwin-universal
+          cp dist/robin-beacon-darwin-universal "package/Robin Beacon.app/Contents/MacOS/RobinBeacon"
+          cp ../LICENSE "package/Robin Beacon.app/Contents/Resources/LICENSE.txt"
+          for size in 16 32 128 256 512; do
+            sips -z "$size" "$size" internal/icon/robin.png --out "package/robin.iconset/icon_${size}x${size}.png" >/dev/null
+            double=$((size * 2))
+            sips -z "$double" "$double" internal/icon/robin.png --out "package/robin.iconset/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns package/robin.iconset -o "package/Robin Beacon.app/Contents/Resources/robin.icns"
+          short_version=${BEACON_VERSION#v}
+          short_version=${short_version%%-*}
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.robin-admin.beacon' \
+            -c 'Add :CFBundleName string Robin Beacon' -c 'Add :CFBundleDisplayName string Robin Beacon' \
+            -c 'Add :CFBundleExecutable string RobinBeacon' -c 'Add :CFBundlePackageType string APPL' \
+            -c 'Add :CFBundleIconFile string robin' -c 'Add :LSUIElement bool true' \
+            -c "Add :CFBundleShortVersionString string $short_version" \
+            "package/Robin Beacon.app/Contents/Info.plist"
+          codesign --force --deep --sign - "package/Robin Beacon.app"
+          ditto -c -k --sequesterRsrc --keepParent "package/Robin Beacon.app" dist/robin-beacon-darwin-universal.zip
+      - name: Upload package and update binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beacon-${{ matrix.target }}
+          path: beacon/dist/robin-beacon-*
+          if-no-files-found: error
+
+  publish:
+    name: Sign, attest and publish Beacon
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      BEACON_VERSION: ${{ github.ref_name }}
+      BEACON_UPDATE_PUBLIC_KEY: ${{ vars.BEACON_UPDATE_PUBLIC_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: beacon/go.mod
+          cache: false
+      - name: Download platform packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: beacon-*
+          path: dist
+          merge-multiple: true
+      - name: Checksum and sign the exact release
+        shell: bash
+        env:
+          BEACON_UPDATE_SIGNING_KEY: ${{ secrets.BEACON_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          cd beacon
+          go run ./cmd/beacon-sign -check-public -version "$BEACON_VERSION"
+          cd ../dist
+          cp ../LICENSE LICENSE.beacon
+          printf '# robin-beacon-version: %s\n' "$BEACON_VERSION" > SHA256SUMS.beacon
+          LC_ALL=C sha256sum LICENSE.beacon robin-beacon-* >> SHA256SUMS.beacon
+          cd ../beacon
+          go run ./cmd/beacon-sign -manifest ../dist/SHA256SUMS.beacon -output ../dist/SHA256SUMS.beacon.sig
+      - name: Scan release binaries
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: rootfs
+          scan-ref: dist
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/*
+      - name: Attach to release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          files: |
+            dist/robin-beacon-*
+            dist/SHA256SUMS.beacon
+            dist/SHA256SUMS.beacon.sig
+            dist/LICENSE.beacon
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
