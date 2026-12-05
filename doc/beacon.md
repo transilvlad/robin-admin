@@ -7,10 +7,12 @@ it does **not** grant SSH access or change a firewall.
 
 ## Install and sign in
 
-Download the matching portable archive from the
-[Robin Admin releases](https://github.com/transilvlad/robin-admin/releases).
-Extract it to a writable, permanent location; moving it later can break start at
-login. No installer is required.
+Download the portable archive for your platform from **Profile → Get Robin
+Beacon** in your Robin Admin server. The page shows the release version
+advertised by that server and links to its configured release source. Verify
+the archive using the linked SHA-256 checksums. Extract it to a writable,
+permanent location; moving it later can break start at login. No installer is
+required.
 
 - **Windows:** run the extracted `robin-beacon-windows-*.exe`.
 - **macOS:** move `Robin Beacon.app` out of the archive and open it.

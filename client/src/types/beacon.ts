@@ -21,3 +21,8 @@ export interface BeaconDevice {
   revokedAt: string | null;
   addresses: Array<{ network: string; family: 4 | 6; expiresAt: string }>;
 }
+
+export interface BeaconDownloadInfo {
+  releaseBaseUrl: string;
+  serverVersion: string | null;
+}

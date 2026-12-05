@@ -197,6 +197,18 @@ beaconRoutes.delete('/session', requireDevice(true), route(async (req, res) => {
 }));
 
 beaconProfileRoutes.use(requireAuth);
+beaconProfileRoutes.get('/download-info', route(async (req, res) => {
+  sessionUser(req);
+  const settings = await getConfig();
+  const release = process.env.ROBIN_ADMIN_RELEASE?.trim();
+  res.json({
+    success: true,
+    data: {
+      releaseBaseUrl: settings.beaconUpdateBaseUrl,
+      serverVersion: release && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release) ? release : null,
+    },
+  });
+}));
 beaconProfileRoutes.get('/', route(async (req, res) => {
   const user = sessionUser(req);
   res.json({ success: true, data: await listBeaconDevices(user.id) });

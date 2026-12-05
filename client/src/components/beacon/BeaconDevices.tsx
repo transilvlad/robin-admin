@@ -77,12 +77,6 @@ export function BeaconDevices({ admin = false }: { admin?: boolean }) {
 
   return (
     <div className="space-y-3">
-      {!admin && (
-        <p className="text-sm text-gray-500">
-          <a href="https://github.com/transilvlad/robin-admin/releases" target="_blank" rel="noopener noreferrer"
-            className="underline">Download Robin Beacon</a> for Windows, macOS, or Linux.
-        </p>
-      )}
       <SecurityError error={devices.error} label="Could not load Beacon devices"
         retry={() => void devices.refetch()} isRetrying={devices.isFetching} />
       <SecurityError error={revoke.error} label="Could not revoke the device" />

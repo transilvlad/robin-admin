@@ -1,6 +1,6 @@
 import type { CyrusSession, CyrusQuotaResult, CyrusUserLookup, CyrusMetricsSnapshot, CyrusMetricsStats } from '../types';
 import type { ClientErrorReport } from '../types/client-errors';
-import type { BeaconAuthorization, BeaconDevice } from '../types/beacon';
+import type { BeaconAuthorization, BeaconDevice, BeaconDownloadInfo } from '../types/beacon';
 import type {
   HostSecurityApproval, HostSecurityCounter, HostSecurityCurrentDiff, HostSecurityEvent, HostSecurityKnownAddress,
   HostSecurityPage, HostSecurityPosture, HostSecuritySnapshot,
@@ -2929,6 +2929,7 @@ export const hostSecurityApi = {
 };
 
 export const beaconApi = {
+  downloadInfo: () => request<ApiResponse<BeaconDownloadInfo>>('/profile/beacon-devices/download-info'),
   authorize: (authorization: BeaconAuthorization) => request<ApiResponse<{ redirectTo: string }>>('/beacon/authorize', {
     method: 'POST',
     body: JSON.stringify(authorization),

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, query } from '../db/connection.js';
 import { initializeSchema } from '../db/schema.js';
 import { createAdmin, deleteAdmin, updateAdmin } from '../db/queries/admins.js';
-import { updateConfig } from '../db/queries/config.js';
+import { getConfig, updateConfig } from '../db/queries/config.js';
 import { provisionFleetAgent } from '../db/queries/fleet-agents.js';
 import { attachApiKey, csrfProtection, enforceIpRestrictions, getCsrfToken } from '../middleware/security.js';
 import { beaconRoutes, beaconProfileRoutes, beaconAdminRoutes } from './beacon.js';
@@ -119,6 +119,27 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     expect((await send('/api/security/beacon-devices', 'GET', undefined, { Cookie: adminBrowser.cookie })).status).toBe(200);
     expect((await send(`/api/profile/beacon-devices/${first.deviceId}`, 'DELETE', undefined,
       { Cookie: wrongOwner.cookie, 'X-CSRF-Token': wrongOwner.csrfToken })).status).toBe(404);
+  });
+
+  it('returns the configured release source and advertised version to signed-in users', async () => {
+    const browser = await login(owner.id);
+    const previousSettings = await getConfig();
+    const previousRelease = process.env.ROBIN_ADMIN_RELEASE;
+    process.env.ROBIN_ADMIN_RELEASE = 'v1.2.3';
+    await updateConfig({ beaconUpdateBaseUrl: 'https://mirror.example.test/robin/releases' });
+    try {
+      const result = await send('/api/profile/beacon-devices/download-info', 'GET', undefined, { Cookie: browser.cookie });
+      expect(result.status).toBe(200);
+      expect(result.body.data).toEqual({
+        releaseBaseUrl: 'https://mirror.example.test/robin/releases',
+        serverVersion: 'v1.2.3',
+      });
+      expect((await send('/api/profile/beacon-devices/download-info', 'GET', undefined)).status).toBe(401);
+    } finally {
+      await updateConfig({ beaconUpdateBaseUrl: previousSettings.beaconUpdateBaseUrl });
+      if (previousRelease === undefined) delete process.env.ROBIN_ADMIN_RELEASE;
+      else process.env.ROBIN_ADMIN_RELEASE = previousRelease;
+    }
   });
 
   it('rejects wrong PKCE, redirects, expired codes, and replay', async () => {
