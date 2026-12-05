@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://robin-admin.dev/contracts/beacon-v1/protocol.schema.json",
+  "title": "Robin Beacon v1 protocol",
+  "$defs": {
+    "redirectUri": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^http://(127\\.0\\.0\\.1|\\[::1\\]):([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/callback$"
+    },
+    "authorizationRequest": {
+      "type": "object",
+      "required": ["name", "platform", "arch", "appVersion", "redirectUri", "state", "codeChallenge"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$" },
+        "platform": { "enum": ["windows", "darwin", "linux"] },
+        "arch": { "enum": ["amd64", "arm64"] },
+        "appVersion": { "type": "string", "maxLength": 40, "pattern": "^[A-Za-z0-9.+_-]+$" },
+        "redirectUri": { "$ref": "#/$defs/redirectUri" },
+        "state": { "type": "string", "pattern": "^[A-Za-z0-9_-]{32,256}$" },
+        "codeChallenge": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" }
+      }
+    },
+    "authorizationResponse": {
+      "type": "object",
+      "required": ["success", "data"],
+      "properties": {
+        "success": { "const": true },
+        "data": {
+          "type": "object",
+          "required": ["redirectTo"],
+          "properties": { "redirectTo": { "type": "string", "format": "uri" } }
+        }
+      }
+    },
+    "tokenRequest": {
+      "type": "object",
+      "required": ["code", "verifier", "redirectUri"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "verifier": { "type": "string", "pattern": "^[A-Za-z0-9._~-]{43,128}$" },
+        "redirectUri": { "$ref": "#/$defs/redirectUri" }
+      }
+    },
+    "tokenResponse": {
+      "type": "object",
+      "required": ["success", "data"],
+      "properties": {
+        "success": { "const": true },
+        "data": {
+          "type": "object",
+          "required": ["token", "deviceId"],
+          "properties": {
+            "token": { "type": "string", "pattern": "^rbn_[A-Za-z0-9_-]{43}$" },
+            "deviceId": { "type": "string", "format": "uuid" }
+          }
+        }
+      }
+    },
+    "address": {
+      "type": "object",
+      "required": ["network", "family", "expiresAt"],
+      "properties": {
+        "network": { "type": "string", "minLength": 1 },
+        "family": { "enum": [4, 6] },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "heartbeatRequest": {
+      "type": "object",
+      "properties": {
+        "appVersion": { "type": "string", "maxLength": 40, "pattern": "^[A-Za-z0-9.+_-]+$" }
+      }
+    },
+    "heartbeatResponse": {
+      "type": "object",
+      "required": ["success", "data"],
+      "properties": {
+        "success": { "const": true },
+        "data": {
+          "allOf": [
+            { "$ref": "#/$defs/address" },
+            {
+              "type": "object",
+              "required": ["deviceId", "account", "ip", "leaseMinutes", "heartbeatSeconds", "autoUpdate", "updateBaseUrl", "serverVersion"],
+              "properties": {
+                "deviceId": { "type": "string", "format": "uuid" },
+                "account": {
+                  "type": "object",
+                  "required": ["name", "email"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "email": { "type": "string" }
+                  }
+                },
+                "ip": { "type": "string", "minLength": 1 },
+                "leaseMinutes": { "type": "integer", "minimum": 15, "maximum": 10080 },
+                "heartbeatSeconds": { "type": "integer", "minimum": 1 },
+                "autoUpdate": { "type": "boolean" },
+                "updateBaseUrl": { "type": "string", "format": "uri" },
+                "serverVersion": { "type": ["string", "null"] }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

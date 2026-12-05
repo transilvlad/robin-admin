@@ -129,6 +129,8 @@ export interface HostSecurityKnownAddress {
   network: string;
   label: string;
   expiresAt: string | null;
+  source: 'manual' | 'beacon';
+  beaconDeviceId: string | null;
 }
 
 export interface HostSecurityPosture {

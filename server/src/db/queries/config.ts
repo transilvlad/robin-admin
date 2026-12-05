@@ -12,8 +12,9 @@ import { REPORTING_SETTINGS, reportingDefaults, applyReportingSettings, type Rep
 import { OPERATIONS_SETTINGS, OPERATIONS_KEYS, operationsDefaults, applyOperationsSettings, validateOperationsSettings, type OperationsSettings } from '../../services/operations-settings.js';
 import { DISCOVERY_DEFAULTS, validateDiscoverySettings, type DiscoverySettings } from '../../services/telemetry/discovery.js';
 import { validateObservabilitySettings } from '../../services/observability-settings.js';
+import { BEACON_DEFAULTS, parseBeaconSetting, validateBeaconSettings, type BeaconSettings } from '../../services/beacon-settings.js';
 
-export interface AdminConfig extends ObservabilitySettings, ReportingSettings, OperationsSettings, DiscoverySettings {
+export interface AdminConfig extends ObservabilitySettings, ReportingSettings, OperationsSettings, DiscoverySettings, BeaconSettings {
   // Gravatar settings
   gravatarEnabled: boolean;
   gravatarDefault: string; // identicon, monsterid, wavatar, retro, robohash, blank
@@ -174,6 +175,7 @@ function storedFloat(raw: string, fallback: number): number {
 }
 
 const DEFAULT_CONFIG: AdminConfig = {
+  ...BEACON_DEFAULTS,
   ...DISCOVERY_DEFAULTS,
   ...observabilityDefaults(),
   ...reportingDefaults(),
@@ -402,6 +404,11 @@ async function loadConfig(): Promise<AdminConfig> {
   const config = { ...DEFAULT_CONFIG };
   
   for (const row of result.rows) {
+    if (Object.hasOwn(BEACON_DEFAULTS, row.key)) {
+      const key = row.key as keyof BeaconSettings;
+      Object.assign(config, { [key]: parseBeaconSetting(key, row.value) });
+      continue;
+    }
     if (Object.hasOwn(DISCOVERY_DEFAULTS, row.key)) {
       const key = row.key as keyof DiscoverySettings;
       config[key] = row.value;
@@ -664,6 +671,8 @@ async function loadConfig(): Promise<AdminConfig> {
  * Update config values.
  */
 export async function updateConfig(updates: Partial<AdminConfig>): Promise<AdminConfig> {
+  const beaconError = validateBeaconSettings({ ...updates });
+  if (beaconError) throw new Error(beaconError);
   if (updates.mailboxesEnabled !== undefined && typeof updates.mailboxesEnabled !== 'boolean') {
     throw new Error('mailboxesEnabled must be a boolean');
   }

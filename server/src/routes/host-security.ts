@@ -231,6 +231,7 @@ hostSecurityAgentRoutes.post('/events', (req, res, next) => handle(async () => {
         SELECT k.id FROM host_security_known_addresses k
         WHERE (e.value->>'sourceIp')::inet <<= k.network
           AND (k.expires_at IS NULL OR k.expires_at > (e.value->>'observedAt')::timestamptz)
+          AND (k.source = 'manual' OR k.valid_from <= (e.value->>'observedAt')::timestamptz)
         ORDER BY masklen(k.network) DESC, k.id LIMIT 1
       ) known ON e.value->>'type' = 'login'
       WHERE (e.value->>'observedAt')::timestamptz >= CURRENT_TIMESTAMP - make_interval(days => $3)
@@ -461,7 +462,8 @@ hostSecurityRoutes.get('/hosts/:hostId/counters', (req, res, next) => handle(asy
   return page(rows, options);
 }, res, next));
 
-const addressColumns = 'id::text, network::text, label, expires_at AS "expiresAt"';
+const addressColumns = `id::text, network::text, label, expires_at AS "expiresAt",
+  source, beacon_device_id::text AS "beaconDeviceId"`;
 
 function addressInput(raw: unknown) {
   const input = record(raw);
@@ -479,9 +481,12 @@ function addressInput(raw: unknown) {
 
 hostSecurityRoutes.get('/known-addresses', (req, res, next) => handle(async () => {
   const options = pageOptions(req);
+  const source = optional(req.query.source, value => enums(value, ['manual', 'beacon'] as const));
   const { rows } = await query(`
-    SELECT ${addressColumns} FROM host_security_known_addresses ORDER BY id LIMIT $1 OFFSET $2`,
-  [options.sqlLimit, options.offset]);
+    SELECT ${addressColumns} FROM host_security_known_addresses
+    WHERE (source = 'manual' OR is_current) AND ($3::text IS NULL OR source = $3)
+    ORDER BY id LIMIT $1 OFFSET $2`,
+  [options.sqlLimit, options.offset, source ?? null]);
   return page(rows, options);
 }, res, next));
 
@@ -496,13 +501,13 @@ hostSecurityRoutes.post('/known-addresses', requireAdmin, (req, res, next) => ha
 hostSecurityRoutes.patch('/known-addresses/:id', requireAdmin, (req, res, next) => handle(async () => {
   const { rows } = await query(`
     UPDATE host_security_known_addresses SET network = network($1::inet), label = $2, expires_at = $3
-    WHERE id = $4 RETURNING ${addressColumns}`, [...addressInput(req.body), idParam(req.params.id)]);
+    WHERE id = $4 AND source = 'manual' RETURNING ${addressColumns}`, [...addressInput(req.body), idParam(req.params.id)]);
   if (!rows[0]) throw new HostSecurityError(404, 'Known address not found');
   return rows[0];
 }, res, next));
 
 hostSecurityRoutes.delete('/known-addresses/:id', requireAdmin, (req, res, next) => handle(async () => {
-  const result = await query('DELETE FROM host_security_known_addresses WHERE id = $1', [idParam(req.params.id)]);
+  const result = await query("DELETE FROM host_security_known_addresses WHERE id = $1 AND source = 'manual'", [idParam(req.params.id)]);
   if (!result.rowCount) throw new HostSecurityError(404, 'Known address not found');
   return null;
 }, res, next));

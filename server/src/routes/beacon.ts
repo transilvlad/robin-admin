@@ -1,0 +1,221 @@
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import rateLimit from 'express-rate-limit';
+import ipaddr from 'ipaddr.js';
+import { validate as isUuid } from 'uuid';
+import { getConfig } from '../db/queries/config.js';
+import {
+  authenticateBeaconToken, BeaconError, createBeaconAuthorization, exchangeBeaconAuthorization,
+  listBeaconDevices, registerBeaconAddress, revokeBeaconDevice, type BeaconDevice, type BeaconMetadata,
+} from '../db/queries/beacon.js';
+import { requireAuth } from '../middleware/auth.js';
+import { requireAdmin } from '../middleware/rbac.js';
+import { AuditActions, logAudit } from '../middleware/audit.js';
+import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
+
+export const beaconRoutes = Router();
+export const beaconProfileRoutes = Router();
+export const beaconAdminRoutes = Router();
+
+function fail(status: number, message: string): never {
+  throw new BeaconError(status, message);
+}
+
+function bodyRecord(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(400, 'Expected an object');
+  return body as Record<string, unknown>;
+}
+
+function text(value: unknown, name: string, maximum: number): string {
+  if (typeof value !== 'string' || value.length > maximum || /[\u0000-\u001f\u007f]/u.test(value)) {
+    return fail(400, `Invalid ${name}`);
+  }
+  return value;
+}
+
+export function validateBeaconRedirect(value: unknown): string {
+  const uri = text(value, 'redirect URI', 256);
+  const match = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})\/callback$/.exec(uri);
+  if (!match || Number(match[1]) > 65535) return fail(400, 'Redirect URI must be a loopback callback with an explicit port');
+  return uri;
+}
+
+function metadata(input: Record<string, unknown>): BeaconMetadata {
+  const name = text(input.name, 'device name', 80).trim();
+  const platform = text(input.platform, 'platform', 24);
+  const arch = text(input.arch, 'architecture', 24);
+  const appVersion = text(input.appVersion, 'app version', 40);
+  if (!name || !['windows', 'darwin', 'linux'].includes(platform) || !['amd64', 'arm64'].includes(arch)
+    || !/^[A-Za-z0-9.+_-]+$/.test(appVersion)) return fail(400, 'Invalid device details');
+  return { name, platform: platform as BeaconMetadata['platform'], arch: arch as BeaconMetadata['arch'], appVersion };
+}
+
+function sessionUser(req: Request) {
+  if (req.apiKey || !req.session?.admin?.uid) return fail(401, 'Browser sign-in required');
+  return req.session.admin;
+}
+
+function route(handler: (req: Request, res: Response) => Promise<void>) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    void handler(req, res).catch((error: unknown) => {
+      if (error instanceof BeaconError) res.status(error.status).json({ success: false, error: error.message });
+      else next(error);
+    });
+  };
+}
+
+function authenticatedDevice(res: Response): BeaconDevice {
+  return res.locals.beaconDevice as BeaconDevice;
+}
+
+function requireDevice(allowDisabled = false) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    void (async () => {
+      const token = req.get('authorization')?.match(/^Bearer (rbn_[A-Za-z0-9_-]{43})$/)?.[1];
+      if (!token) return fail(401, 'Robin Beacon device token required');
+      const settings = await getConfig();
+      if (!allowDisabled && !settings.beaconEnabled) return fail(403, 'Robin Beacon is disabled');
+      const device = await authenticateBeaconToken(token);
+      if (!device) return fail(401, 'Device token is invalid or revoked');
+      const ip = await getTrustedClientIp(req);
+      const allowed = parseList(device.allowedCidrs);
+      if (allowed.length && !ipMatchesCidrs(ip, allowed)) return fail(403, 'Your account is not allowed from this IP address');
+      res.locals.beaconDevice = device;
+      next();
+    })().catch((error: unknown) => {
+      if (error instanceof BeaconError) res.status(error.status).json({ success: false, error: error.message });
+      else next(error);
+    });
+  };
+}
+
+export function beaconObservedIp(value: string): { ip: string; family: 4 | 6 } {
+  if (value.includes('%')) return fail(400, 'Scoped IP addresses are not supported');
+  let address: ipaddr.IPv4 | ipaddr.IPv6;
+  try { address = ipaddr.process(value); }
+  catch { return fail(400, 'Could not determine the connected IP address'); }
+  if (['loopback', 'linkLocal', 'unspecified', 'multicast', 'broadcast'].includes(address.range())) {
+    return fail(400, 'The connected IP address is not a usable client address');
+  }
+  return { ip: address.toString(), family: address.kind() === 'ipv4' ? 4 : 6 };
+}
+
+const enrollmentLimiter = rateLimit({
+  windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: async req => getTrustedClientIp(req),
+  handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon authorization attempts' }),
+});
+const heartbeatLimiter = rateLimit({
+  windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (_req, res) => `beacon:${authenticatedDevice(res).id}`,
+  handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon heartbeats' }),
+});
+
+beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
+  const user = sessionUser(req);
+  if (!(await getConfig()).beaconEnabled) return fail(403, 'Robin Beacon is disabled');
+  const input = bodyRecord(req.body);
+  const redirectUri = validateBeaconRedirect(input.redirectUri);
+  const challenge = text(input.codeChallenge, 'PKCE challenge', 43);
+  const state = text(input.state, 'authorization state', 256);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail(400, 'Invalid PKCE challenge');
+  if (!/^[A-Za-z0-9_-]{32,256}$/.test(state)) return fail(400, 'Invalid authorization state');
+  const device = metadata(input);
+  const code = await createBeaconAuthorization({ adminId: user.id, adminUid: user.uid, challenge, redirectUri, device });
+  await logAudit(req, AuditActions.BEACON_AUTHORIZE, {
+    entityType: 'beacon_device', newValues: { name: device.name, platform: device.platform, arch: device.arch },
+  });
+  const callback = new URL(redirectUri);
+  callback.searchParams.set('code', code);
+  callback.searchParams.set('state', state);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: { redirectTo: callback.toString() } });
+}));
+
+beaconRoutes.post('/token', enrollmentLimiter, route(async (req, res) => {
+  if (!(await getConfig()).beaconEnabled) return fail(403, 'Robin Beacon is disabled');
+  const input = bodyRecord(req.body);
+  const code = text(input.code, 'authorization code', 43);
+  const verifier = text(input.verifier, 'PKCE verifier', 128);
+  const redirectUri = validateBeaconRedirect(input.redirectUri);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(code) || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) {
+    return fail(400, 'Invalid authorization code or PKCE verifier');
+  }
+  const result = await exchangeBeaconAuthorization({ code, verifier, redirectUri });
+  await logAudit(req, AuditActions.BEACON_ENROLL, {
+    entityType: 'beacon_device', entityId: result.deviceId,
+  }, result.adminId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: { token: result.token, deviceId: result.deviceId } });
+}));
+
+beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (req, res) => {
+  const device = authenticatedDevice(res);
+  const settings = await getConfig();
+  const input = bodyRecord(req.body ?? {});
+  const appVersion = input.appVersion === undefined ? undefined : text(input.appVersion, 'app version', 40);
+  if (appVersion !== undefined && !/^[A-Za-z0-9.+_-]+$/.test(appVersion)) return fail(400, 'Invalid app version');
+  const ip = await getTrustedClientIp(req);
+  const proxies = parseList(settings.trustedProxyCidrs);
+  if (proxies.length && ipMatchesCidrs(ip, proxies)) {
+    return fail(400, 'Client IP resolves to a trusted proxy; check the proxy configuration');
+  }
+  const observed = beaconObservedIp(ip);
+  const result = await registerBeaconAddress({
+    device, ip: observed.ip, family: observed.family, prefix: observed.family === 4 ? 32 : settings.beaconIpv6Prefix,
+    leaseMinutes: settings.beaconLeaseMinutes, appVersion,
+  });
+  if (result.changed) {
+    await logAudit(req, AuditActions.BEACON_ADDRESS_CHANGE, {
+      entityType: 'beacon_device', entityId: device.id, newValues: { network: result.address.network },
+    }, device.adminId);
+  }
+  const release = process.env.ROBIN_ADMIN_RELEASE?.trim();
+  res.json({
+    success: true,
+    data: {
+      deviceId: device.id, account: { name: device.adminName, email: device.adminEmail },
+      ip: observed.ip, ...result.address, leaseMinutes: settings.beaconLeaseMinutes,
+      heartbeatSeconds: Math.min(300, Math.floor(settings.beaconLeaseMinutes * 60 / 3)),
+      autoUpdate: settings.beaconAutoUpdate, updateBaseUrl: settings.beaconUpdateBaseUrl,
+      serverVersion: release && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release) ? release : null,
+    },
+  });
+}));
+
+beaconRoutes.get('/status', requireDevice(), route(async (_req, res) => {
+  const device = authenticatedDevice(res);
+  const [status] = await listBeaconDevices(device.adminId, device.id);
+  if (!status || status.revokedAt) return fail(401, 'Device is no longer authorized');
+  res.json({ success: true, data: status });
+}));
+
+beaconRoutes.delete('/session', requireDevice(true), route(async (req, res) => {
+  const device = authenticatedDevice(res);
+  await revokeBeaconDevice(device.id, device.adminId);
+  await logAudit(req, AuditActions.BEACON_REVOKE, { entityType: 'beacon_device', entityId: device.id }, device.adminId);
+  res.json({ success: true, data: null });
+}));
+
+beaconProfileRoutes.use(requireAuth);
+beaconProfileRoutes.get('/', route(async (req, res) => {
+  const user = sessionUser(req);
+  res.json({ success: true, data: await listBeaconDevices(user.id) });
+}));
+beaconProfileRoutes.delete('/:id', route(async (req, res) => {
+  const user = sessionUser(req);
+  const id = String(req.params.id);
+  if (!isUuid(id) || !await revokeBeaconDevice(id, user.id)) return fail(404, 'Beacon device not found');
+  await logAudit(req, AuditActions.BEACON_REVOKE, { entityType: 'beacon_device', entityId: id });
+  res.json({ success: true, data: null });
+}));
+
+beaconAdminRoutes.use(requireAuth);
+beaconAdminRoutes.get('/', requireAdmin, route(async (_req, res) => {
+  res.json({ success: true, data: await listBeaconDevices() });
+}));
+beaconAdminRoutes.delete('/:id', requireAdmin, route(async (req, res) => {
+  const id = String(req.params.id);
+  if (!isUuid(id) || !await revokeBeaconDevice(id)) return fail(404, 'Beacon device not found');
+  await logAudit(req, AuditActions.BEACON_REVOKE, { entityType: 'beacon_device', entityId: id });
+  res.json({ success: true, data: null });
+}));

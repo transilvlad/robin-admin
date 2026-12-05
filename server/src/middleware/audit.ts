@@ -40,10 +40,11 @@ export function redactAuditValues(value: unknown): unknown {
 export async function logAudit(
   req: Request,
   action: string,
-  context: AuditContext
+  context: AuditContext,
+  adminIdOverride?: number
 ): Promise<void> {
   try {
-    const adminId = req.session?.admin?.id ?? req.apiKey?.createdBy ?? null;
+    const adminId = adminIdOverride ?? req.session?.admin?.id ?? req.apiKey?.createdBy ?? null;
     // Uses the same trusted-CIDR IP resolution as rate limiting, IP
     // allowlisting, and ingestion auth so the audit trail can't disagree with
     // those decisions about who a request came from.
@@ -81,6 +82,10 @@ export const AuditActions = {
   API_KEY_CREATE: 'api_key.create',
   API_KEY_REVOKE: 'api_key.revoke',
   API_KEY_DELETE: 'api_key.delete',
+  BEACON_AUTHORIZE: 'beacon.authorize',
+  BEACON_ENROLL: 'beacon.enroll',
+  BEACON_ADDRESS_CHANGE: 'beacon.address_change',
+  BEACON_REVOKE: 'beacon.revoke',
   IP_JAIL_CREATE: 'ip_jail.create',
   IP_JAIL_UPDATE: 'ip_jail.update',
   IP_JAIL_LIFT: 'ip_jail.lift',

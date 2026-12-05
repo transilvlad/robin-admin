@@ -3755,7 +3755,7 @@ export async function initializeSchema(): Promise<void> {
       );
       CREATE TABLE IF NOT EXISTS host_security_known_addresses (
         id BIGSERIAL PRIMARY KEY,
-        network CIDR NOT NULL UNIQUE,
+        network CIDR NOT NULL,
         label VARCHAR(128) NOT NULL,
         expires_at TIMESTAMPTZ
       );
@@ -3797,6 +3797,86 @@ export async function initializeSchema(): Promise<void> {
         distinct_sources BIGINT NOT NULL,
         PRIMARY KEY (agent_id, minute)
       );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS beacon_devices (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        admin_uid UUID NOT NULL,
+        name VARCHAR(80) NOT NULL,
+        platform VARCHAR(24) NOT NULL,
+        arch VARCHAR(24) NOT NULL,
+        app_version VARCHAR(40) NOT NULL,
+        token_hash CHAR(64) NOT NULL UNIQUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_seen_at TIMESTAMPTZ,
+        revoked_at TIMESTAMPTZ
+      );
+      CREATE INDEX IF NOT EXISTS beacon_devices_admin_idx ON beacon_devices (admin_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS beacon_authorizations (
+        code_hash CHAR(64) PRIMARY KEY,
+        admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        admin_uid UUID NOT NULL,
+        code_challenge VARCHAR(43) NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        device_name VARCHAR(80) NOT NULL,
+        platform VARCHAR(24) NOT NULL,
+        arch VARCHAR(24) NOT NULL,
+        app_version VARCHAR(40) NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS beacon_authorizations_expiry_idx ON beacon_authorizations (expires_at);
+
+      ALTER TABLE host_security_known_addresses
+        DROP CONSTRAINT IF EXISTS host_security_known_addresses_network_key;
+      ALTER TABLE host_security_known_addresses
+        ADD COLUMN IF NOT EXISTS source VARCHAR(16) NOT NULL DEFAULT 'manual',
+        ADD COLUMN IF NOT EXISTS beacon_device_id UUID REFERENCES beacon_devices(id) ON DELETE SET NULL,
+        ADD COLUMN IF NOT EXISTS family SMALLINT,
+        ADD COLUMN IF NOT EXISTS valid_from TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS is_current BOOLEAN NOT NULL DEFAULT true;
+      CREATE UNIQUE INDEX IF NOT EXISTS host_security_known_addresses_manual_network
+        ON host_security_known_addresses (network) WHERE source = 'manual';
+      CREATE UNIQUE INDEX IF NOT EXISTS host_security_known_addresses_beacon_current
+        ON host_security_known_addresses (beacon_device_id, family)
+        WHERE source = 'beacon' AND is_current AND beacon_device_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS host_security_known_addresses_beacon_expiry
+        ON host_security_known_addresses (expires_at) WHERE source = 'beacon';
+      DO $$ BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'valid_host_security_address_source'
+          AND conrelid = 'host_security_known_addresses'::regclass) THEN
+          ALTER TABLE host_security_known_addresses ADD CONSTRAINT valid_host_security_address_source CHECK (
+            (source = 'manual' AND beacon_device_id IS NULL AND family IS NULL AND valid_from IS NULL)
+            OR (source = 'beacon' AND family IS NOT NULL AND family IN (4, 6)
+              AND valid_from IS NOT NULL AND expires_at IS NOT NULL)
+          );
+        END IF;
+      END $$;
+
+      CREATE OR REPLACE FUNCTION revoke_beacon_for_admin() RETURNS TRIGGER AS $$
+      DECLARE expire_addresses BOOLEAN;
+      BEGIN
+        IF TG_OP = 'UPDATE' THEN
+          IF OLD.disabled OR NOT NEW.disabled THEN RETURN NEW; END IF;
+        END IF;
+        SELECT COALESCE((SELECT value <> 'false' FROM admin_config
+          WHERE key = 'beaconExpireOnUserDisable'), true) INTO expire_addresses;
+        DELETE FROM beacon_authorizations WHERE admin_id = OLD.id;
+        UPDATE beacon_devices SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
+          WHERE admin_id = OLD.id AND revoked_at IS NULL;
+        IF expire_addresses THEN
+          UPDATE host_security_known_addresses
+            SET expires_at = LEAST(expires_at, CURRENT_TIMESTAMP), is_current = false
+            WHERE source = 'beacon' AND beacon_device_id IN
+              (SELECT id FROM beacon_devices WHERE admin_id = OLD.id) AND is_current;
+        END IF;
+        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+      END; $$ LANGUAGE plpgsql;
+      CREATE OR REPLACE TRIGGER admins_revoke_beacon
+        BEFORE UPDATE OF disabled OR DELETE ON admins
+        FOR EACH ROW EXECUTE FUNCTION revoke_beacon_for_admin();
     `);
 
     await client.query(`

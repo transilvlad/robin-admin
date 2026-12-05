@@ -43,6 +43,7 @@ import { OPERATIONS_KEYS, validateOperationsSettings, operationsPolicy } from '.
 import { getModuleHostPolicy, saveModuleHostPolicy, validateModuleHostPolicy } from '../services/module-host-policy.js';
 import { getModuleIdentityRotationStatus } from '../services/module-identity.js';
 import { routeParam } from './params.js';
+import { BEACON_KEYS, validateBeaconSettings } from '../services/beacon-settings.js';
 
 const router = Router();
 
@@ -200,6 +201,7 @@ router.put('/', requireAdmin, async (req: Request, res: Response) => {
     
     // Validate updates
     const allowedKeys = [
+      ...BEACON_KEYS,
       ...OPERATIONS_KEYS,
       ...Object.keys(OBSERVABILITY_SETTINGS),
       ...Object.keys(DISCOVERY_DEFAULTS),
@@ -275,6 +277,11 @@ router.put('/', requireAdmin, async (req: Request, res: Response) => {
       }
     }
     const currentConfig = await getConfig();
+    const beaconError = validateBeaconSettings(filteredUpdates);
+    if (beaconError) {
+      res.status(400).json({ success: false, error: beaconError });
+      return;
+    }
     const operationsError = validateOperationsSettings(filteredUpdates, currentConfig);
     if (operationsError) {
       res.status(400).json({ success: false, error: operationsError });

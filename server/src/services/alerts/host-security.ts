@@ -253,11 +253,12 @@ async function runHostSecuritySchedulerWork(): Promise<void> {
   active = true;
   try {
     const { rows } = await query<{ agent_id: string }>('SELECT agent_id FROM host_security_hosts ORDER BY agent_id');
-    if (rows.length === 0) return;
-    const [webhooks, runtime] = await Promise.all([listAlertWebhooks(), getConfig()]);
-    for (const host of rows) {
-      try { await evaluateHostSecurity(host.agent_id, webhooks, runtime.alertsEnabled); }
-      catch (error) { logger.warn('Host security evaluation failed', { hostId: host.agent_id, error: (error as Error).message }); }
+    if (rows.length) {
+      const [webhooks, runtime] = await Promise.all([listAlertWebhooks(), getConfig()]);
+      for (const host of rows) {
+        try { await evaluateHostSecurity(host.agent_id, webhooks, runtime.alertsEnabled); }
+        catch (error) { logger.warn('Host security evaluation failed', { hostId: host.agent_id, error: (error as Error).message }); }
+      }
     }
     if (Date.now() - lastPrune >= 3_600_000) {
       await hostSecurityTransaction(async client => {
@@ -269,6 +270,9 @@ async function runHostSecuritySchedulerWork(): Promise<void> {
         await client.query('DELETE FROM host_security_events WHERE observed_at < CURRENT_TIMESTAMP - make_interval(days => $1)', [config.logs.retentionDays]);
         await client.query('DELETE FROM host_security_counters WHERE minute < CURRENT_TIMESTAMP - make_interval(days => $1)', [config.logs.retentionDays]);
         await client.query('DELETE FROM host_security_event_batches WHERE received_at < CURRENT_TIMESTAMP - make_interval(days => $1)', [config.logs.retentionDays]);
+        await client.query(`DELETE FROM host_security_known_addresses WHERE source = 'beacon'
+          AND expires_at < CURRENT_TIMESTAMP - make_interval(days => $1)`, [config.logs.retentionDays]);
+        await client.query('DELETE FROM beacon_authorizations WHERE expires_at < CURRENT_TIMESTAMP');
         await client.query(`DELETE FROM host_security_alert_states
           WHERE NOT active AND changed_at < CURRENT_TIMESTAMP - make_interval(days => $1)`, [config.logs.retentionDays]);
       });
