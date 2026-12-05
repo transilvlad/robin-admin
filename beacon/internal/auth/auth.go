@@ -98,8 +98,7 @@ func Begin(ctx context.Context, client *api.Client, name, version string, open f
 		}
 		select {
 		case callback <- result:
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte("You can close this browser tab and return to Robin Beacon."))
+			writeResultPage(w, result.err != nil)
 		default:
 			http.Error(w, "Authorization already received", http.StatusConflict)
 		}

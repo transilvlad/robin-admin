@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -58,6 +59,29 @@ func TestAuthorizationValidatesStateAndPKCE(t *testing.T) {
 	}
 	if result.Code != strings.Repeat("c", 43) {
 		t.Fatal("wrong code returned")
+	}
+}
+
+func TestResultPageStyleMatchesPolicy(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		writeResultPage(w, denied)
+		body := w.Body.String()
+		start, end := strings.Index(body, "<style>"), strings.Index(body, "</style>")
+		if start < 0 || end < start {
+			t.Fatal("page has no stylesheet")
+		}
+		sum := sha256.Sum256([]byte(body[start+len("<style>") : end]))
+		hash := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "style-src "+hash+";") {
+			t.Fatal("stylesheet hash is not allowed by the content security policy")
+		}
+		if !strings.Contains(body, `src="data:image/png;base64,`) {
+			t.Fatal("page has no logo")
+		}
+		if want := map[bool]string{false: "Robin Beacon is connected", true: "Sign-in declined"}[denied]; !strings.Contains(body, want) {
+			t.Fatalf("page does not say %q", want)
+		}
 	}
 }
 

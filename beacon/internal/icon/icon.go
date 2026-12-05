@@ -15,6 +15,21 @@ import (
 //go:embed robin.png
 var robin []byte
 
+// PNG returns the logo scaled to a square of the given size.
+func PNG(size int) ([]byte, error) {
+	source, err := png.Decode(bytes.NewReader(robin))
+	if err != nil {
+		return nil, err
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), source, source.Bounds(), draw.Src, nil)
+	var out bytes.Buffer
+	if err := png.Encode(&out, dst); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 func Images(state string) (regular, template []byte, err error) {
 	source, err := png.Decode(bytes.NewReader(robin))
 	if err != nil {
