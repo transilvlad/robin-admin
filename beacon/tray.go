@@ -480,11 +480,40 @@ func (ui *trayUI) sendNotificationLocked(message string, reportFailure bool) boo
 		if err != nil {
 			log.Printf("Beacon notification: %v", err)
 			if reportFailure {
-				go showError(fmt.Errorf("could not display a desktop notification: %w", err))
+				go showNotificationError(err)
 			}
 		}
 	}()
 	return true
+}
+
+type notificationSettingsError interface {
+	error
+	OpenSettings() error
+}
+
+func showNotificationError(err error) {
+	handleNotificationError(err, func(message string) error {
+		return zenity.Question(message+"\n\nOpen Windows notification settings?",
+			zenity.Title("Robin Beacon"), zenity.OKLabel("Open settings"), zenity.CancelLabel("Not now"))
+	}, showError)
+}
+
+func handleNotificationError(err error, ask func(string) error, show func(error)) {
+	var settings notificationSettingsError
+	if !errors.As(err, &settings) {
+		show(fmt.Errorf("could not display a desktop notification: %w", err))
+		return
+	}
+	if err := ask(settings.Error()); err != nil {
+		if !errors.Is(err, zenity.ErrCanceled) {
+			show(fmt.Errorf("could not show notification settings prompt: %w", err))
+		}
+		return
+	}
+	if err := settings.OpenSettings(); err != nil {
+		show(fmt.Errorf("could not open notification settings: %w", err))
+	}
 }
 
 func (ui *trayUI) signOutAction(ctx context.Context) {

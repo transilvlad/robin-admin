@@ -10,9 +10,27 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 const windowsAppID = "RobinMTA.RobinBeacon"
+
+type windowsSettingsError struct {
+	message string
+}
+
+func (e *windowsSettingsError) Error() string {
+	return e.message
+}
+
+func (e *windowsSettingsError) OpenSettings() error {
+	target, err := windows.UTF16PtrFromString("ms-settings:notifications")
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, nil, target, nil, nil, windows.SW_SHOWNORMAL)
+}
 
 func Send(ctx context.Context, message string) error {
 	if err := ctx.Err(); err != nil {
@@ -41,9 +59,9 @@ func showWindowsToast(ctx context.Context, appID, message string) error {
 func windowsToastError(output string, cause error) error {
 	switch output {
 	case "NOTIFICATION_SETTING:DisabledForUser":
-		return errors.New("Windows notifications are off; enable them in Settings > System > Notifications")
+		return &windowsSettingsError{message: "Windows notifications are off; enable them in Settings > System > Notifications"}
 	case "NOTIFICATION_SETTING:DisabledForApplication":
-		return errors.New("Robin Beacon notifications are off in Windows settings")
+		return &windowsSettingsError{message: "Robin Beacon notifications are off in Windows settings"}
 	case "NOTIFICATION_SETTING:DisabledByGroupPolicy":
 		return errors.New("Windows notifications are disabled by group policy")
 	case "NOTIFICATION_SETTING:DisabledByManifest":

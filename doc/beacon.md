@@ -41,7 +41,8 @@ the tray at any time. On Linux, notifications require a desktop notification
 service on the session D-Bus. On Windows, enabling notifications creates a
 per-user Start Menu shortcut; no installer is required. The shortcut remains
 if notifications are turned off and can be removed manually. Windows
-notifications use the system PowerShell.
+notifications use the system PowerShell. If Windows notifications are off,
+Beacon offers to open the relevant Windows settings.
 
 **Quit** does not revoke the device or invalidate its address; the existing
 lease expires normally. **Sign out** first revokes the device and immediately

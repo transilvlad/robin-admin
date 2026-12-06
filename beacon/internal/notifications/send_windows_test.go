@@ -21,10 +21,12 @@ func TestWindowsNotificationErrors(t *testing.T) {
 	tests := []struct {
 		output      string
 		wantMessage string
+		wantOpen    bool
 	}{
-		{output: "NOTIFICATION_SETTING:DisabledForUser", wantMessage: "Windows notifications are off"},
-		{output: "NOTIFICATION_SETTING:DisabledForApplication", wantMessage: "Robin Beacon notifications are off"},
+		{output: "NOTIFICATION_SETTING:DisabledForUser", wantMessage: "Windows notifications are off", wantOpen: true},
+		{output: "NOTIFICATION_SETTING:DisabledForApplication", wantMessage: "Robin Beacon notifications are off", wantOpen: true},
 		{output: "NOTIFICATION_SETTING:DisabledByGroupPolicy", wantMessage: "disabled by group policy"},
+		{output: "NOTIFICATION_SETTING:DisabledByManifest", wantMessage: "disabled by the application configuration"},
 		{output: "unexpected failure", wantMessage: "unexpected failure"},
 		{output: "", wantMessage: "process failed"},
 	}
@@ -33,6 +35,10 @@ func TestWindowsNotificationErrors(t *testing.T) {
 			err := windowsToastError(tc.output, errors.New("process failed"))
 			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) {
 				t.Fatalf("got %v, want an error containing %q", err, tc.wantMessage)
+			}
+			var settings interface{ OpenSettings() error }
+			if got := errors.As(fmt.Errorf("delivery: %w", err), &settings); got != tc.wantOpen {
+				t.Fatalf("settings action available = %v, want %v", got, tc.wantOpen)
 			}
 		})
 	}
@@ -125,7 +131,9 @@ func TestWindowsToastReportsDisabledSystemNotifications(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := showWindowsToast(ctx, id, "test"); err == nil || !strings.Contains(err.Error(), "Windows notifications are off") {
+	err = showWindowsToast(ctx, id, "test")
+	var settings interface{ OpenSettings() error }
+	if err == nil || !strings.Contains(err.Error(), "Windows notifications are off") || !errors.As(err, &settings) {
 		t.Fatalf("expected a disabled-notifications error, got %v", err)
 	}
 }
