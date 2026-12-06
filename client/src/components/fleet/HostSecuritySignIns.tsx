@@ -63,8 +63,10 @@ const eventColumns: Column<HostSecurityEvent>[] = [
     key: 'type', header: 'Event',
     render: event => (
       <div className="space-y-1">
-        <p className="font-medium capitalize">{event.type === 'login' ? 'Sign-in' : event.type.replace(/_/g, ' ')}</p>
-        {event.type === 'login' && event.sourceIp && (
+        <p className="font-medium capitalize">
+          {event.type === 'mailbox_login' ? 'Mailbox sign-in' : event.type === 'login' ? 'Sign-in' : event.type.replace(/_/g, ' ')}
+        </p>
+        {(event.type === 'login' || event.type === 'mailbox_login') && event.sourceIp && (
           <SecurityBadge tone={event.knownAddressId ? 'success' : 'warning'}>{event.knownAddressId ? 'Known address' : 'Unknown address'}</SecurityBadge>
         )}
       </div>

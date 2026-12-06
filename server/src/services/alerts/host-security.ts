@@ -137,7 +137,7 @@ export async function evaluateHostSecurity(hostId: string, webhooks: AlertWebhoo
     }
 
     const logins = await client.query<{
-      event: { user?: string; sourceIp?: string };
+      event: { type: 'login' | 'mailbox_login'; user?: string; sourceIp?: string };
       id: string;
       type: 'host_unknown_login' | 'host_password_login';
       expiresAt: Date;
@@ -147,10 +147,11 @@ export async function evaluateHostSecurity(hostId: string, webhooks: AlertWebhoo
       CROSS JOIN LATERAL (
         SELECT 'host_unknown_login' AS type WHERE e.known_address_id IS NULL
         UNION ALL
-        SELECT 'host_password_login' AS type WHERE e.event->>'authMethod' = 'password'
+        SELECT 'host_password_login' AS type
+        WHERE e.event->>'type' = 'login' AND e.event->>'authMethod' = 'password'
       ) alert
       WHERE e.agent_id = $1 AND e.observed_at >= CURRENT_TIMESTAMP - interval '24 hours'
-        AND e.event->>'type' = 'login'
+        AND e.event->>'type' IN ('login', 'mailbox_login')
         AND NOT EXISTS (
           SELECT 1 FROM host_security_alert_states s
           WHERE s.agent_id = e.agent_id AND s.alert_type = alert.type AND s.issue_id = e.event_id
@@ -158,7 +159,7 @@ export async function evaluateHostSecurity(hostId: string, webhooks: AlertWebhoo
       ORDER BY e.observed_at, e.event_id, alert.type LIMIT 1000`, [hostId]);
     // These alerts stay active for the 24-hour observation window.
     for (const { event, id, type, expiresAt } of logins.rows) {
-      const summary = `Successful login for ${event.user ?? 'unknown user'} from ${event.sourceIp ?? 'unknown address'}`;
+      const summary = `${event.type === 'mailbox_login' ? 'Successful mailbox sign-in' : 'Successful login'} for ${event.user ?? 'unknown user'} from ${event.sourceIp ?? 'unknown address'}`;
       signals.push({ type, key: id, eventId: id, expiresAt,
         summary: type === 'host_password_login' ? `Password login. ${summary}` : summary });
     }

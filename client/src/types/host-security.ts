@@ -86,7 +86,7 @@ export interface HostSecurityApproval {
 }
 
 export type HostSecurityEventType =
-  | 'login' | 'sudo' | 'su' | 'user_change' | 'group_change' | 'password_change'
+  | 'login' | 'mailbox_login' | 'sudo' | 'su' | 'user_change' | 'group_change' | 'password_change'
   | 'sshd_reload' | 'fail2ban_ban' | 'fail2ban_unban' | 'auditd';
 
 export interface HostSecurityEventInput {

@@ -2905,7 +2905,7 @@ export const hostSecurityApi = {
   events: (id: string, { cursor, signInsOnly }: { cursor?: string; signInsOnly?: boolean } = {}) => {
     const params = new URLSearchParams();
     if (cursor) params.set('cursor', cursor);
-    if (signInsOnly) params.set('type', 'login');
+    if (signInsOnly) params.set('signInsOnly', 'true');
     return request<ApiResponse<HostSecurityPage<HostSecurityEvent>>>(
       withQueryString(`/security/hosts/${encodeURIComponent(id)}/events`, params),
     );

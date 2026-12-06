@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +54,7 @@ type securityEventBatch struct {
 type securityLogState struct {
 	AgentID          string                            `json:"agentId"`
 	Cursor           *logCursor                        `json:"cursor,omitempty"`
+	MailCursor       *logCursor                        `json:"mailCursor,omitempty"`
 	Pending          *securityEventBatch               `json:"pending,omitempty"`
 	PendingQueue     []*securityEventBatch             `json:"pendingQueue,omitempty"`
 	Windows          map[string]*securityCounterWindow `json:"windows"`
@@ -72,6 +74,11 @@ var sshAccepted = regexp.MustCompile(`(?i)\bAccepted (\S+) for (\S+) from (\S+) 
 var sshFingerprint = regexp.MustCompile(`\bSHA256:[A-Za-z0-9+/]{43}\b`)
 var sshFailed = regexp.MustCompile(`(?i)\b(?:Failed (password|publickey) for (invalid user )?\S+|Invalid user \S+) from (\S+)`)
 var sshProcess = regexp.MustCompile(`\bsshd(?:-session)?\[(\d+)\]:`)
+var dovecotLogin = regexp.MustCompile(`(?i)\b(imap|pop3|submission)-login:\s+Login:\s+user=<([^>\r\n]{1,256})>.*?\bmethod=([^,\s]{1,64}).*?\brip=([^,\s]{1,64})`)
+var postfixSubmission = regexp.MustCompile(`(?i)\bpostfix/(submission|smtps)/smtpd(?:\[\d+\])?:`)
+var postfixSaslUser = regexp.MustCompile(`\bsasl_username=([^,\s]{1,256})`)
+var postfixSaslMethod = regexp.MustCompile(`\bsasl_method=([^,\s]{1,64})`)
+var postfixClientIP = regexp.MustCompile(`\bclient=[^\r\n]*?\[([^\]\r\n]+)\]`)
 var accountChanged = regexp.MustCompile(`\b(?:name|user)=['"]?([^,'";\s]+)`)
 var sudoActor = regexp.MustCompile(`sudo(?:\[\d+\])?:\s*(\S+)\s*:`)
 var auditRule = regexp.MustCompile(`\bkey=(?:"([^"]+)"|([^\s]+))`)
@@ -80,6 +87,32 @@ var fail2banIP = regexp.MustCompile(`\b(Unban|Ban)\s+(\S+)`)
 func classifySecurityLine(line string, keys map[string]bool) (securityEvent, string, string) {
 	e := securityEvent{}
 	lower := strings.ToLower(line)
+	if match := dovecotLogin.FindStringSubmatch(line); match != nil && net.ParseIP(match[4]) != nil {
+		e.Type = "mailbox_login"
+		e.User = securityText(match[2])
+		e.SourceIP = match[4]
+		e.AuthMethod = securityText(strings.ToLower(match[3]))
+		e.Process = "dovecot-" + strings.ToLower(match[1]) + "-login"
+		e.Line = "Successful mailbox authentication (details redacted)"
+		return e, "", ""
+	}
+	if postfixSubmission.MatchString(line) {
+		user := postfixSaslUser.FindStringSubmatch(line)
+		client := postfixClientIP.FindStringSubmatch(line)
+		if user != nil && client != nil && net.ParseIP(client[1]) != nil {
+			e.Type = "mailbox_login"
+			e.User = securityText(user[1])
+			e.SourceIP = client[1]
+			e.AuthMethod = "unknown"
+			if method := postfixSaslMethod.FindStringSubmatch(line); method != nil {
+				e.AuthMethod = securityText(strings.ToLower(method[1]))
+			}
+			submission := postfixSubmission.FindStringSubmatch(line)
+			e.Process = "postfix-" + strings.ToLower(submission[1])
+			e.Line = "Successful mailbox authentication (details redacted)"
+			return e, "", ""
+		}
+	}
 	if strings.Contains(lower, "sshd") {
 		if match := sshFailed.FindStringSubmatch(line); match != nil {
 			kind := "invalid_user"
@@ -157,7 +190,7 @@ func classifySecurityLine(line string, keys map[string]bool) (securityEvent, str
 	return e, "", ""
 }
 
-const hostSecurityJournalFilter = `Accepted|Failed (password|publickey)|Invalid user|sudo|su\[|useradd|usermod|userdel|groupadd|groupmod|groupdel|passwd|fail2ban|SIGHUP|Reload|type=SYSCALL`
+const hostSecurityJournalFilter = `Accepted|Failed (password|publickey)|Invalid user|sudo|su\[|useradd|usermod|userdel|groupadd|groupmod|groupdel|passwd|fail2ban|SIGHUP|Reload|type=SYSCALL|imap-login|pop3-login|submission-login|sasl_username`
 const hostSecurityReadLines = 500
 const hostSecurityReadBytes = 256 << 10
 
@@ -169,7 +202,7 @@ func readHostSecurityLog(ctx context.Context, cursor *logCursor) (*logBatch, boo
 			return batch, more, nil
 		}
 	}
-	for _, path := range []string{"/var/log/auth.log", "/var/log/secure"} {
+	for _, path := range []string{"/var/log/auth.log", "/var/log/secure", "/var/log/mail.log"} {
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 			if cursor != nil && cursor.Key != path {
 				cursor = nil
@@ -184,6 +217,17 @@ func readHostSecurityLog(ctx context.Context, cursor *logCursor) (*logBatch, boo
 		cursor = nil
 	}
 	return followJournalWithLimits(ctx, "host-journal", "", hostSecurityJournalFilter, cursor, 100, 32<<10, hostSecurityReadLines, hostSecurityReadBytes)
+}
+
+func readHostSecurityMailLog(cursor *logCursor) (*logBatch, bool, error) {
+	const path = "/var/log/mail.log"
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return followFileWithTail("host-mail:"+path, path, "", cursor, hostSecurityReadBytes, hostSecurityReadLines, 100, 32<<10)
 }
 
 func saveHostSecurityLog(path string, data *securityLogState) error {
@@ -274,6 +318,14 @@ func shipHostSecurityEvents(ctx context.Context, client *http.Client, c config, 
 		if err != nil {
 			return err
 		}
+		var mailInput *logBatch
+		mailMore := false
+		if input != nil && input.Next.Key != "host-journal" && input.Next.Key != "/var/log/mail.log" {
+			mailInput, mailMore, err = readHostSecurityMailLog(data.MailCursor)
+			if err != nil {
+				return err
+			}
+		}
 		now := time.Now().UTC()
 		for key, observed := range data.InvalidUsers {
 			if now.Sub(observed) > time.Minute {
@@ -288,30 +340,47 @@ func shipHostSecurityEvents(ctx context.Context, client *http.Client, c config, 
 		}
 		events := []securityEvent{}
 		// On first enrollment or source reset take the position without alerting on old events.
-		if !input.Reset {
-			for i, line := range input.Lines {
+		type sourceLine struct {
+			line string
+			at   time.Time
+			id   string
+		}
+		var lines []sourceLine
+		appendLines := func(batch *logBatch) {
+			if batch == nil || batch.Reset {
+				return
+			}
+			position, _ := json.Marshal(batch.Next)
+			for i, line := range batch.Lines {
 				observed := now
-				if i < len(input.Times) {
-					if t, err := time.Parse(time.RFC3339Nano, input.Times[i]); err == nil && t.Before(now.Add(5*time.Minute)) {
+				if i < len(batch.Times) {
+					if t, err := time.Parse(time.RFC3339Nano, batch.Times[i]); err == nil && t.Before(now.Add(5*time.Minute)) {
 						observed = t.UTC()
 					}
 				}
-				event, failed, ip := classifySecurityLine(line, cfg.auditKeys)
-				if failed != "" {
-					recordFailedHostLogin(data, line, failed, ip, observed)
-					continue
-				}
-				if event.Type == "" {
-					continue
-				}
-				event.ObservedAt = observed
-				if event.Type == "login" {
-					securityRecordCounter(data.Windows, observed, "login", "")
-				}
-				position, _ := json.Marshal(input.Next)
-				event.ID = securityHash(append(position, []byte("|"+strconv.Itoa(i))...))
-				events = append(events, event)
+				id := securityHash(append(append([]byte(nil), position...), []byte("|"+strconv.Itoa(i))...))
+				lines = append(lines, sourceLine{line: line, at: observed, id: id})
 			}
+		}
+		appendLines(input)
+		appendLines(mailInput)
+		sort.SliceStable(lines, func(i, j int) bool { return lines[i].at.Before(lines[j].at) })
+		for _, record := range lines {
+			line, observed := record.line, record.at
+			event, failed, ip := classifySecurityLine(line, cfg.auditKeys)
+			if failed != "" {
+				recordFailedHostLogin(data, line, failed, ip, observed)
+				continue
+			}
+			if event.Type == "" {
+				continue
+			}
+			event.ObservedAt = observed
+			if event.Type == "login" {
+				securityRecordCounter(data.Windows, observed, "login", "")
+			}
+			event.ID = record.id
+			events = append(events, event)
 		}
 		counters := []securityCounter{}
 		if input.Reset {
@@ -336,6 +405,11 @@ func shipHostSecurityEvents(ctx context.Context, client *http.Client, c config, 
 			}
 		}
 		data.Cursor = &input.Next
+		if mailInput != nil {
+			data.MailCursor = &mailInput.Next
+		} else if !mailMore && data.Cursor.Key == "host-journal" {
+			data.MailCursor = nil
+		}
 		if len(events) > 0 || len(counters) > 0 {
 			data.Pending = &securityEventBatch{Version: 1, BatchID: securityHash([]byte(time.Now().UTC().Format(time.RFC3339Nano) + s.AgentID)), Events: events, Counters: counters}
 		}

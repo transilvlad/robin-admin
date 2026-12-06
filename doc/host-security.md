@@ -65,8 +65,12 @@ Security events carry a stable ID, UTC occurrence time, event type, optional
 user, source IP, authentication method, key fingerprint and process, and a
 masked line. Server responses link each event to its host and the snapshot
 and baseline revision in effect at that time. The supported event types are
-login, sudo, su, user/group/password change, sshd reload, fail2ban ban/unban
-and configured auditd keys.
+host login, mailbox login, sudo, su, user/group/password change, sshd reload,
+fail2ban ban/unban and configured auditd keys. Dovecot IMAP, POP3 and
+submission successful logins, and successful Postfix submission/SMTPS SASL
+logins are included when present in journald or `/var/log/mail.log`. Mailbox
+event evidence is a fixed redacted marker; raw mail log lines are not retained
+in the host-security event stream.
 Fail2ban and auditd events are reported when they appear in the selected
 journal or authentication log. Dedicated log files for those daemons are
 outside this source.
@@ -103,7 +107,7 @@ view and management permissions.
 | GET `/hosts/:hostId/snapshot?at=...` | Latest snapshot at or before a UTC time |
 | GET `/hosts/:hostId/diff` | Current snapshot versus approved baseline, with the last approval for administrators, or an event's diff with `snapshotId` and `baselineRevision` |
 | POST `/hosts/:hostId/approve` | Approve all or selected item IDs, with optional reason |
-| GET `/hosts/:hostId/events` | Events filtered by type, user, source IP and time |
+| GET `/hosts/:hostId/events` | Events filtered by type, user, source IP and time; `signInsOnly=true` includes host and mailbox sign-ins |
 | GET `/hosts/:hostId/counters` | Minute counters filtered by time |
 | GET `/known-addresses` | Labeled IP/CIDR entries and optional expiry |
 | POST `/known-addresses` | Add a known address |
@@ -116,10 +120,13 @@ inclusive `from` and exclusive `until`. Expired known addresses do not
 classify subsequent logins. Host arrival, inventory approval and telemetry
 staleness are distinct states.
 
-Known addresses can also be maintained by [Robin Beacon](beacon.md) on users'
-computers. Beacon leases are read-only in the known-address list; revoke a
-device to expire its addresses. These entries classify logins and do not
-grant SSH access.
+Known addresses are shared across Fleet hosts and sign-in types. They can also
+be maintained by [Robin Beacon](beacon.md) on users' computers. Active Beacon
+leases are read-only in the known-address list; revoke a device to expire its
+addresses. These entries classify host and mailbox sign-ins and do not grant
+SSH access. Successful sign-ins from unknown addresses appear in Fleet
+Security and raise the existing **Unknown-address sign-in** alert when that
+subscription is enabled on a configured Alerts destination.
 
 ## Deploy a collector
 

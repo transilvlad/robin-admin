@@ -13,7 +13,7 @@ export const ALERT_CATALOG: readonly AlertCatalogEntry[] = [
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
   { key: 'host_integrity', label: 'File integrity', description: 'Alerts on unapproved integrity changes.', serviceTypes: ['monitoring'],
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
-  { key: 'host_unknown_login', label: 'Unknown-address login', description: 'Alerts on successful logins outside the known address list.', serviceTypes: ['monitoring'],
+  { key: 'host_unknown_login', label: 'Unknown-address sign-in', description: 'Alerts on successful host or mailbox sign-ins outside the shared known-address list.', serviceTypes: ['monitoring'],
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
   { key: 'host_password_login', label: 'Password login', description: 'Alerts on successful password logins.', serviceTypes: ['monitoring'],
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },

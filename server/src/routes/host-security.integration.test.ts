@@ -53,6 +53,16 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
         { alertType: 'host_security_stale', enabled: true },
       ],
     });
+    for (const [adapter, webhookUrl] of [
+      ['email', 'security@example.test'],
+      ['teams', 'https://alerts.example.test/teams'],
+      ['pagerduty', 'a'.repeat(32)],
+    ] as const) {
+      await createAlertWebhook({
+        name: `Fixture ${adapter} destination`, adapter, webhookUrl, enabled: true,
+        subscriptions: [{ alertType: 'host_unknown_login', enabled: true }],
+      });
+    }
     const app = express();
     app.use(express.json({ limit: '4mb' }), attachApiKey);
     app.use('/api/fleet/agent/host-security', hostSecurityAgentRoutes);
@@ -129,17 +139,32 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
     expect(history[0]).not.toHaveProperty('sections');
     expect((await send('/security/known-addresses', manageToken, 'POST', { network: '192.0.2.0/24', label: 'Fixture' })).status).toBe(200);
     const observedAt = new Date().toISOString();
+    await query(`INSERT INTO host_security_known_addresses
+      (network, label, source, family, valid_from, expires_at, is_current)
+      VALUES ('203.0.113.0/24', 'Active Beacon fixture', 'beacon', 4, NOW() - interval '1 hour', NOW() + interval '1 hour', true),
+        ('203.0.114.0/24', 'Expired Beacon fixture', 'beacon', 4, NOW() - interval '2 hours', NOW() - interval '1 minute', false)`);
     const login = { id: '3'.repeat(64), observedAt, type: 'login', process: 'sshd', user: 'fixture',
       sourceIp: '192.0.2.1', authMethod: 'publickey', line: 'Fixture known login' };
     const batch = { version: 1, batchId: '5'.repeat(64), events: [
       login, { ...login, id: '4'.repeat(64), sourceIp: '198.51.100.2', authMethod: 'password', line: 'Fixture unknown login' },
+      { ...login, id: '6'.repeat(64), type: 'mailbox_login', process: 'dovecot-imap-login', sourceIp: '192.0.2.2',
+        authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: '7'.repeat(64), type: 'mailbox_login', process: 'postfix-submission', sourceIp: '203.0.113.8',
+        authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: '8'.repeat(64), type: 'mailbox_login', process: 'dovecot-submission-login', sourceIp: '203.0.114.8',
+        authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: '9'.repeat(64), type: 'sudo', process: 'sudo', sourceIp: undefined },
     ], counters: [] };
     expect((await send(agent + '/events', agentToken, 'POST', batch)).status).toBe(200);
     expect((await send(agent + '/events', agentToken, 'POST', batch)).data.duplicate).toBe(true);
     const events = (await send(host + '/events', readToken)).data.items;
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(6);
     expect(events.find((event: { id: string }) => event.id === login.id)).toMatchObject({ snapshotId: current.snapshotId, knownAddressId: expect.any(String) });
-    expect(events.find((event: { id: string }) => event.id !== login.id)).toMatchObject({ knownAddressId: null });
+    expect(events.find((event: { id: string }) => event.id === '4'.repeat(64))).toMatchObject({ knownAddressId: null });
+    expect(events.find((event: { id: string }) => event.id === '6'.repeat(64))).toMatchObject({ type: 'mailbox_login', knownAddressId: expect.any(String) });
+    expect(events.find((event: { id: string }) => event.id === '7'.repeat(64))).toMatchObject({ type: 'mailbox_login', knownAddressId: expect.any(String) });
+    expect(events.find((event: { id: string }) => event.id === '8'.repeat(64))).toMatchObject({ type: 'mailbox_login', knownAddressId: null });
+    expect((await send(host + '/events?signInsOnly=true', readToken)).data.items).toHaveLength(5);
 
     await query(`INSERT INTO host_security_counters
       SELECT $1, date_trunc('minute', NOW()) - make_interval(mins => n), 0, 0,
@@ -151,6 +176,16 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
     await evaluateHostSecurity(hostId, webhooks, true);
     const premature = await query("SELECT 1 FROM alert_deliveries WHERE event_kind = 'recovery'");
     expect(premature.rowCount).toBe(0);
+    const mailboxAlerts = await query<{ adapter: string; count: number }>(`
+      SELECT adapter, count(*)::int AS count FROM alert_deliveries
+      WHERE service_id = $1 AND alert_type = 'host_unknown_login' AND event_kind = 'failure'
+      GROUP BY adapter`, [hostId]);
+    expect(mailboxAlerts.rows.sort((a, b) => a.adapter.localeCompare(b.adapter))).toEqual([
+      { adapter: 'email', count: 2 },
+      { adapter: 'generic', count: 2 },
+      { adapter: 'pagerduty', count: 2 },
+      { adapter: 'teams', count: 2 },
+    ]);
     const fired = await query<{ alert_type: string }>("SELECT DISTINCT alert_type FROM alert_deliveries WHERE event_kind = 'failure'");
     expect(fired.rows.map(row => row.alert_type).sort()).toEqual([
       'host_failed_auth_rate',

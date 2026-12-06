@@ -151,9 +151,13 @@ func TestHostSecurityAuthLogFormats(t *testing.T) {
 	cases := []struct{ line, kind, failed, user string }{
 		{"Nov 19 10:33:01 debian sshd[42]: Accepted password for test from 192.0.2.10 port 5555 ssh2", "login", "", "test"},
 		{"2026-11-19T10:34:00+0000 ubuntu sshd-session[4]: Accepted publickey for test from 2001:db8::2 port 123 ssh2: ED25519 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "login", "", "test"},
+		{"Nov 19 10:35:00 mail dovecot: imap-login: Login: user=<alice@example.test>, method=PLAIN, rip=192.0.2.30, lip=192.0.2.10, mpid=42, TLS", "mailbox_login", "", "alice@example.test"},
+		{"Nov 19 10:36:00 mail dovecot: submission-login: Login: user=<alice>, method=LOGIN, rip=2001:db8::30, lip=2001:db8::10", "mailbox_login", "", "alice"},
+		{"Nov 19 10:37:00 mail postfix/submission/smtpd[42]: 123: client=client.example[198.51.100.4], sasl_method=PLAIN, sasl_username=alice", "mailbox_login", "", "alice"},
 		{"Nov 19 10:33:01 rhel sshd[42]: Failed password for invalid user demo from 192.0.2.20 port 123 ssh2", "", "invalid_user", ""},
 		{"Nov 19 10:33:01 rhel sshd[42]: Failed publickey for test from 192.0.2.20 port 123 ssh2", "", "failed_key", ""},
 		{"Nov 19 10:33:01 rhel sshd[42]: Invalid user demo from 192.0.2.20 port 123", "", "invalid_user", ""},
+		{"Nov 19 10:38:00 mail postfix/smtpd[42]: 123: client=client.example[198.51.100.4], sasl_method=PLAIN, sasl_username=alice", "", "", ""},
 		{"Nov 19 10:33:01 rhel sudo[2]: test : TTY=pts/1 ; USER=root ; COMMAND=/bin/example SECRET", "sudo", "", "test"},
 		{"Nov 19 10:33:01 rhel useradd[2]: new user: name=test, UID=1001", "user_change", "", "test"},
 	}
@@ -161,6 +165,10 @@ func TestHostSecurityAuthLogFormats(t *testing.T) {
 		event, failed, _ := classifySecurityLine(test.line, nil)
 		if event.Type != test.kind || failed != test.failed || event.User != test.user || strings.Contains(event.Line, "SECRET") {
 			t.Fatalf("line %q produced %+v and %s", test.line, event, failed)
+		}
+		if test.kind == "mailbox_login" && (event.SourceIP == "" || event.Process == "" ||
+			event.Line != "Successful mailbox authentication (details redacted)" || strings.Contains(event.Line, "alice")) {
+			t.Fatalf("mailbox login leaked details or omitted source metadata: %+v", event)
 		}
 		if test.failed != "" && event.Line != "" {
 			t.Fatal("failed authentication produced a log line")

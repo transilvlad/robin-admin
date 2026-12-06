@@ -148,7 +148,7 @@ export function parseHostSecurityHeartbeat(raw: unknown): HostSecurityHeartbeat 
 function parseSecurityEvent(raw: unknown): HostSecurityEventInput {
   const input = record(raw);
   const type = enums(input.type, [
-    'login', 'sudo', 'su', 'user_change', 'group_change', 'password_change',
+    'login', 'mailbox_login', 'sudo', 'su', 'user_change', 'group_change', 'password_change',
     'sshd_reload', 'fail2ban_ban', 'fail2ban_unban', 'auditd',
   ] as const);
   const observedAt = timestamp(input.observedAt);
@@ -233,7 +233,7 @@ hostSecurityAgentRoutes.post('/events', (req, res, next) => handle(async () => {
           AND (k.expires_at IS NULL OR k.expires_at > (e.value->>'observedAt')::timestamptz)
           AND (k.source = 'manual' OR k.valid_from <= (e.value->>'observedAt')::timestamptz)
         ORDER BY masklen(k.network) DESC, k.id LIMIT 1
-      ) known ON e.value->>'type' = 'login'
+      ) known ON e.value->>'type' IN ('login', 'mailbox_login')
       WHERE (e.value->>'observedAt')::timestamptz >= CURRENT_TIMESTAMP - make_interval(days => $3)
       ON CONFLICT DO NOTHING RETURNING event`, [id, JSON.stringify(events), config.logs.retentionDays]);
     if (historyEnabled && saved.rows.length) {
@@ -324,7 +324,7 @@ hostSecurityRoutes.get('/hosts', (req, res, next) => handle(async () => {
       (h.last_received_at < CURRENT_TIMESTAMP - make_interval(secs => h.interval_seconds * 3)) AS stale,
       (SELECT count(*)::int FROM host_security_events e WHERE e.agent_id = h.agent_id
        AND e.observed_at > CURRENT_TIMESTAMP - interval '24 hours'
-       AND e.event->>'type' = 'login' AND e.known_address_id IS NULL) AS "unknownLogins24h"
+       AND e.event->>'type' IN ('login', 'mailbox_login') AND e.known_address_id IS NULL) AS "unknownLogins24h"
     FROM host_security_hosts h JOIN fleet_agents a ON a.agent_id = h.agent_id
     JOIN host_security_snapshots s ON s.id = h.snapshot_id
     ORDER BY h.agent_id LIMIT $1 OFFSET $2`, [options.sqlLimit, options.offset]);
@@ -438,12 +438,18 @@ hostSecurityRoutes.get('/hosts/:hostId/events', (req, res, next) => handle(async
       baseline_revision AS "baselineRevision", known_address_id::text AS "knownAddressId"
     FROM host_security_events
     WHERE agent_id = $1 AND ($2::text IS NULL OR event->>'type' = $2)
-      AND ($3::text IS NULL OR event->>'user' = $3)
-      AND ($4::text IS NULL OR event->>'sourceIp' = $4)
-      AND ($5::timestamptz IS NULL OR observed_at >= $5)
-      AND ($6::timestamptz IS NULL OR observed_at < $6)
-    ORDER BY observed_at DESC, event_id DESC LIMIT $7 OFFSET $8`, [
-    routeParam(req, 'hostId'), optional(req.query.type, text), optional(req.query.user, text),
+      AND (NOT $3::boolean OR event->>'type' IN ('login', 'mailbox_login'))
+      AND ($4::text IS NULL OR event->>'user' = $4)
+      AND ($5::text IS NULL OR event->>'sourceIp' = $5)
+      AND ($6::timestamptz IS NULL OR observed_at >= $6)
+      AND ($7::timestamptz IS NULL OR observed_at < $7)
+    ORDER BY observed_at DESC, event_id DESC LIMIT $8 OFFSET $9`, [
+    routeParam(req, 'hostId'), optional(req.query.type, text),
+    optional(req.query.signInsOnly, value => {
+      if (value !== 'true' && value !== 'false') return fail('Invalid signInsOnly filter');
+      return value === 'true';
+    }) ?? false,
+    optional(req.query.user, text),
     optional(req.query.sourceIp, text), optional(req.query.from, timestamp), optional(req.query.until, timestamp),
     options.sqlLimit, options.offset,
   ]);

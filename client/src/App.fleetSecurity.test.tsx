@@ -104,16 +104,17 @@ describe('Fleet Security routes in the app shell', () => {
   it('keeps baseline changes usable while a sign-in feed fails independently', async () => {
     fixtures[`${hostEndpoint}/counters`] = Response.json({ success: false, error: 'Authentication counts unavailable' }, { status: 403 });
     fixtures[`${hostEndpoint}/events`] = { ...emptyPage, items: [{
-      id: 'fixture-login', type: 'login', observedAt: receivedAt, sourceIp: '192.0.2.30', user: 'operator',
-      authMethod: 'publickey', keyFingerprint: 'SHA256:Fixture', line: 'Fixture accepted publickey', knownAddressId: null,
+      id: 'fixture-mailbox-login', type: 'mailbox_login', observedAt: receivedAt, sourceIp: '192.0.2.30', user: 'operator',
+      authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)', knownAddressId: null,
     }] };
     renderApp(hostRoute);
     expect(await screen.findByText('No differences from the baseline.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign-ins' }));
     expect(await screen.findByText('Unknown address')).toBeInTheDocument();
+    expect(screen.getByText('Mailbox sign-in')).toBeInTheDocument();
     fireEvent.click(screen.getByText('View evidence'));
-    expect(screen.getByText('SHA256:Fixture')).toBeVisible();
+    expect(screen.getByText('plain')).toBeVisible();
     expect(await screen.findByText('Could not load authentication counts')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Changes' }));
