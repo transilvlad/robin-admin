@@ -66,11 +66,43 @@ user, source IP, authentication method, key fingerprint and process, and a
 masked line. Server responses link each event to its host and the snapshot
 and baseline revision in effect at that time. The supported event types are
 host login, mailbox login, sudo, su, user/group/password change, sshd reload,
-fail2ban ban/unban and configured auditd keys. Dovecot IMAP, POP3 and
-submission successful logins, and successful Postfix submission/SMTPS SASL
-logins are included when present in journald or `/var/log/mail.log`. Mailbox
-event evidence is a fixed redacted marker; raw mail log lines are not retained
-in the host-security event stream.
+fail2ban ban/unban and configured auditd keys. All supported mailbox providers
+produce the same `mailbox_login` event, known-address classification and
+unknown-address alerts:
+
+| Provider | Successful authentication records |
+| --- | --- |
+| Dovecot | IMAP, POP3 and submission `Login:` records |
+| Postfix | Submission/SMTPS records with a client IP and `sasl_username` |
+| Cyrus IMAP | IMAP/POP3 `login:` records and structured `event=login.good` records |
+| Robin MTA | Structured SMTP `event=authentication_success` and IMAP/POP3 proxy `Proxy auth OK` records |
+
+Dovecot, Postfix and Cyrus records are collected from the selected host
+journal or `/var/log/mail.log`. Cyrus failed and anonymous authentications
+are not successful mailbox sign-ins. Robin uses a separate persisted cursor
+and the existing per-type `ROBIN_AGENT_ROBIN_LOG_*` source settings: by
+default, date-rotated `*.log` files under `/var/log/robin`, falling back to the
+`robin` systemd unit. File, directory, unit and Docker container/label
+overrides use the same readers as service logs. For example, set
+`ROBIN_AGENT_ROBIN_LOG_DIR` to Robin's actual `log` directory when it differs
+from the default. Host-security collection does not resolve per-service-ID
+log overrides.
+
+Robin SMTP requires a version that emits `authentication_success` with
+`protocol`, `remote_ip`, `username`, `auth_method` and UTC `observed_at`.
+The event's actual authentication time is used for address classification;
+an authenticated connection summary at disconnect is deliberately not
+treated as a sign-in. Truncated usernames are omitted rather than presented
+as complete identities. Robin's proxy log does not provide the authentication
+mechanism, so it is reported as unknown.
+
+Mailbox event evidence is a fixed redacted marker; raw mail log lines are
+not retained in the host-security event stream. Initial tails, source resets
+and historical Docker records do not generate retrospective sign-in alerts.
+Robin records are classified only from its dedicated cursor, preventing
+duplicate events if the same records also appear in the host journal.
+Incomplete Docker log fragments in the cursor are encrypted with the
+existing log-state encryption mechanism.
 Fail2ban and auditd events are reported when they appear in the selected
 journal or authentication log. Dedicated log files for those daemons are
 outside this source.

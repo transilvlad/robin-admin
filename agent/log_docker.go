@@ -185,6 +185,10 @@ func followContainerSet(ctx context.Context, key, selectorText, label string, cu
 }
 
 func followContainerSetWithTail(ctx context.Context, key, selectorText, label string, cur *logCursor, tailLines, tailBytes int, discovery *dockerDiscovery) (*logBatch, bool, error) {
+	return followContainerSetWithLimits(ctx, key, selectorText, label, cur, tailLines, tailBytes, logBatchMaxLines, logBatchMaxBytes, discovery)
+}
+
+func followContainerSetWithLimits(ctx context.Context, key, selectorText, label string, cur *logCursor, tailLines, tailBytes, maxLines, maxBytes int, discovery *dockerDiscovery) (*logBatch, bool, error) {
 	selectors := parseContainerSelectors(selectorText)
 	for _, selector := range selectors {
 		if _, err := filepath.Match(selector, "validation"); err != nil {
@@ -227,9 +231,9 @@ func followContainerSetWithTail(ctx context.Context, key, selectorText, label st
 			streams++
 		}
 	}
-	byteLimit, lineLimit := logBatchMaxBytes, logBatchMaxLines
+	byteLimit, lineLimit := maxBytes, maxLines
 	if reset {
-		byteLimit, lineLimit = tailBytes, max(logBatchMaxLines, tailLines)
+		byteLimit, lineLimit = tailBytes, max(maxLines, tailLines)
 	}
 	if streams > lineLimit {
 		return nil, false, fmt.Errorf("Docker source has %d active or draining streams; at most %d can be read safely in one window", streams, lineLimit)

@@ -1149,6 +1149,8 @@ func TestParseLineTime(t *testing.T) {
 		{"Fri Jan  2 10:00:00 2026 -> clamd ready", local(2026, 1, 2, 10, 0, 0)},
 		{"Jan  2 10:00:00 mx postfix/smtp[3]: sent", local(2026, 1, 2, 10, 0, 0)},
 		{"Dec 31 23:59:59 mx postfix/smtp[3]: last year", local(2025, 12, 31, 23, 59, 59)},
+		{"INFO |0102-100000123|main|robin.main||||started", local(2026, 1, 2, 10, 0, 0).Add(123 * time.Millisecond)},
+		{"WARN |1231-235959000|main|robin.main||||last year", local(2025, 12, 31, 23, 59, 59)},
 	}
 	for _, tc := range cases {
 		got, ok := parseLineTime(tc.line, now)

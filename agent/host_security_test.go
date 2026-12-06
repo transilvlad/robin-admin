@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,6 +174,357 @@ func TestHostSecurityAuthLogFormats(t *testing.T) {
 		}
 		if test.failed != "" && event.Line != "" {
 			t.Fatal("failed authentication produced a log line")
+		}
+	}
+}
+
+func TestHostSecurityMailboxProviders(t *testing.T) {
+	const robin = `INFO |1206-133627937|smtp|robin.audit|session|||event=authentication_success protocol=smtp remote_ip=192.0.2.30 username="alice@example.test" auth_method=PLAIN observed_at=2026-12-06T13:36:27.937Z session_uid=session`
+	cases := []struct {
+		name, line, user, ip, method, process string
+	}{
+		{"cyrus plaintext", `Dec 6 13:36:27 mail cyrus/imap[42]: login: client [192.0.2.30] alice plaintext+TLS User logged in`, "alice", "192.0.2.30", "plaintext+tls", "cyrus-imap"},
+		{"cyrus sasl ipv6", `imap[42]: login: client [2001:db8::30] alice PLAIN+TLS User logged in SESSIONID=<session>`, "alice", "2001:db8::30", "plain+tls", "cyrus-imap"},
+		{"cyrus scoped ipv6", `imap[42]: login: client [fe80::30%eth0] alice PLAIN User logged in`, "alice", "fe80::30", "plain", "cyrus-imap"},
+		{"cyrus pop3", `cyrus/pop3[42]: login: client [::ffff:192.0.2.30] alice LOGIN User logged in`, "alice", "192.0.2.30", "login", "cyrus-pop3"},
+		{"cyrus structured", `cyrus/imap[42]: event=login.good r.clienthost="client [192.0.2.30]" u.username="alice\x{20}smith" login.mech=PLAIN login.tls=1`, "alice smith", "192.0.2.30", "plain", "cyrus-imap"},
+		{"cyrus escaped slash", `imap[42]: event=login.good r.clienthost="client [2001:db8::30]" u.username="alice\\x{20}" login.mech=LOGIN`, `alice\x{20}`, "2001:db8::30", "login", "cyrus-imap"},
+		{"cyrus failed", `cyrus/imap[42]: badlogin: client [192.0.2.30] alice PLAIN authentication failed`, "", "", "", ""},
+		{"cyrus structured failed", `imap[42]: event=login.bad r.clienthost="client [192.0.2.30]" u.username=alice login.mech=PLAIN`, "", "", "", ""},
+		{"cyrus anonymous", `imap[42]: login: client [192.0.2.30] anonymous SECRET`, "", "", "", ""},
+		{"cyrus structured anonymous", `imap[42]: event=login.good r.clienthost="client [192.0.2.30]" login.anonymous=1 login.password=SECRET`, "", "", "", ""},
+		{"cyrus invalid ip", `imap[42]: login: client [not-an-ip] alice PLAIN User logged in`, "", "", "", ""},
+		{"cyrus missing user", `imap[42]: event=login.good r.clienthost="client [192.0.2.30]" login.mech=PLAIN`, "", "", "", ""},
+		{"unrelated login", `other[42]: login: client [192.0.2.30] alice PLAIN User logged in`, "", "", "", ""},
+		{"robin smtp", robin, "alice@example.test", "192.0.2.30", "plain", "robin-smtp"},
+		{"robin scoped ipv6", strings.Replace(robin, "192.0.2.30", "fe80::30%4", 1), "alice@example.test", "fe80::30", "plain", "robin-smtp"},
+		{"robin unicode", strings.Replace(robin, `"alice@example.test"`, `"alice\u00e9@example.test"`, 1), "alice\u00e9@example.test", "192.0.2.30", "plain", "robin-smtp"},
+		{"robin truncated identity", robin + " username_truncated=true", "", "192.0.2.30", "plain", "robin-smtp"},
+		{"robin invalid timestamp", strings.Replace(robin, "2026-12-06T13:36:27.937Z", "invalid", 1), "", "", "", ""},
+		{"robin duplicate ip", robin + " remote_ip=198.51.100.1", "", "", "", ""},
+		{"robin invalid ip", strings.Replace(robin, "192.0.2.30", "invalid", 1), "", "", "", ""},
+		{"robin connection summary", `INFO |1206-133627937|smtp|robin.audit|session|||event=connection_outcome remote_ip=192.0.2.30 authenticated=true`, "", "", "", ""},
+		{"robin protocol response", `robin.smtp: 235 2.7.0 Authentication successful`, "", "", "", ""},
+		{"robin proxy", `INFO |1206-133627937|proxy|endpoints.MailProxyAuthHandler||||Proxy auth OK for alias as alice (imap) from 192.0.2.30`, "alice", "192.0.2.30", "unknown", "robin-proxy-imap"},
+		{"robin proxy journal", `2026-12-06T13:36:27Z host robin[42]: endpoints.MailProxyAuthHandler Proxy auth OK for alias as alice (pop3) from 2001:db8::30 PRIORITY=6`, "alice", "2001:db8::30", "unknown", "robin-proxy-pop3"},
+		{"robin proxy failed", `endpoints.MailProxyAuthHandler Proxy auth failed for alice (imap) from 192.0.2.30`, "", "", "", ""},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			event, failed, _ := classifySecurityLine(test.line, nil)
+			if event.User != test.user || event.SourceIP != test.ip || event.AuthMethod != test.method || event.Process != test.process || failed != "" {
+				t.Fatalf("unexpected classification: %+v, %q", event, failed)
+			}
+			if test.ip == "" {
+				if event.Type != "" || event.Line != "" {
+					t.Fatalf("non-login produced an event: %+v", event)
+				}
+				return
+			}
+			if event.Type != "mailbox_login" || event.Line != "Successful mailbox authentication (details redacted)" {
+				t.Fatalf("mailbox evidence is not normalized and redacted: %+v", event)
+			}
+			if test.process == "robin-smtp" {
+				want, _ := time.Parse(time.RFC3339Nano, "2026-12-06T13:36:27.937Z")
+				if !event.ObservedAt.Equal(want) {
+					t.Fatalf("lost actual authentication time: %v", event.ObservedAt)
+				}
+			}
+		})
+	}
+}
+
+func TestHostSecurityRobinCursorEncryptsFragments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	data := securityLogState{AgentID: "fixture", Windows: map[string]*securityCounterWindow{}, RobinCursor: &logCursor{
+		Key: "docker:containers|robin|", Containers: map[string]dockerLogCursor{
+			"id": {Partials: map[string]dockerLogPartial{"stdout": {Text: "AUTH SECRET", Time: time.Now().UTC()}}},
+		},
+	}}
+	if err := saveHostSecurityLog(path, &data); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(raw), "AUTH SECRET") || !strings.Contains(string(raw), `"encrypted"`) {
+		t.Fatalf("unprotected Docker fragment: %s, %v", raw, err)
+	}
+	if data.RobinCursor.Containers["id"].Partials["stdout"].Text != "AUTH SECRET" {
+		t.Fatal("saving mutated the live cursor")
+	}
+	var restored securityLogState
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := transformHostSecurityRobinCursor(path, &restored, false)
+	if err != nil || cursor.Containers["id"].Partials["stdout"].Text != "AUTH SECRET" {
+		t.Fatalf("fragment failed to round-trip: %v", err)
+	}
+	if err := os.Remove(path + ".key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transformHostSecurityRobinCursor(path, &restored, false); err == nil {
+		t.Fatal("missing encryption key was ignored")
+	}
+}
+
+func TestHostSecurityJournalCanBeAbsent(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if hostSecurityJournalAvailable() {
+		t.Fatal("journalctl unexpectedly found outside the configured PATH")
+	}
+	if _, _, err := readHostSecurityLog(context.Background(), nil); err != nil {
+		t.Fatalf("missing journalctl should fall back to available auth files: %v", err)
+	}
+}
+
+func TestHostSecurityRobinEventsShipWithoutJournalctl(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "robin")
+	if err := os.Mkdir(logDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logDir, time.Now().UTC().Format("20060102")+".log")
+	if err := os.WriteFile(logPath, []byte("INFO |1206-133000000|main|robin.main||||started\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("ROBIN_AGENT_ROBIN_LOG_DIR", logDir)
+
+	received := make(chan securityEventBatch, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var batch securityEventBatch
+		if err := json.NewDecoder(req.Body).Decode(&batch); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- batch
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	data := securityLogState{AgentID: "fixture", Windows: map[string]*securityCounterWindow{}}
+	path := filepath.Join(dir, "events.json")
+	send := func() {
+		t.Helper()
+		if err := shipHostSecurityEvents(context.Background(), server.Client(), config{adminURL: server.URL},
+			state{AgentID: "fixture"}, securityConfig{}, path, &data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send()
+
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	line := `INFO |` + at.Format("0102-150405000") + `|smtp|robin.audit|session|||event=authentication_success protocol=smtp remote_ip=192.0.2.30 username="fixture@example.test" auth_method=PLAIN observed_at=` + at.Format(time.RFC3339Nano)
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(file, line); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	send()
+	for len(received) > 0 {
+		batch := <-received
+		for _, event := range batch.Events {
+			if event.Type == "mailbox_login" && event.Process == "robin-smtp" {
+				if event.User != "fixture@example.test" || event.SourceIP != "192.0.2.30" ||
+					!event.ObservedAt.Equal(at) {
+					t.Fatalf("unexpected shipped Robin authentication event: %+v", event)
+				}
+				return
+			}
+		}
+	}
+	t.Fatal("successful Robin SMTP authentication was not shipped without journalctl")
+}
+
+func TestHostSecurityRobinDatedLogsStayBoundedAcrossRotation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROBIN_AGENT_ROBIN_LOG_DIR", dir)
+	active := filepath.Join(dir, "20261206.log")
+	if err := os.WriteFile(active, []byte("old authentication record\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial, _, err := readHostSecurityRobinLog(context.Background(), nil)
+	if err != nil || initial == nil || !initial.Reset {
+		t.Fatalf("initial source position: %+v, %v", initial, err)
+	}
+	record := "endpoints.MailProxyAuthHandler Proxy auth OK for alias as alice (imap) from 192.0.2.30\n"
+	file, err := os.OpenFile(active, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(strings.Repeat(record, hostSecurityReadLines+1))
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		t.Fatalf("append log: %v, %v", err, closeErr)
+	}
+	oldTime := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(active, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20261207.log"), []byte(record), 0600); err != nil {
+		t.Fatal(err)
+	}
+	batch, more, err := readHostSecurityRobinLog(context.Background(), &initial.Next)
+	if err != nil || batch == nil || batch.Reset || !more || len(batch.Lines) != hostSecurityReadLines {
+		t.Fatalf("read budget or rotation changed: %+v, %v, %v", batch, more, err)
+	}
+	last, _, err := readHostSecurityRobinLog(context.Background(), &batch.Next)
+	if err != nil || last == nil || last.Reset || len(last.Lines) != 1 {
+		t.Fatalf("rotation lost unread records: %+v, %v", last, err)
+	}
+	rotated, _, err := readHostSecurityRobinLog(context.Background(), &last.Next)
+	if err != nil || rotated == nil || rotated.Reset || len(rotated.Lines) != 1 {
+		t.Fatalf("new dated file was skipped: %+v, %v", rotated, err)
+	}
+	for _, line := range append(append(batch.Lines, last.Lines...), rotated.Lines...) {
+		if line != strings.TrimSuffix(record, "\n") {
+			t.Fatalf("replayed old records or corrupted authentication: %q", line)
+		}
+	}
+}
+
+func TestHostSecurityCombinedSourcesRespectBatchLimit(t *testing.T) {
+	input := &securityEventBatch{Version: 1, BatchID: strings.Repeat("a", 64), Counters: []securityCounter{{Successful: 3}}}
+	for i := 0; i < 1500; i++ {
+		input.Events = append(input.Events, securityEvent{ID: strconv.Itoa(i)})
+	}
+	var events []securityEvent
+	var counters []securityCounter
+	ids := map[string]bool{}
+	for _, batch := range boundedHostSecurityBatches(input) {
+		if len(batch.Events) > 500 || len(batch.Counters) > 1000 || ids[batch.BatchID] {
+			t.Fatalf("invalid or duplicate batch: %s, %d events", batch.BatchID, len(batch.Events))
+		}
+		ids[batch.BatchID] = true
+		events = append(events, batch.Events...)
+		counters = append(counters, batch.Counters...)
+	}
+	if len(events) != len(input.Events) || len(counters) != 1 || counters[0].Successful != 3 {
+		t.Fatal("splitting lost events or counters")
+	}
+	for i, event := range events {
+		if event.ID != strconv.Itoa(i) {
+			t.Fatal("splitting changed event identity or order")
+		}
+	}
+}
+
+func TestHostSecurityRobinCollectionAndRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("journalctl fixture requires a Unix shell")
+	}
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "robin")
+	if err := os.Mkdir(logDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logDir, "20261206.log")
+	if err := os.WriteFile(logPath, []byte("INFO |1206-133000000|main|robin.main||||started\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROBIN_AGENT_ROBIN_LOG_DIR", logDir)
+	initial, _, err := readHostSecurityRobinLog(context.Background(), nil)
+	if err != nil || initial == nil || !initial.Reset {
+		t.Fatalf("initial Robin cursor: %+v, %v", initial, err)
+	}
+	at := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	robin := `INFO |1206-133627937|smtp|robin.audit|session|||event=authentication_success protocol=smtp remote_ip=192.0.2.30 username="sudo@example.test" auth_method=PLAIN observed_at=` + at.Format(time.RFC3339Nano)
+	cyrus := `login: client [2001:db8::30] alice PLAIN+TLS User logged in`
+	for i, message := range []string{cyrus, robin} {
+		raw, err := json.Marshal(map[string]string{
+			"__CURSOR": strconv.Itoa(i), "__REALTIME_TIMESTAMP": strconv.FormatInt(time.Now().UnixMicro(), 10),
+			"SYSLOG_IDENTIFIER": "cyrus/imap", "_PID": "42", "MESSAGE": message,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(dir, "journalctl")
+		flag := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+		file, err := os.OpenFile(script, flag, 0700)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := fmt.Fprintln(file, "#!/bin/sh"); err != nil {
+				file.Close()
+				t.Fatal(err)
+			}
+		}
+		_, err = fmt.Fprintf(file, "printf '%%s\\n' '%s'\n", raw)
+		if closeErr := file.Close(); err != nil || closeErr != nil {
+			t.Fatalf("journal fixture: %v, %v", err, closeErr)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintln(file, robin+"\nendpoints.MailProxyAuthHandler Proxy auth OK for alias as alice (imap) from 192.0.2.31\ncyrus/imap[42]: "+cyrus)
+	if closeErr := file.Close(); err != nil || closeErr != nil {
+		t.Fatalf("append logs: %v, %v", err, closeErr)
+	}
+	received := make(chan securityEventBatch, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var batch securityEventBatch
+		if err := json.NewDecoder(req.Body).Decode(&batch); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- batch
+		if len(received) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	data := securityLogState{
+		AgentID: "fixture", Windows: map[string]*securityCounterWindow{}, LastClosedMinute: time.Now().UTC().Truncate(time.Minute),
+		Cursor: &logCursor{Key: "host-journal", Journal: "before"}, RobinCursor: &initial.Next,
+	}
+	path := filepath.Join(dir, "events.json")
+	send := func() error {
+		return shipHostSecurityEvents(context.Background(), server.Client(), config{adminURL: server.URL},
+			state{AgentID: "fixture"}, securityConfig{}, path, &data)
+	}
+	if err := send(); err == nil || data.Pending == nil {
+		t.Fatal("failed delivery did not retain its batch")
+	}
+	if len(data.Pending.Events) != 3 {
+		t.Fatalf("overlapping sources duplicated or lost logins: %+v", data.Pending.Events)
+	}
+	for _, event := range data.Pending.Events {
+		if event.Process == "robin-smtp" && !event.ObservedAt.Equal(at) {
+			t.Fatal("journal observation replaced the authentication timestamp")
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = securityLogState{}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(); err != nil || data.Pending != nil || len(received) != 2 {
+		t.Fatalf("retry after restart failed: %v", err)
+	}
+	first, second := <-received, <-received
+	if first.BatchID != second.BatchID {
+		t.Fatal("retry changed batch identity")
+	}
+	for i, event := range first.Events {
+		if event.ID != second.Events[i].ID {
+			t.Fatal("retry changed event identity")
 		}
 	}
 }

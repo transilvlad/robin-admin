@@ -894,6 +894,10 @@ func collectLogs(parent context.Context, svc ownedService, cur *logCursor) (*log
 }
 
 func collectLogsWithTail(parent context.Context, svc ownedService, cur *logCursor, tailLines, tailBytes int, discovery *dockerDiscovery) (*logBatch, bool, error) {
+	return collectLogsWithLimits(parent, svc, cur, tailLines, tailBytes, logBatchMaxLines, logBatchMaxBytes, discovery)
+}
+
+func collectLogsWithLimits(parent context.Context, svc ownedService, cur *logCursor, tailLines, tailBytes, maxLines, maxBytes int, discovery *dockerDiscovery) (*logBatch, bool, error) {
 	ctx, cancel := context.WithTimeout(parent, logCollectTimeout)
 	defer cancel()
 	src, known := resolveLogSource(svc.ServiceType, svc.ServiceID)
@@ -911,7 +915,7 @@ func collectLogsWithTail(parent context.Context, svc ownedService, cur *logCurso
 		// A followed file that is briefly missing (mid-rotation) is waited for
 		// rather than switching to another source.
 		if _, err := os.Stat(src.file); err == nil || forKey(key) != nil {
-			return followFileWithTail(key, src.file, "", forKey(key), logBatchMaxBytes, logBatchMaxLines, tailLines, tailBytes)
+			return followFileWithTail(key, src.file, "", forKey(key), maxBytes, maxLines, tailLines, tailBytes)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, false, err
 		}
@@ -921,7 +925,7 @@ func collectLogsWithTail(parent context.Context, svc ownedService, cur *logCurso
 		if candidates, err := snapshotLogCandidates(func() ([]string, error) {
 			return datedLogFiles(src.dir, src.glob)
 		}); err == nil {
-			return followFileCandidatesWithLimits(key, candidates[len(candidates)-1].path, "", forKey(key), candidates, openLogCandidate, logBatchMaxBytes, logBatchMaxLines, tailLines, tailBytes)
+			return followFileCandidatesWithLimits(key, candidates[len(candidates)-1].path, "", forKey(key), candidates, openLogCandidate, maxBytes, maxLines, tailLines, tailBytes)
 		} else if forKey(key) != nil || !errors.Is(err, errNoDatedLogFiles) {
 			return nil, false, err
 		}
@@ -938,14 +942,14 @@ func collectLogsWithTail(parent context.Context, svc ownedService, cur *logCurso
 			src.containerLabel == "" {
 			dockerCursor = cur
 		}
-		return followContainerSetWithTail(ctx, key, src.container, src.containerLabel, dockerCursor, tailLines, tailBytes, discovery)
+		return followContainerSetWithLimits(ctx, key, src.container, src.containerLabel, dockerCursor, tailLines, tailBytes, maxLines, maxBytes, discovery)
 	}
 	if src.unit != "" {
 		if _, err := exec.LookPath("journalctl"); err != nil {
 			return nil, false, nil
 		}
 		key := "journald:" + src.unit + "|" + src.filter
-		return followJournalWithTail(ctx, key, src.unit, "", forKey(key), tailLines, tailBytes)
+		return followJournalWithLimits(ctx, key, src.unit, "", forKey(key), tailLines, tailBytes, maxLines, maxBytes)
 	}
 	return nil, false, nil
 }
@@ -1387,13 +1391,26 @@ var (
 	isoLineTime    = regexp.MustCompile(`^\[?(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d{1,9}))?(Z|[+-]\d{2}:?\d{2}| UTC| GMT)?`)
 	syslogLineTime = regexp.MustCompile(`^([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}:\d{2}:\d{2})`)
 	ctimeLineTime  = regexp.MustCompile(`^[A-Z][a-z]{2} ([A-Z][a-z]{2}) +(\d{1,2}) (\d{2}:\d{2}:\d{2}) (\d{4})`)
+	robinLineTime  = regexp.MustCompile(`^(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s*\|(\d{4}-\d{9})\|`)
 )
 
 // parseLineTime reads the timestamp a log line starts with: ISO 8601 (with or
 // without a zone, `T` or space separated), ctime (`Wed Nov  4 10:00:00 2026`)
 // or BSD syslog (`Nov  4 10:00:00`, whose year is the current one unless that
-// would be more than a day ahead). Times without a zone are local.
+// would be more than a day ahead). Robin's pipe-delimited MMdd-HHmmssSSS
+// timestamps use the same year inference. Times without a zone are local.
 func parseLineTime(line string, now time.Time) (time.Time, bool) {
+	if m := robinLineTime.FindStringSubmatch(line); m != nil {
+		value := m[1][:11] + "." + m[1][11:] + " " + strconv.Itoa(now.Year())
+		t, err := time.ParseInLocation("0102-150405.000 2006", value, time.Local)
+		if err != nil {
+			return time.Time{}, false
+		}
+		if t.After(now.Add(24 * time.Hour)) {
+			t = t.AddDate(-1, 0, 0)
+		}
+		return t, true
+	}
 	if m := isoLineTime.FindStringSubmatch(line); m != nil {
 		value := m[1] + "T" + m[2]
 		if m[3] != "" {
