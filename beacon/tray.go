@@ -145,7 +145,7 @@ func (ui *trayUI) ready(ctx context.Context) {
 			case <-ui.restart.ClickedCh:
 				go ui.restartAction()
 			case <-ui.about.ClickedCh:
-				go showInfo("Robin Beacon " + version + "\n\nKeeps your current network address known to Robin Admin. It does not grant SSH access or change firewalls.")
+				go showInfo("Robin Beacon " + version + "\n\nConnect Beacon to your Robin Admin account with browser sign-in and device approval. Keep network addresses current, check status, refresh on demand, and receive optional desktop notifications.")
 			case <-ui.signOut.ClickedCh:
 				go ui.signOutAction(ctx)
 			case <-ui.quit.ClickedCh:
