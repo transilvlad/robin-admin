@@ -153,18 +153,30 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
         authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)' },
       { ...login, id: '8'.repeat(64), type: 'mailbox_login', process: 'dovecot-submission-login', sourceIp: '203.0.114.8',
         authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: 'a'.repeat(64), type: 'mailbox_login', process: 'cyrus-imap', sourceIp: '192.0.2.10',
+        authMethod: 'plain+tls', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: 'b'.repeat(64), type: 'mailbox_login', process: 'robin-proxy-imap', sourceIp: '203.0.113.10',
+        authMethod: 'unknown', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: 'c'.repeat(64), type: 'mailbox_login', process: 'robin-smtp', sourceIp: '198.51.100.10',
+        authMethod: 'plain', line: 'Successful mailbox authentication (details redacted)' },
+      { ...login, id: 'd'.repeat(64), type: 'mailbox_login', process: 'cyrus-pop3', sourceIp: '203.0.114.10',
+        authMethod: 'login', line: 'Successful mailbox authentication (details redacted)' },
       { ...login, id: '9'.repeat(64), type: 'sudo', process: 'sudo', sourceIp: undefined },
     ], counters: [] };
     expect((await send(agent + '/events', agentToken, 'POST', batch)).status).toBe(200);
     expect((await send(agent + '/events', agentToken, 'POST', batch)).data.duplicate).toBe(true);
     const events = (await send(host + '/events', readToken)).data.items;
-    expect(events).toHaveLength(6);
+    expect(events).toHaveLength(10);
     expect(events.find((event: { id: string }) => event.id === login.id)).toMatchObject({ snapshotId: current.snapshotId, knownAddressId: expect.any(String) });
     expect(events.find((event: { id: string }) => event.id === '4'.repeat(64))).toMatchObject({ knownAddressId: null });
     expect(events.find((event: { id: string }) => event.id === '6'.repeat(64))).toMatchObject({ type: 'mailbox_login', knownAddressId: expect.any(String) });
     expect(events.find((event: { id: string }) => event.id === '7'.repeat(64))).toMatchObject({ type: 'mailbox_login', knownAddressId: expect.any(String) });
     expect(events.find((event: { id: string }) => event.id === '8'.repeat(64))).toMatchObject({ type: 'mailbox_login', knownAddressId: null });
-    expect((await send(host + '/events?signInsOnly=true', readToken)).data.items).toHaveLength(5);
+    expect(events.find((event: { id: string }) => event.id === 'a'.repeat(64))).toMatchObject({ process: 'cyrus-imap', knownAddressId: expect.any(String) });
+    expect(events.find((event: { id: string }) => event.id === 'b'.repeat(64))).toMatchObject({ process: 'robin-proxy-imap', knownAddressId: expect.any(String) });
+    expect(events.find((event: { id: string }) => event.id === 'c'.repeat(64))).toMatchObject({ process: 'robin-smtp', knownAddressId: null });
+    expect(events.find((event: { id: string }) => event.id === 'd'.repeat(64))).toMatchObject({ process: 'cyrus-pop3', knownAddressId: null });
+    expect((await send(host + '/events?signInsOnly=true', readToken)).data.items).toHaveLength(9);
 
     await query(`INSERT INTO host_security_counters
       SELECT $1, date_trunc('minute', NOW()) - make_interval(mins => n), 0, 0,
@@ -181,11 +193,16 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
       WHERE service_id = $1 AND alert_type = 'host_unknown_login' AND event_kind = 'failure'
       GROUP BY adapter`, [hostId]);
     expect(mailboxAlerts.rows.sort((a, b) => a.adapter.localeCompare(b.adapter))).toEqual([
-      { adapter: 'email', count: 2 },
-      { adapter: 'generic', count: 2 },
-      { adapter: 'pagerduty', count: 2 },
-      { adapter: 'teams', count: 2 },
+      { adapter: 'email', count: 4 },
+      { adapter: 'generic', count: 4 },
+      { adapter: 'pagerduty', count: 4 },
+      { adapter: 'teams', count: 4 },
     ]);
+    const unknownLogins = await query<{ issue_id: string }>(`
+      SELECT issue_id FROM host_security_alert_states
+      WHERE agent_id = $1 AND alert_type = 'host_unknown_login' AND active`, [hostId]);
+    expect(unknownLogins.rows.map(row => row.issue_id).sort()).toEqual(
+      ['4', '8', 'c', 'd'].map(id => id.repeat(64)).sort());
     const fired = await query<{ alert_type: string }>("SELECT DISTINCT alert_type FROM alert_deliveries WHERE event_kind = 'failure'");
     expect(fired.rows.map(row => row.alert_type).sort()).toEqual([
       'host_failed_auth_rate',

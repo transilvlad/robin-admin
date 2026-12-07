@@ -284,7 +284,10 @@ func TestHostSecurityRobinEventsShipWithoutJournalctl(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(logDir, time.Now().UTC().Format("20060102")+".log")
-	if err := os.WriteFile(logPath, []byte("INFO |1206-133000000|main|robin.main||||started\n"), 0600); err != nil {
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	prefix := `INFO |` + at.Format("0102-150405000") + `|smtp|robin.audit|session|||event=authentication_success protocol=smtp remote_ip=192.0.2.30 username=`
+	suffix := ` auth_method=PLAIN observed_at=`
+	if err := os.WriteFile(logPath, []byte(prefix+`"old@example.test"`+suffix+at.Format(time.RFC3339Nano)+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -314,13 +317,15 @@ func TestHostSecurityRobinEventsShipWithoutJournalctl(t *testing.T) {
 	}
 	send()
 
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
-	line := `INFO |` + at.Format("0102-150405000") + `|smtp|robin.audit|session|||event=authentication_success protocol=smtp remote_ip=192.0.2.30 username="fixture@example.test" auth_method=PLAIN observed_at=` + at.Format(time.RFC3339Nano)
 	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintln(file, line); err != nil {
+	if _, err := fmt.Fprintln(file, prefix+`"fixture@example.test"`+suffix+at.Format(time.RFC3339Nano)); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(file, prefix+`"future@example.test"`+suffix+time.Now().UTC().Add(10*time.Minute).Format(time.RFC3339Nano)); err != nil {
 		file.Close()
 		t.Fatal(err)
 	}
@@ -329,19 +334,17 @@ func TestHostSecurityRobinEventsShipWithoutJournalctl(t *testing.T) {
 	}
 
 	send()
+	send()
+	var events []securityEvent
 	for len(received) > 0 {
 		batch := <-received
-		for _, event := range batch.Events {
-			if event.Type == "mailbox_login" && event.Process == "robin-smtp" {
-				if event.User != "fixture@example.test" || event.SourceIP != "192.0.2.30" ||
-					!event.ObservedAt.Equal(at) {
-					t.Fatalf("unexpected shipped Robin authentication event: %+v", event)
-				}
-				return
-			}
-		}
+		events = append(events, batch.Events...)
 	}
-	t.Fatal("successful Robin SMTP authentication was not shipped without journalctl")
+	if len(events) != 1 || events[0].Type != "mailbox_login" || events[0].Process != "robin-smtp" ||
+		events[0].User != "fixture@example.test" || events[0].SourceIP != "192.0.2.30" ||
+		!events[0].ObservedAt.Equal(at) {
+		t.Fatalf("expected one new, valid Robin authentication event, got %+v", events)
+	}
 }
 
 func TestHostSecurityRobinDatedLogsStayBoundedAcrossRotation(t *testing.T) {
