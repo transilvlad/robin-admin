@@ -25,6 +25,7 @@ analysis, modular extensions, access control, and audit logging in one console.
 - **Administration**: administrators, API keys, security policy, integrations,
   reporting and ingestion settings, and activity history
 - **Security controls**: brute-force protection, CSRF, IP allowlists, CORS origins, scoped API keys, and authenticated report ingestion
+- **Robin Agent**: optional server-side companion for service metrics, configuration, logs, and operational commands ([setup and operation](doc/agent.md))
 - **Robin Beacon**: optional per-user desktop client for keeping Fleet Security known addresses current ([setup and operation](doc/beacon.md))
 
 ## Architecture
@@ -294,9 +295,10 @@ database is provisioned automatically; populated databases keep their data.
 - [Robin](doc/robin.md)
 - [Administration](doc/management.md)
 - [Module protocol](doc/module-protocol.md)
-- [Fleet configuration agent](agent/README.md)
+- [Robin Agent companion app](doc/agent.md)
 - [Agent deployment guide](doc/agent-deployment.md)
 - [Agent co-location guide](doc/agent-co-location.md)
+- [Robin Beacon desktop client](doc/beacon.md)
 - [Host module installer](installer/README.md)
 - [Standalone path-prefix deployment](doc/standalone-deployment.md)
 

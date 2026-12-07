@@ -215,6 +215,7 @@ works from a container, a bare-metal host, or a NAT'd remote host with no
 inbound access.
 
 Create one from **Fleet -> Agents**; the page generates a ready-to-run
-enrollment command for systemd, Docker, Compose, or manual install. See the
-[deployment guide](agent-deployment.md) and [co-location guide](agent-co-location.md)
-for installation methods, environment variables, and per-service requirements.
+enrollment command for systemd, Docker, Compose, or manual install. Start with
+the [Robin Agent guide](agent.md), then follow its deployment and co-location
+references for installation methods, environment variables, and per-service
+requirements.

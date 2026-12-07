@@ -1,10 +1,14 @@
-# Co-located agents & per-axis collection
+# Robin Agent co-location and collectors
 
-This note covers running a robin-agent **alongside a service** and choosing, per
-service, which of its three telemetry axes flow through the agent versus a direct
-endpoint. It builds on [agent-deployment.md](agent-deployment.md) (how to install
-and enroll the binary); read that first for the transport, install methods, and
-the base environment reference.
+This guide covers running `robin-agent` **alongside a service**, choosing which
+responsibilities it owns, and configuring service-specific collectors. Start
+with the [Robin Agent overview](agent.md), then use the
+[deployment guide](agent-deployment.md) to install and enroll the agent.
+
+The examples below cover host tools, shared files, service containers, automated
+credentials, and the bundled suite. Assign only supported responsibilities;
+see [Fleet service capabilities](fleet-service-capabilities.md#what-works-in-each-setup)
+for operation availability.
 
 ## The three axes
 
@@ -50,7 +54,7 @@ told to.
 
 Two ways an agent obtains its long-lived credential:
 
-1. **Interactive enrollment** (see agent-deployment.md) — create the agent in the
+1. **Interactive enrollment** (see [deployment](agent-deployment.md#enrolling)) — create the agent in the
    UI, run it once with the one-time `ROBIN_ENROLLMENT_TOKEN`; it exchanges the
    token for a credential cached in its state dir. Best for hand-installed hosts.
 

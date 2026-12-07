@@ -18,7 +18,7 @@ reporting, fleet management, modules, and the public API.
 11. [Operational alerting](alerting.md)
 12. [Fleet service capabilities](fleet-service-capabilities.md)
 13. [Module protocol](module-protocol.md)
-14. [Fleet configuration agent](../agent/README.md)
+14. [Robin Agent companion app](agent.md)
 15. [Agent deployment guide](agent-deployment.md)
 16. [Agent co-location guide](agent-co-location.md)
 17. [Host module installer](../installer/README.md)

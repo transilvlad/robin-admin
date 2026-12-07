@@ -1,5 +1,9 @@
 # robin-agent
 
+For installation and operation, start with the
+[Robin Agent guide](../doc/agent.md), which links the deployment and co-location
+references. This page covers source-level configuration, behavior, and builds.
+
 The unified fleet agent for robin-admin. One dependency-free Go binary, deployed
 per host or container (or per combination of co-located applications). It **dials
 out** to robin-admin, so it works behind NAT/firewalls and inside containers with

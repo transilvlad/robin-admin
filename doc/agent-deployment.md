@@ -1,26 +1,14 @@
-# Deploying robin-agent
+# Robin Agent deployment
 
-For optional Linux inventory, security events, and authentication counters,
-see [Host security telemetry](host-security.md).
+Start with the [Robin Agent overview](agent.md) for what the companion app does,
+when it is needed, and its permissions model. This guide covers obtaining,
+installing, and enrolling `robin-agent`, its environment settings, and command
+delivery.
 
-`robin-agent` is a single dependency-free Go binary that runs on a mail-server
-host or container and **dials out** to robin-admin. Because the agent initiates
-the connection, it works behind NAT, firewalls, and inside containers with only
-outbound egress — robin-admin never connects into the host.
-
-You only need an agent where robin-admin **cannot reach the service directly**:
-remote hosts, and services whose tooling only runs on the host — Postfix
-(`postqueue`/`postsuper`/`postfix`), Dovecot (`doveadm`), and host logs. The
-agent also runs the operational actions those pages offer (queue control,
-sessions, reloads) over its outbound command channel. Services robin-admin can already reach — the bundled
-suite, or any reachable Redis/Postgres/Robin/Rspamd — stay in **direct mode** and
-need no agent.
-
-This page covers installing and enrolling the binary. For choosing, *per service*,
-which of its three telemetry axes (metrics / config / logs) go through the agent
-versus a direct endpoint — plus co-locating the agent inside a service image,
-pre-provisioned credentials for automated fleets, and the per-type collector
-settings — see [agent-co-location.md](agent-co-location.md).
+After enrollment, use the [co-location and collector guide](agent-co-location.md)
+to assign service responsibilities and configure local tools, container access,
+and log sources. Optional Linux inventory and security collection are covered
+in [Host security telemetry](host-security.md).
 
 ## Where the binary comes from
 
@@ -245,14 +233,17 @@ retrying non-idempotent actions.
 
 ## Per-service co-location requirements
 
-Every type supports **both** a direct and an agent path on each axis — pick per
-service (default direct; agent for remote/NAT'd hosts). Per-type collector
-settings are in [agent-co-location.md](agent-co-location.md#collector-configuration).
+Choose direct or agent-backed collection per supported responsibility; not every
+service supports every operation. Start direct where the required endpoint is
+reachable, and use an agent for local tools or otherwise unreachable sources.
+Per-type collector settings are in the
+[co-location guide](agent-co-location.md#collector-configuration).
 
 | Service | Agent needs | Typical mode |
 |---|---|---|
 | Postfix | `postqueue`/`postsuper`/`postcat` (metrics, queue control); `postconf -e`, `postfix check`/`postfix reload` + write `/etc/postfix` (config); its log (message counters) | agent; a postfix_exporter gives queue depth only |
 | Dovecot | `doveadm` (metrics, sessions, users/quota, reload); write `/etc/dovecot/conf.d` | agent; OpenMetrics gives metrics only |
+| Cyrus IMAP | readable stats report and Cyrus tools for metrics, sessions, quota, and mailbox lookup; readable logs | agent; no managed configuration, reload, or disconnect |
 | Rspamd | reach the controller (metrics/logs); `rspamadm` + write `/etc/rspamd/local.d` (config) | direct metrics/logs, agent config — or all direct |
 | ClamAV | reach `clamd` (metrics); read the log file (logs) | direct metrics, agent logs if the log is root-owned |
 | Redis / Postgres / MariaDB | admin DSN (direct) or, agent-side, RESP `INFO` / `psql` / `mariadb` | direct where reachable; agent for remote or loopback-only services |
@@ -271,30 +262,6 @@ settings are in [agent-co-location.md](agent-co-location.md#collector-configurat
 
 ## Cyrus IMAP collection
 
-Cyrus IMAP 3.6+ supports agent-backed metrics, sessions, quota, mailbox lookup,
-and logs, but not managed configuration, reload, or disconnect operations.
-Assign the registered `cyrus` service to an agent with the Cyrus tools on
-`PATH`, or use `ROBIN_AGENT_EXEC_PREFIX` to run them in its container or host.
-The agent probes for the tools before advertising these fixed actions:
-
-| Action | Command |
-| --- | --- |
-| `cyrus.sessions` | `cyr_info proc` |
-| `cyrus.quota` | `quota`, or `quota user/<user>` |
-| `cyrus.user` | `mbpath -u -- <user>` |
-
-Mailbox user arguments are validated and passed as separate command arguments.
-The metrics collectors read `/var/lib/cyrus/config/stats/report.txt`, run
-`cyr_info proc`, and report `master -V`. Set `prometheus_enabled: yes` in
-`imapd.conf` and enable `promstatsd` in the `DAEMON` section of
-`cyrus.conf`. The primary report must be readable. Missing optional process/version tools or
-nonzero command exits do not discard a valid report; collection timeouts and
-output-limit failures still report a collection failure.
-
-The default log source is the `cyrus-imapd` journal unit or
-`/var/log/mail.log`, filtered by `cyrus/` syslog tags. Set
-`ROBIN_AGENT_CYRUS_LOG_FILE=/var/log/cyrus.log` for a dedicated file; an
-explicit file override removes the shared syslog filter. A mounted log can use
-another path, such as `/logs/cyrus/cyrus.log`. Log paths are resolved on the
-agent, independently of the command exec prefix. For logs read by robin-admin
-itself, the equivalent override is `CYRUS_LOG_FILE`.
+Cyrus IMAP 3.6+ requires agent-backed collection. Follow the
+[Cyrus collector setup](agent-co-location.md#cyrus-imap-collection) for required
+tools, stats configuration, supported actions, and log overrides.
