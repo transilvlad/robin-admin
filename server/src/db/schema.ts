@@ -1990,7 +1990,7 @@ export async function initializeSchema(): Promise<void> {
         updated_by INTEGER REFERENCES admins(id) ON DELETE SET NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        CONSTRAINT valid_alert_webhook_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty')),
+        CONSTRAINT valid_alert_webhook_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty', 'beacon')),
         CONSTRAINT valid_alert_webhook_failures CHECK (consecutive_failures BETWEEN 1 AND 20),
         CONSTRAINT valid_alert_webhook_repeat CHECK (repeat_interval_seconds IS NULL OR repeat_interval_seconds BETWEEN 300 AND 2592000),
         CONSTRAINT valid_alert_webhook_pause CHECK (paused_until IS NULL OR paused_at IS NOT NULL)
@@ -2007,7 +2007,7 @@ export async function initializeSchema(): Promise<void> {
     `);
     await client.query(`
       ALTER TABLE alert_webhooks DROP CONSTRAINT IF EXISTS valid_alert_webhook_adapter;
-      ALTER TABLE alert_webhooks ADD CONSTRAINT valid_alert_webhook_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty'))
+      ALTER TABLE alert_webhooks ADD CONSTRAINT valid_alert_webhook_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty', 'beacon'))
     `);
 
     await client.query(`
@@ -2939,7 +2939,7 @@ export async function initializeSchema(): Promise<void> {
         CONSTRAINT valid_alert_delivery_type CHECK (alert_type IN (${ALERT_TYPES_SQL})),
         CONSTRAINT valid_alert_delivery_event CHECK (event_kind IN ('failure', 'repeat', 'recovery', 'test', 'dismissed')),
         CONSTRAINT valid_alert_delivery_status CHECK (status IN ('pending', 'processing', 'accepted', 'failed', 'cancelled')),
-        CONSTRAINT valid_alert_delivery_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty'))
+        CONSTRAINT valid_alert_delivery_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty', 'beacon'))
       )
     `);
     await client.query(`
@@ -2952,7 +2952,7 @@ export async function initializeSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_module_alert_receipts_received_at ON module_alert_receipts(received_at);
       ALTER TABLE alert_deliveries ADD COLUMN IF NOT EXISTS module_alert_source JSONB;
       ALTER TABLE alert_deliveries DROP CONSTRAINT IF EXISTS valid_alert_delivery_adapter;
-      ALTER TABLE alert_deliveries ADD CONSTRAINT valid_alert_delivery_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty'))
+      ALTER TABLE alert_deliveries ADD CONSTRAINT valid_alert_delivery_adapter CHECK (adapter IN ('slack', 'generic', 'sentry', 'email', 'teams', 'pagerduty', 'beacon'))
     `);
     await client.query(`
       ALTER TABLE alert_deliveries
@@ -2987,6 +2987,14 @@ export async function initializeSchema(): Promise<void> {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_alert_deliveries_monitoring_issue
       ON alert_deliveries (monitoring_issue_id, created_at DESC, id DESC)
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_webhooks_single_beacon
+      ON alert_webhooks (adapter) WHERE adapter = 'beacon'
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_alert_deliveries_beacon
+      ON alert_deliveries (id, status) WHERE adapter = 'beacon'
     `);
     const alertRetention = await client.query<{ value: string }>(
       `SELECT value FROM admin_config WHERE key = 'alertDeliveryRetentionDays'`

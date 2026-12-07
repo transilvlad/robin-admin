@@ -11,6 +11,8 @@ import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
 import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
+import { listBeaconAlertFeed } from '../db/queries/alerts.js';
+import { buildBeaconAlert } from '../services/alerts/channels.js';
 
 export const beaconRoutes = Router();
 export const beaconProfileRoutes = Router();
@@ -109,6 +111,19 @@ const heartbeatLimiter = rateLimit({
   keyGenerator: (_req, res) => `beacon:${authenticatedDevice(res).id}`,
   handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon heartbeats' }),
 });
+const alertsLimiter = rateLimit({
+  windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (_req, res) => `beacon-alerts:${authenticatedDevice(res).id}`,
+  handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon alert requests' }),
+});
+
+const alertsAvailable = (device: BeaconDevice) => device.adminRole === 'admin';
+
+function feedCursor(value: unknown): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || !/^\d{1,15}$/.test(value)) return fail(400, 'Invalid alert cursor');
+  return Number(value);
+}
 
 beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
   const user = sessionUser(req);
@@ -178,6 +193,28 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
       heartbeatSeconds: Math.min(300, Math.floor(settings.beaconLeaseMinutes * 60 / 3)),
       autoUpdate: settings.beaconAutoUpdate, updateBaseUrl: settings.beaconUpdateBaseUrl,
       serverVersion: release && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release) ? release : null,
+      alertsAvailable: alertsAvailable(device),
+    },
+  });
+}));
+
+beaconRoutes.get('/alerts', requireDevice(), alertsLimiter, route(async (req, res) => {
+  const device = authenticatedDevice(res);
+  if (!alertsAvailable(device)) return fail(403, 'Robin Admin alerts require the admin role');
+  const feed = await listBeaconAlertFeed(feedCursor(req.query.after));
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    success: true,
+    data: {
+      cursor: feed.cursor,
+      total: feed.total,
+      alerts: feed.alerts.map((alert) => ({
+        id: alert.id,
+        eventKind: alert.eventKind,
+        alertType: alert.alertType,
+        ...buildBeaconAlert(alert),
+        createdAt: alert.createdAt,
+      })),
     },
   });
 }));

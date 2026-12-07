@@ -127,6 +127,12 @@ export async function processAlertDelivery(delivery: ClaimedAlertDelivery): Prom
     return;
   }
 
+  // Beacon devices pull accepted deliveries from the alert feed, so no outbound send is needed.
+  if (delivery.adapter === 'beacon') {
+    await completeAlertDelivery({ id: delivery.id, claimToken: delivery.claimToken, status: 'accepted' });
+    return;
+  }
+
   let result: AlertTransportResult & { skipped?: boolean };
   if (delivery.adapter === 'email') {
     result = await sendAlertEmail(delivery);

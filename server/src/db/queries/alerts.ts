@@ -562,6 +562,64 @@ export async function completeAlertDelivery(input: {
   return (result.rowCount ?? 0) > 0;
 }
 
+export interface BeaconAlertFeedRow {
+  id: number;
+  notificationId: string;
+  destinationUid: string;
+  serviceId: string;
+  serviceName: string;
+  alertType: AlertType;
+  eventKind: AlertEventKind;
+  payload: JsonRecord;
+  createdAt: Date;
+}
+
+export const BEACON_FEED_EVENT_KINDS: AlertEventKind[] = ['failure', 'recovery', 'test'];
+
+// The cursor never passes an unfinished Beacon delivery, so later acceptance cannot skip alerts.
+export async function listBeaconAlertFeed(after: number | null, limit = 5): Promise<{
+  cursor: number;
+  total: number;
+  alerts: BeaconAlertFeedRow[];
+}> {
+  const bounds = await query<{ horizon: string; max_id: string }>(
+    `SELECT COALESCE(MIN(id) FILTER (WHERE status IN ('pending', 'processing')) - 1, MAX(id), 0) AS horizon,
+            COALESCE(MAX(id), 0) AS max_id
+     FROM alert_deliveries
+     WHERE adapter = 'beacon'`
+  );
+  const horizon = Number(bounds.rows[0]?.horizon ?? 0);
+  const maxId = Number(bounds.rows[0]?.max_id ?? 0);
+  if (after === null || after > maxId) return { cursor: horizon, total: 0, alerts: [] };
+  if (after >= horizon) return { cursor: after, total: 0, alerts: [] };
+  const result = await query<DeliveryRow & { destination_uid: string | null; total: string }>(
+    `SELECT d.id, d.notification_id, d.service_id, d.service_name, d.alert_type, d.event_kind, d.payload_json,
+            d.created_at, w.destination_uid, COUNT(*) OVER () AS total
+     FROM alert_deliveries d
+     LEFT JOIN alert_webhooks w ON w.id = d.webhook_id
+     WHERE d.adapter = 'beacon' AND d.status = 'accepted' AND d.event_kind = ANY($3::varchar[])
+       AND d.id > $1 AND d.id <= $2
+     ORDER BY d.id DESC
+     LIMIT $4`,
+    [after, horizon, BEACON_FEED_EVENT_KINDS, Math.max(1, Math.min(limit, 20))]
+  );
+  return {
+    cursor: horizon,
+    total: Number(result.rows[0]?.total ?? 0),
+    alerts: result.rows.reverse().map((row) => ({
+      id: Number(row.id),
+      notificationId: row.notification_id,
+      destinationUid: row.destination_uid ?? '',
+      serviceId: row.service_id,
+      serviceName: row.service_name,
+      alertType: row.alert_type,
+      eventKind: row.event_kind,
+      payload: row.payload_json && typeof row.payload_json === 'object' ? row.payload_json as JsonRecord : {},
+      createdAt: row.created_at,
+    })),
+  };
+}
+
 export async function getAlertRuntimeSummary(): Promise<{
   enabledWebhooks: number;
   pausedWebhooks: number;

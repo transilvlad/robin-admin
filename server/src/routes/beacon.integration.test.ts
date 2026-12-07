@@ -10,6 +10,7 @@ import { initializeSchema } from '../db/schema.js';
 import { createAdmin, deleteAdmin, updateAdmin } from '../db/queries/admins.js';
 import { getConfig, updateConfig } from '../db/queries/config.js';
 import { provisionFleetAgent } from '../db/queries/fleet-agents.js';
+import { createAlertDelivery, createAlertWebhook } from '../db/queries/alerts.js';
 import { attachApiKey, csrfProtection, enforceIpRestrictions, getCsrfToken } from '../middleware/security.js';
 import { beaconRoutes, beaconProfileRoutes, beaconAdminRoutes } from './beacon.js';
 import { hostSecurityAgentRoutes, hostSecurityRoutes } from './host-security.js';
@@ -238,6 +239,52 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     expect((await send('/api/beacon/session', 'DELETE', undefined, { Authorization: `Bearer ${first.token}` })).status).toBe(200);
     expect((await beat(first.token, '198.51.100.21')).status).toBe(401);
     expect((await beat(second.token, '198.51.100.20')).status).toBe(200);
+  });
+
+  it('feeds accepted Robin Beacon alerts to admin devices without skipping late deliveries', async () => {
+    process.env.ROBIN_ADMIN_ENCRYPTION_KEY ??= 'beacon-integration-only-encryption-key';
+    const viewer = await enroll(owner.id, 'Viewer alerts');
+    const admin = await enroll(operator.id, 'Admin alerts');
+    const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const feed = (after?: number | string) => send(`/api/beacon/alerts${after === undefined ? '' : `?after=${after}`}`,
+      'GET', undefined, as(admin.token));
+    expect((await send('/api/beacon/heartbeat', 'POST', {}, as(viewer.token))).body.data.alertsAvailable).toBe(false);
+    expect((await send('/api/beacon/heartbeat', 'POST', {}, as(admin.token))).body.data.alertsAvailable).toBe(true);
+    expect((await send('/api/beacon/alerts', 'GET', undefined, as(viewer.token))).status).toBe(403);
+    expect((await feed('-1')).status).toBe(400);
+
+    const webhook = await createAlertWebhook({ name: 'Robin Beacon', adapter: 'beacon', webhookUrl: 'robin-beacon', enabled: true });
+    const deliver = async (eventKind: 'failure' | 'repeat' | 'recovery', summary: string, status = 'accepted') => {
+      const delivery = await createAlertDelivery({
+        dedupeKey: `beacon-feed:${randomBytes(8).toString('hex')}`, webhookId: webhook.id, webhookName: webhook.name,
+        fleetServiceId: null, serviceId: 'mail', serviceName: 'Mail', serviceType: 'robin',
+        alertType: 'availability', eventKind, adapter: 'beacon', payload: { summary },
+      });
+      await query('UPDATE alert_deliveries SET status = $2 WHERE id = $1', [delivery.id, status]);
+      return delivery;
+    };
+    await deliver('failure', 'Before sign-in');
+    const initial = await feed();
+    expect(initial.body.data).toMatchObject({ total: 0, alerts: [] });
+
+    await deliver('failure', 'Mail relay down');
+    const late = await deliver('recovery', 'Mail relay recovered', 'pending');
+    await deliver('recovery', 'Queue recovered');
+    await deliver('repeat', 'Still down');
+    const first = await feed(initial.body.data.cursor);
+    expect(first.body.data).toMatchObject({
+      cursor: late.id - 1, total: 1,
+      alerts: [{ eventKind: 'failure', title: 'Robin Admin alert', body: 'Mail relay down' }],
+    });
+
+    await query("UPDATE alert_deliveries SET status = 'accepted' WHERE id = $1", [late.id]);
+    const second = await feed(first.body.data.cursor);
+    expect(second.body.data.total).toBe(2);
+    expect(second.body.data.alerts.map((alert: { title: string; body: string }) => `${alert.title}: ${alert.body}`)).toEqual([
+      'Robin Admin recovery: Mail relay recovered',
+      'Robin Admin recovery: Queue recovered',
+    ]);
+    expect((await feed(999999999999)).body.data).toMatchObject({ cursor: second.body.data.cursor, total: 0 });
   });
 
   it('revokes devices on disable or deletion and honors the configured expiration policy', async () => {

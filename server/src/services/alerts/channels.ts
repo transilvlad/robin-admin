@@ -51,6 +51,21 @@ export function buildAlertEmail(notification: ChannelNotification): { subject: s
   };
 }
 
+const BEACON_TITLES: Record<AlertEventKind, string> = {
+  failure: 'Robin Admin alert',
+  repeat: 'Robin Admin alert reminder',
+  recovery: 'Robin Admin recovery',
+  dismissed: 'Robin Admin alert dismissed',
+  test: 'Robin Admin test alert',
+};
+
+export function buildBeaconAlert(notification: ChannelNotification): { title: string; body: string } {
+  return {
+    title: BEACON_TITLES[notification.eventKind],
+    body: summary(notification).slice(0, 240),
+  };
+}
+
 export function buildTeamsAlert(notification: ChannelNotification): JsonRecord {
   return {
     type: 'message',

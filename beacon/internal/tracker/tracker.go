@@ -19,15 +19,16 @@ type Heartbeater interface {
 }
 
 type Snapshot struct {
-	Account       string
-	Addresses     map[int]api.Heartbeat
-	AutoUpdate    bool
-	UpdateURL     string
-	ServerVersion *string
-	LastAttempt   time.Time
-	LastSuccess   time.Time
-	NextUpdate    time.Time
-	LastError     string
+	Account         string
+	Addresses       map[int]api.Heartbeat
+	AutoUpdate      bool
+	UpdateURL       string
+	ServerVersion   *string
+	AlertsAvailable bool
+	LastAttempt     time.Time
+	LastSuccess     time.Time
+	NextUpdate      time.Time
+	LastError       string
 }
 
 type Tracker struct {
@@ -191,6 +192,7 @@ func (t *Tracker) sync(ctx context.Context) (error, time.Duration) {
 			t.snapshot.AutoUpdate = data.AutoUpdate
 			t.snapshot.UpdateURL = data.UpdateBaseURL
 			t.snapshot.ServerVersion = data.ServerVersion
+			t.snapshot.AlertsAvailable = data.AlertsAvailable
 			interval := time.Duration(data.HeartbeatSeconds) * time.Second
 			if interval < 30*time.Second {
 				interval = 30 * time.Second

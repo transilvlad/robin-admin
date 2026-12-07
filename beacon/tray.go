@@ -44,6 +44,11 @@ type trayUI struct {
 	notifyCancel      context.CancelFunc
 	notifySend        func(context.Context, string) error
 	notificationError string
+	alertsEnabled     bool
+	alertsContext     context.Context
+	alertsCancel      context.CancelFunc
+	alertsWake        chan struct{}
+	alertError        string
 	staged            *selfupdate.Staged
 	stageURL          string
 	lastUpdateVersion string
@@ -59,6 +64,7 @@ type trayUI struct {
 	open              *systray.MenuItem
 	start             *systray.MenuItem
 	notificationMenu  *systray.MenuItem
+	alertsMenu        *systray.MenuItem
 	restart           *systray.MenuItem
 	about             *systray.MenuItem
 	signOut           *systray.MenuItem
@@ -67,7 +73,8 @@ type trayUI struct {
 
 func runTray(ctx context.Context, store *storage.Store, onReady func()) {
 	updateCtx, cancel := context.WithCancel(ctx)
-	ui := &trayUI{ctx: updateCtx, cancel: cancel, onReady: onReady, store: store, notifySend: notifications.Send}
+	ui := &trayUI{ctx: updateCtx, cancel: cancel, onReady: onReady, store: store, notifySend: notifications.Send,
+		alertsWake: make(chan struct{}, 1)}
 	ui.client = app.New(ctx, store, version, ui.refresh)
 	systray.Run(func() { ui.ready(ctx) }, ui.close)
 }
@@ -97,6 +104,15 @@ func (ui *trayUI) ready(ctx context.Context) {
 	ui.setNotificationStateLocked(enabled)
 	ui.mu.Unlock()
 	ui.notificationMenu = systray.AddMenuItemCheckbox("Desktop notifications", "Show address and sync notifications", enabled)
+	alerts, err := ui.store.AlertsEnabled()
+	if err != nil {
+		go showError(fmt.Errorf("could not read alert preference: %w", err))
+	}
+	ui.mu.Lock()
+	ui.setAlertsStateLocked(alerts)
+	ui.mu.Unlock()
+	ui.alertsMenu = systray.AddMenuItemCheckbox("Robin Admin alerts", "Show Robin Admin alerts sent to the Robin Beacon destination", alerts)
+	ui.alertsMenu.Hide()
 	ui.restart = systray.AddMenuItem("Restart to update", "Install the verified update")
 	ui.restart.Hide()
 	ui.about = systray.AddMenuItem("About", "About Robin Beacon")
@@ -110,6 +126,8 @@ func (ui *trayUI) ready(ctx context.Context) {
 		ui.start.Check()
 	}
 	ui.refresh(ui.client.State())
+	ui.wg.Add(1)
+	go ui.pollAlerts()
 	go func() {
 		fallback, err := ui.client.Restore()
 		ui.signIn.Enable()
@@ -142,10 +160,12 @@ func (ui *trayUI) ready(ctx context.Context) {
 				go ui.autostartAction()
 			case <-ui.notificationMenu.ClickedCh:
 				go ui.notificationAction()
+			case <-ui.alertsMenu.ClickedCh:
+				go ui.alertsAction()
 			case <-ui.restart.ClickedCh:
 				go ui.restartAction()
 			case <-ui.about.ClickedCh:
-				go showInfo("Robin Beacon " + version + "\n\nConnect Beacon to your Robin Admin account with browser sign-in and device approval. Keep network addresses current, check status, refresh on demand, and receive optional desktop notifications.")
+				go showInfo("Robin Beacon " + version + "\n\nConnect Beacon to your Robin Admin account with browser sign-in and device approval. Keep network addresses current, check status, refresh on demand, and receive optional desktop notifications. Administrators can also receive Robin Admin alerts.")
 			case <-ui.signOut.ClickedCh:
 				go ui.signOutAction(ctx)
 			case <-ui.quit.ClickedCh:
@@ -169,7 +189,16 @@ func (ui *trayUI) refresh(state app.State) {
 		return
 	}
 	notice := ui.notifications.Observe(state)
+	previous := ui.latest
 	ui.latest = state
+	if state.SignedIn && state.Sync.AlertsAvailable {
+		ui.alertsMenu.Show()
+		if !previous.Sync.AlertsAvailable || previous.DeviceID != state.DeviceID {
+			ui.wakeAlertsLocked()
+		}
+	} else {
+		ui.alertsMenu.Hide()
+	}
 	iconState := "signed-out"
 	if state.SignedIn {
 		iconState = "syncing"
@@ -325,12 +354,16 @@ func (ui *trayUI) statusAction() {
 	ui.mu.Lock()
 	updateError := ui.updateError
 	notificationError := ui.notificationError
+	alertError := ui.alertError
 	ui.mu.Unlock()
 	if updateError != "" {
 		message += "\nUpdate: " + updateError
 	}
 	if notificationError != "" {
 		message += "\nNotifications: " + notificationError
+	}
+	if alertError != "" {
+		message += "\nRobin Admin alerts: " + alertError
 	}
 	showInfo(message)
 }
@@ -456,35 +489,168 @@ func (ui *trayUI) sendNotificationLocked(message string, reportFailure bool) boo
 	if !ui.notifyEnabled || ui.closing {
 		return false
 	}
-	parent := ui.notifyContext
+	ui.deliverLocked(ui.notifyContext, message, reportFailure)
+	return true
+}
+
+// deliverLocked shows a notification that is canceled when its preference context is replaced.
+func (ui *trayUI) deliverLocked(parent context.Context, message string, reportFailure bool) {
 	ui.wg.Add(1)
 	go func() {
 		defer ui.wg.Done()
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		defer cancel()
-		err := ui.notifySend(ctx, message)
-		if parent.Err() != nil {
-			return
-		}
-		ui.mu.Lock()
-		if ui.notifyContext != parent || ui.closing {
-			ui.mu.Unlock()
-			return
-		}
-		if err != nil {
-			ui.notificationError = err.Error()
-		} else {
-			ui.notificationError = ""
-		}
+		_ = ui.deliver(parent, message, reportFailure)
+	}()
+}
+
+func (ui *trayUI) deliver(parent context.Context, message string, reportFailure bool) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	err := ui.notifySend(ctx, message)
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	ui.mu.Lock()
+	if ui.closing {
 		ui.mu.Unlock()
-		if err != nil {
-			log.Printf("Beacon notification: %v", err)
-			if reportFailure {
-				go showNotificationError(err)
+		return context.Canceled
+	}
+	if err != nil {
+		ui.notificationError = err.Error()
+	} else {
+		ui.notificationError = ""
+	}
+	ui.mu.Unlock()
+	if err != nil {
+		log.Printf("Beacon notification: %v", err)
+		if reportFailure {
+			go showNotificationError(err)
+		}
+	}
+	return err
+}
+
+func persistAlertsPreference(store *storage.Store, enabled bool) error {
+	if enabled {
+		if err := store.ClearAlertCursor(); err != nil {
+			return err
+		}
+	}
+	return store.SetAlertsEnabled(enabled)
+}
+
+func (ui *trayUI) deliverAlertFeed(parent context.Context, deviceID string, feed api.AlertFeed) error {
+	for _, message := range notifications.AlertMessages(feed) {
+		if err := ui.deliver(parent, message, false); err != nil {
+			return err
+		}
+	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	return ui.store.SetAlertCursor(deviceID, feed.Cursor)
+}
+
+func (ui *trayUI) alertsAction() {
+	ui.mu.Lock()
+	if ui.closing {
+		ui.mu.Unlock()
+		return
+	}
+	enabled := !ui.alertsEnabled
+	err := persistAlertsPreference(ui.store, enabled)
+	if err == nil {
+		ui.setAlertsStateLocked(enabled)
+		ui.alertError = ""
+		if enabled {
+			ui.alertsMenu.Check()
+			ui.deliverLocked(ui.alertsContext, notifications.AlertsEnabledMessage, true)
+			ui.wakeAlertsLocked()
+		} else {
+			ui.alertsMenu.Uncheck()
+		}
+	}
+	ui.mu.Unlock()
+	if err != nil {
+		showError(fmt.Errorf("could not change alert preference: %w", err))
+	}
+}
+
+func (ui *trayUI) setAlertsStateLocked(enabled bool) {
+	if ui.alertsCancel != nil {
+		ui.alertsCancel()
+		ui.alertsCancel = nil
+		ui.alertsContext = nil
+	}
+	ui.alertsEnabled = enabled
+	if enabled {
+		ui.alertsContext, ui.alertsCancel = context.WithCancel(ui.ctx)
+	}
+}
+
+func (ui *trayUI) wakeAlertsLocked() {
+	select {
+	case ui.alertsWake <- struct{}{}:
+	default:
+	}
+}
+
+func (ui *trayUI) pollAlerts() {
+	defer ui.wg.Done()
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ui.ctx.Done():
+			return
+		case <-ui.alertsWake:
+		case <-timer.C:
+		}
+		ui.checkAlerts()
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
 			}
 		}
-	}()
-	return true
+		timer.Reset(time.Minute)
+	}
+}
+
+func (ui *trayUI) checkAlerts() {
+	ui.mu.Lock()
+	state, parent := ui.latest, ui.alertsContext
+	ready := ui.alertsEnabled && !ui.closing && state.SignedIn && state.Sync.AlertsAvailable
+	ui.mu.Unlock()
+	if !ready {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	cursor, err := ui.store.AlertCursor(state.DeviceID)
+	var feed api.AlertFeed
+	if err == nil {
+		feed, err = ui.client.Alerts(ctx, state.DeviceID, cursor)
+	}
+	if err == nil {
+		ui.mu.Lock()
+		current := parent.Err() == nil && !ui.closing && ui.latest.SignedIn && ui.latest.DeviceID == state.DeviceID
+		ui.mu.Unlock()
+		if !current {
+			return
+		}
+		err = ui.deliverAlertFeed(parent, state.DeviceID, feed)
+	}
+	ui.mu.Lock()
+	defer ui.mu.Unlock()
+	if parent.Err() != nil || ui.closing || ui.latest.DeviceID != state.DeviceID {
+		return
+	}
+	if err != nil {
+		ui.alertError = err.Error()
+		log.Printf("Robin Admin alerts: %v", err)
+		return
+	}
+	ui.alertError = ""
 }
 
 type notificationSettingsError interface {

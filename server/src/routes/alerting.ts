@@ -37,7 +37,7 @@ import {
 } from '../services/alerts/telemetry-rules.js';
 import { getTelemetryAlertIssueById, listTelemetryAlertIssues } from '../db/queries/telemetry-alert-issues.js';
 import { buildSentryAlertPayload, parseSentryDsn } from '../services/alerts/sentry.js';
-import { buildAlertEmail, buildPagerDutyAlert, buildTeamsAlert, validAlertEmail, validPagerDutyKey } from '../services/alerts/channels.js';
+import { buildAlertEmail, buildBeaconAlert, buildPagerDutyAlert, buildTeamsAlert, validAlertEmail, validPagerDutyKey } from '../services/alerts/channels.js';
 import { TelemetryQueryError } from '../services/telemetry/store-client.js';
 import {
   TELEMETRY_ALERT_COMPARATORS,
@@ -95,10 +95,19 @@ function integerValue(value: unknown, field: string, minimum: number, maximum: n
   return value;
 }
 
+const BEACON_DESTINATION_SECRET = 'robin-beacon';
+
 function parseAdapter(value: unknown): AlertWebhookAdapter {
   if (value === 'slack' || value === 'generic' || value === 'sentry'
-    || value === 'email' || value === 'teams' || value === 'pagerduty') return value;
-  throw new Error('adapter must be slack, generic, sentry, email, teams or pagerduty');
+    || value === 'email' || value === 'teams' || value === 'pagerduty' || value === 'beacon') return value;
+  throw new Error('adapter must be slack, generic, sentry, email, teams, pagerduty or beacon');
+}
+
+async function assertSingleBeaconDestination(exceptId?: number): Promise<void> {
+  const webhooks = await listAlertWebhooks();
+  if (webhooks.some((webhook) => webhook.adapter === 'beacon' && webhook.id !== exceptId)) {
+    throw new Error('Robin Beacon destination must be unique; edit the existing one');
+  }
 }
 
 function validateDestinationUrl(adapter: AlertWebhookAdapter, value: string): void {
@@ -223,6 +232,7 @@ function previewPayload(webhook: { id: number; name: string; adapter: AlertWebho
   if (webhook.adapter === 'email') return { recipient: '[stored recipient]', ...buildAlertEmail(notification) };
   if (webhook.adapter === 'teams') return buildTeamsAlert(notification);
   if (webhook.adapter === 'pagerduty') return buildPagerDutyAlert(notification, '[stored integration key]');
+  if (webhook.adapter === 'beacon') return buildBeaconAlert(notification);
   return payload;
 }
 
@@ -264,9 +274,12 @@ router.get('/alert-webhooks', requireAuth, requireAdmin, async (_req, res) => {
 
 router.post('/alert-webhooks', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const webhookUrl = requiredString(req.body.webhookUrl, 'webhookUrl', 4096);
     const adapter = parseAdapter(req.body.adapter);
-    validateDestinationUrl(adapter, webhookUrl);
+    const webhookUrl = adapter === 'beacon'
+      ? BEACON_DESTINATION_SECRET
+      : requiredString(req.body.webhookUrl, 'webhookUrl', 4096);
+    if (adapter === 'beacon') await assertSingleBeaconDestination();
+    else validateDestinationUrl(adapter, webhookUrl);
     const sentrySettings = adapter === 'sentry' ? parseSentrySettings(req.body) : {};
     const webhook = await createAlertWebhook({
       name: requiredString(req.body.name, 'name'),
@@ -304,8 +317,13 @@ router.patch('/alert-webhooks/:id', requireAuth, requireAdmin, async (req, res) 
     const existing = await getAlertWebhook(id);
     if (!existing) return res.status(404).json({ success: false, error: 'Webhook not found' });
     const adapter = req.body.adapter === undefined ? existing.adapter : parseAdapter(req.body.adapter);
-    const webhookUrl = optionalString(req.body.webhookUrl, 'webhookUrl', 4096);
-    if (webhookUrl) validateDestinationUrl(adapter, webhookUrl);
+    let webhookUrl = adapter === 'beacon' ? undefined : optionalString(req.body.webhookUrl, 'webhookUrl', 4096);
+    if (adapter === 'beacon') {
+      if (existing.adapter !== 'beacon') {
+        await assertSingleBeaconDestination(existing.id);
+        webhookUrl = BEACON_DESTINATION_SECRET;
+      }
+    } else if (webhookUrl) validateDestinationUrl(adapter, webhookUrl);
     else if (adapter !== existing.adapter) throw new Error('webhookUrl is required when changing the destination type');
     const sentrySettings = adapter === 'sentry' ? parseSentrySettings(req.body) : {};
     const webhook = await updateAlertWebhook(id, {

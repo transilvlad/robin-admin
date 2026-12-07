@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildAlertEmail, buildPagerDutyAlert, buildTeamsAlert, validAlertEmail, validPagerDutyKey, type ChannelNotification } from './channels.js';
+import { buildAlertEmail, buildBeaconAlert, buildPagerDutyAlert, buildTeamsAlert, validAlertEmail, validPagerDutyKey, type ChannelNotification } from './channels.js';
 
 const notification: ChannelNotification = {
   notificationId: 'notification-1',
@@ -35,6 +35,13 @@ describe('alert channel formats', () => {
     expect(buildPagerDutyAlert({ ...notification, telemetryAlertIssueId: 'series-b' }, 'key').dedup_key).not.toBe(trigger.dedup_key);
     expect(buildPagerDutyAlert({ ...notification, destinationUid: 'destination-2' }, 'key').dedup_key).not.toBe(trigger.dedup_key);
     expect(buildPagerDutyAlert({ ...notification, eventKind: 'test' }, 'key').dedup_key).not.toBe(trigger.dedup_key);
+  });
+
+  it('formats short single-line Robin Beacon notifications by event kind', () => {
+    expect(buildBeaconAlert({ ...notification, payload: { summary: 'Database\r\ndown' } }))
+      .toEqual({ title: 'Robin Admin alert', body: 'Database down' });
+    expect(buildBeaconAlert({ ...notification, eventKind: 'recovery' }).title).toBe('Robin Admin recovery');
+    expect(buildBeaconAlert({ ...notification, payload: { summary: 'x'.repeat(1000) } }).body).toHaveLength(240);
   });
 
   it('prevents email header injection and rejects unsafe destination values', () => {

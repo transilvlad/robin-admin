@@ -46,3 +46,28 @@ func TestNotificationPreferenceRejectsInvalidFile(t *testing.T) {
 		t.Fatal("expected an error instead of removing an invalid preference")
 	}
 }
+
+func TestAlertPositionIsScopedToDevice(t *testing.T) {
+	store := New(filepath.Join(t.TempDir(), "config"), &fakeBackend{}, false)
+	if cursor, err := store.AlertCursor("device-1"); err != nil || cursor != nil {
+		t.Fatalf("expected no saved position: %v %v", cursor, err)
+	}
+	if err := store.SetAlertCursor("device-1", 41); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetAlertCursor("device-1", 42); err != nil {
+		t.Fatal(err)
+	}
+	if cursor, err := store.AlertCursor("device-1"); err != nil || cursor == nil || *cursor != 42 {
+		t.Fatalf("position was not saved: %v %v", cursor, err)
+	}
+	if cursor, err := store.AlertCursor("device-2"); err != nil || cursor != nil {
+		t.Fatalf("another device reused the position: %v %v", cursor, err)
+	}
+	if err := store.ClearAlertCursor(); err != nil {
+		t.Fatal(err)
+	}
+	if cursor, err := store.AlertCursor("device-1"); err != nil || cursor != nil {
+		t.Fatalf("position was not cleared: %v %v", cursor, err)
+	}
+}

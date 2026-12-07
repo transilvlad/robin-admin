@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -65,6 +66,23 @@ type Heartbeat struct {
 	AutoUpdate       bool      `json:"autoUpdate"`
 	UpdateBaseURL    string    `json:"updateBaseUrl"`
 	ServerVersion    *string   `json:"serverVersion"`
+	AlertsAvailable  bool      `json:"alertsAvailable"`
+}
+
+type Alert struct {
+	ID        int64     `json:"id"`
+	EventKind string    `json:"eventKind"`
+	AlertType string    `json:"alertType"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AlertFeed lists the newest alerts after a cursor; Total counts every alert, including older ones omitted.
+type AlertFeed struct {
+	Cursor int64   `json:"cursor"`
+	Total  int     `json:"total"`
+	Alerts []Alert `json:"alerts"`
 }
 
 // ParseServerURL permits cleartext only for a local development server.
@@ -164,7 +182,25 @@ func (c *Client) Revoke(ctx context.Context) error {
 	return c.request(ctx, 0, http.MethodDelete, "/api/beacon/session", nil, nil)
 }
 
+// Alerts starts a new feed at the server's current position when after is nil.
+func (c *Client) Alerts(ctx context.Context, after *int64) (AlertFeed, error) {
+	var result AlertFeed
+	params := url.Values{}
+	if after != nil {
+		params.Set("after", strconv.FormatInt(*after, 10))
+	}
+	err := c.requestURL(ctx, 0, http.MethodGet, c.WebURL("/api/beacon/alerts", params), nil, &result)
+	if err == nil && (result.Cursor < 0 || result.Total < len(result.Alerts)) {
+		err = errors.New("server returned an invalid alert feed")
+	}
+	return result, err
+}
+
 func (c *Client) request(ctx context.Context, family int, method, path string, body any, result any) error {
+	return c.requestURL(ctx, family, method, c.WebURL(path, nil), body, result)
+}
+
+func (c *Client) requestURL(ctx context.Context, family int, method, target string, body any, result any) error {
 	client, ok := c.clients[family]
 	if !ok {
 		return errors.New("unsupported address family")
@@ -177,7 +213,7 @@ func (c *Client) request(ctx context.Context, family int, method, path string, b
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.WebURL(path, nil), reader)
+	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
 		return err
 	}

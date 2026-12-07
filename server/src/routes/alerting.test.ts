@@ -203,6 +203,32 @@ describe('alert webhook routes', () => {
     expect(response.status).toBe(400);
     expect(alerts.updateAlertWebhook).not.toHaveBeenCalled();
   });
+
+  it('creates a single Robin Beacon destination without a destination value', async () => {
+    vi.mocked(alerts.createAlertWebhook).mockResolvedValue({ ...webhook, adapter: 'beacon' } as never);
+    const create = () => fetch(`${baseUrl}/api/alert-webhooks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Beacon', adapter: 'beacon', webhookUrl: 'https://ignored.example.com' }),
+    });
+    expect((await create()).status).toBe(201);
+    expect(alerts.createAlertWebhook).toHaveBeenCalledWith(expect.objectContaining({ adapter: 'beacon', webhookUrl: 'robin-beacon' }));
+
+    vi.mocked(alerts.listAlertWebhooks).mockResolvedValue([webhook, { ...webhook, id: 2, adapter: 'beacon' }]);
+    expect((await create()).status).toBe(400);
+    const change = await fetch(`${baseUrl}/api/alert-webhooks/1`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adapter: 'beacon' }),
+    });
+    expect(change.status).toBe(400);
+    expect(alerts.createAlertWebhook).toHaveBeenCalledTimes(1);
+    expect(alerts.updateAlertWebhook).not.toHaveBeenCalled();
+
+    vi.mocked(alerts.getAlertWebhook).mockResolvedValue({ ...webhook, adapter: 'beacon' } as never);
+    const preview = await (await fetch(`${baseUrl}/api/alert-webhooks/1/preview`, { method: 'POST' })).json();
+    expect(preview.data.payload).toEqual({ title: 'Robin Admin test alert', body: 'Robin Admin webhook test' });
+  });
 });
 
 describe('telemetry alert rule routes', () => {

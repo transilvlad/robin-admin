@@ -21,6 +21,7 @@ export interface BeaconDevice {
   adminUid: string;
   adminName: string;
   adminEmail: string;
+  adminRole: string;
   allowedCidrs: string;
   name: string;
   platform: string;
@@ -99,7 +100,7 @@ export async function exchangeBeaconAuthorization(input: {
 }
 
 const deviceColumns = `d.id::text, d.admin_id AS "adminId", d.admin_uid::text AS "adminUid",
-  a.name AS "adminName", a.email AS "adminEmail", COALESCE(a.allowed_cidrs, '') AS "allowedCidrs",
+  a.name AS "adminName", a.email AS "adminEmail", a.role AS "adminRole", COALESCE(a.allowed_cidrs, '') AS "allowedCidrs",
   d.name, d.platform, d.arch, d.app_version AS "appVersion",
   d.created_at AS "createdAt", d.last_seen_at AS "lastSeenAt", d.revoked_at AS "revokedAt"`;
 

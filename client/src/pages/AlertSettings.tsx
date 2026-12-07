@@ -48,7 +48,7 @@ interface WebhookForm {
 }
 
 const ADAPTER_LABELS: Record<AlertWebhookAdapter, string> = {
-  slack: 'Slack', generic: 'Generic JSON', sentry: 'Sentry', email: 'Email', teams: 'Microsoft Teams', pagerduty: 'PagerDuty',
+  slack: 'Slack', generic: 'Generic JSON', sentry: 'Sentry', email: 'Email', teams: 'Microsoft Teams', pagerduty: 'PagerDuty', beacon: 'Robin Beacon',
 };
 
 function subscriptionFor(entry: AlertCatalogEntry): AlertSubscription {
@@ -189,7 +189,7 @@ export function AlertSettingsPage() {
       if (form.id) {
         await alertsApi.updateWebhook(form.id, payload);
       } else {
-        if (!form.webhookUrl) throw new Error('A destination value is required');
+        if (!form.webhookUrl && form.adapter !== 'beacon') throw new Error('A destination value is required');
         await alertsApi.createWebhook({ ...payload, webhookUrl: form.webhookUrl });
       }
       setForm(null);
@@ -291,7 +291,7 @@ export function AlertSettingsPage() {
               <div>
                 <h2 className="text-base font-semibold">Destinations</h2>
                 <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
-                  Slack, Microsoft Teams, PagerDuty, email, generic webhooks, and Sentry are supported. Destination values are encrypted and write-only; saving an empty one keeps the stored value.
+                  Slack, Microsoft Teams, PagerDuty, email, generic webhooks, Sentry, and Robin Beacon desktop notifications for admins are supported. Destination values are encrypted and write-only; saving an empty one keeps the stored value.
                 </p>
               </div>
               <Button onClick={() => setForm(emptyForm(catalog))}>Add destination</Button>
@@ -451,7 +451,9 @@ export function AlertSettingsPage() {
             {confirmation.kind === 'test'
               ? confirmation.webhook.adapter === 'pagerduty'
                 ? `This creates a real PagerDuty test incident at ${confirmation.webhook.name}; resolve it in PagerDuty afterwards.`
-                : confirmation.webhook.adapter === 'email'
+                : confirmation.webhook.adapter === 'beacon'
+                  ? 'This sends a test alert to admins signed in to Robin Beacon with Robin Admin alerts enabled.'
+                  : confirmation.webhook.adapter === 'email'
                   ? `This sends a real email to ${confirmation.webhook.name}. Preview first if you only need to inspect the message.`
                   : `This sends a real webhook to ${confirmation.webhook.name}. Preview first if you only need to inspect the payload.`
               : `This permanently deletes ${confirmation.webhook.name} and cancels its pending deliveries.`}
@@ -490,7 +492,8 @@ function WebhookEditor({ form, originalAdapter, catalog, setForm, working, onSav
   working: boolean;
   onSave: () => void;
 }) {
-  const keepsStoredValue = Boolean(form.id && form.adapter === originalAdapter);
+  const isBeacon = form.adapter === 'beacon';
+  const keepsStoredValue = isBeacon || Boolean(form.id && form.adapter === originalAdapter);
   const destinationLabel = form.adapter === 'sentry' ? 'Sentry DSN'
     : form.adapter === 'email' ? 'Email recipient'
       : form.adapter === 'pagerduty' ? 'PagerDuty integration key'
@@ -520,10 +523,15 @@ function WebhookEditor({ form, originalAdapter, catalog, setForm, working, onSav
             <option value="email">Email</option>
             <option value="teams">Microsoft Teams</option>
             <option value="pagerduty">PagerDuty</option>
+            <option value="beacon">Robin Beacon</option>
           </select>
         </label>
       </div>
-      <Input
+      {isBeacon ? (
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          Shows failures, recoveries and tests as desktop notifications for admins signed in to Robin Beacon who enable Robin Admin alerts in the tray menu. Only one Robin Beacon destination can exist.
+        </p>
+      ) : <Input
         label={keepsStoredValue ? `Replace ${destinationLabel}` : destinationLabel}
         type={form.adapter === 'email' ? 'email' : form.adapter === 'pagerduty' ? 'password' : 'url'}
         name="webhookUrl"
@@ -534,7 +542,7 @@ function WebhookEditor({ form, originalAdapter, catalog, setForm, working, onSav
             : form.adapter === 'email' ? 'alerts@example.com'
               : form.adapter === 'pagerduty' ? '32-character Events API v2 integration key' : 'https://…'}
         onChange={(event) => setForm({ ...form, webhookUrl: event.target.value })}
-      />
+      />}
       {form.adapter === 'email' && <p className="text-sm text-gray-600 dark:text-gray-300">Configure the Alerts sender profile and an enabled relay in Administration → Email.</p>}
       {form.adapter === 'teams' && <p className="text-sm text-gray-600 dark:text-gray-300">Use a Teams Workflows webhook that accepts requests from anyone.</p>}
       {form.adapter === 'pagerduty' && <p className="text-sm text-gray-600 dark:text-gray-300">Recoveries resolve the PagerDuty incident when recovery notifications are enabled.</p>}

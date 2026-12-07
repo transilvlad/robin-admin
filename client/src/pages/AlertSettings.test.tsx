@@ -287,5 +287,17 @@ describe('AlertSettingsPage', () => {
     fireEvent.change(screen.getByLabelText('PagerDuty integration key'), { target: { value: 'a'.repeat(32) } });
     expect(screen.getByRole('button', { name: 'Save destination' })).toBeEnabled();
   });
+
+  it('creates a Robin Beacon destination without a destination value', async () => {
+    alertsApi.createWebhook.mockResolvedValue({ data: webhook });
+    render(<AlertSettingsPage />);
+    await screen.findByText('Operations Slack');
+    fireEvent.click(screen.getByRole('button', { name: 'Add destination' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Robin Beacon' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Format' }), { target: { value: 'beacon' } });
+    expect(screen.queryByLabelText('HTTPS webhook URL')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save destination' }));
+    await waitFor(() => expect(alertsApi.createWebhook).toHaveBeenCalledWith(expect.objectContaining({ adapter: 'beacon' })));
+  });
 });
 

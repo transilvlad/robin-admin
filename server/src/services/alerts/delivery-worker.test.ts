@@ -101,6 +101,12 @@ describe('alert delivery worker', () => {
     applyOperationsSettings(operationsDefaults());
   });
 
+  it('accepts Robin Beacon deliveries for the device feed without a network send', async () => {
+    await processAlertDelivery({ ...delivery, adapter: 'beacon', webhookUrl: 'robin-beacon' });
+    expect(sendAlertWebhook).not.toHaveBeenCalled();
+    expect(completeAlertDelivery).toHaveBeenCalledWith({ id: delivery.id, claimToken: delivery.claimToken, status: 'accepted' });
+  });
+
   it('records accepted deliveries and passes the notification ID', async () => {
     vi.mocked(sendAlertWebhook).mockResolvedValue({ accepted: true, retryable: false, status: 200, error: null });
     await processAlertDelivery(delivery);

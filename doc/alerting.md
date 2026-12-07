@@ -4,7 +4,7 @@ Each destination can also subscribe to [host security alerts](host-security.md),
 including unapproved drift, unexpected logins, overdue security maintenance,
 and stale host telemetry.
 
-Robin Admin evaluates the latest observations for every enabled fleet service and sends matching notifications to configured Slack, Microsoft Teams, PagerDuty, email, generic HTTPS webhook, or Sentry destinations.
+Robin Admin evaluates the latest observations for every enabled fleet service and sends matching notifications to configured Slack, Microsoft Teams, PagerDuty, email, generic HTTPS webhook, Sentry, or Robin Beacon destinations.
 
 ## Webhook settings
 
@@ -27,6 +27,10 @@ Destination values are encrypted at rest with `ROBIN_ADMIN_ENCRYPTION_KEY` and a
 - **PagerDuty:** enter the 32-character Events API v2 integration key. Failures create incidents, repeats update the same incident, and recoveries resolve it when recovery notifications are enabled. Dismissing a telemetry issue also resolves its PagerDuty incident; resuming it can open a new one. Live tests create a real test incident that must be resolved in PagerDuty. Alerts without a recovery, or incidents left open when a destination/key is changed or disabled, require manual resolution.
 
 PagerDuty events for the same alert subject are delivered in order, including retries, so a delayed failure cannot reopen an incident after its recovery. PagerDuty resolve events do not expire before their first attempt, because dropping one can leave an incident open. Destination identity is stored separately from its editable name and secret. Pending notifications queued under an old destination format are cancelled when that format changes.
+
+### Robin Beacon
+
+Choose the **Robin Beacon** format to show alerts as desktop notifications in [Robin Beacon](beacon.md). It has no destination value, and only one Robin Beacon destination can exist; its subscriptions, thresholds, consecutive failures, recovery setting, pause, and enable switch work like any other destination. Deliveries are accepted immediately into a feed that Beacon devices of users with the **admin** role read. Beacon shows failures, recoveries, and tests; repeat reminders and dismissals stay in **Deliveries** only.
 
 ## Alert types
 
