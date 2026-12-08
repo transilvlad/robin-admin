@@ -4,7 +4,8 @@
 
 import { ConfigSection } from './ConfigSection';
 import { TextField, NumberField, ToggleField, SelectField, TextAreaField } from './ConfigField';
-import type { RspamdConfig } from '../../types/robin-config';
+import { FAILURE_ACTION_OPTIONS } from './failureActions';
+import type { FailureAction, RspamdConfig } from '../../types/robin-config';
 
 interface RspamdConfigFormProps {
   config: Partial<RspamdConfig>;
@@ -65,6 +66,33 @@ export function RspamdConfigForm({ config, onChange, baseConfig, disabled }: Rsp
             isOverridden={isOverridden('timeout')}
           />
         </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+          <SelectField
+            label="On scan failure"
+            value={config.onFailure ?? 'defer'}
+            onChange={(v) => update('onFailure', v as FailureAction)}
+            options={FAILURE_ACTION_OPTIONS}
+            help="Action when Rspamd is unavailable or a scan fails"
+            disabled={disabled}
+            isOverridden={isOverridden('onFailure')}
+          />
+          <TextField
+            label="Inbound settings ID"
+            value={config.inboundSettingsId ?? ''}
+            onChange={(v) => update('inboundSettingsId', v)}
+            help="Optional named Rspamd settings profile for inbound mail"
+            disabled={disabled}
+            isOverridden={isOverridden('inboundSettingsId')}
+          />
+          <TextField
+            label="Outbound settings ID"
+            value={config.outboundSettingsId ?? ''}
+            onChange={(v) => update('outboundSettingsId', v)}
+            help="Optional named Rspamd settings profile for outbound mail"
+            disabled={disabled}
+            isOverridden={isOverridden('outboundSettingsId')}
+          />
+        </div>
       </ConfigSection>
 
       <ConfigSection title="Scanning options" description="Email authentication checks">
@@ -97,6 +125,28 @@ export function RspamdConfigForm({ config, onChange, baseConfig, disabled }: Rsp
       </ConfigSection>
 
       <ConfigSection title="Spam thresholds" description="Score thresholds for spam actions">
+        <div className="space-y-3 mb-4">
+          <SelectField
+            label="On spam verdict"
+            value={config.onSpam ?? 'enforce'}
+            onChange={(v) => update('onSpam', v as 'enforce' | 'tag')}
+            options={[
+              { value: 'enforce', label: 'Enforce - Apply reject and discard actions' },
+              { value: 'tag', label: 'Tag - Accept and keep verdicts in X-Spam-* headers' },
+            ]}
+            help="How Rspamd spam verdicts are applied"
+            disabled={disabled}
+            isOverridden={isOverridden('onSpam')}
+          />
+          <ToggleField
+            label="Discard enabled"
+            value={config.discardEnabled ?? true}
+            onChange={(v) => update('discardEnabled', v)}
+            help="When off, a discard verdict rejects instead (recommended in production)"
+            disabled={disabled}
+            isOverridden={isOverridden('discardEnabled')}
+          />
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <NumberField
             label="Reject threshold"
@@ -132,6 +182,16 @@ export function RspamdConfigForm({ config, onChange, baseConfig, disabled }: Rsp
           help="Sign outbound emails with DKIM"
           disabled={disabled}
         />
+        <div className="mt-3">
+          <ToggleField
+            label="Require DKIM signing"
+            value={config.requireDkimSigning ?? false}
+            onChange={(v) => update('requireDkimSigning', v)}
+            help="Defer authenticated outbound mail when Rspamd returns no fresh signature"
+            disabled={disabled}
+            isOverridden={isOverridden('requireDkimSigning')}
+          />
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <SelectField
             label="Signing backend"

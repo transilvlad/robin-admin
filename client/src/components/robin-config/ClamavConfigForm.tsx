@@ -4,7 +4,8 @@
 
 import { ConfigSection } from './ConfigSection';
 import { TextField, NumberField, ToggleField, SelectField } from './ConfigField';
-import type { ClamavConfig } from '../../types/robin-config';
+import { FAILURE_ACTION_OPTIONS } from './failureActions';
+import type { ClamavConfig, FailureAction } from '../../types/robin-config';
 import type { FleetService } from '../../types';
 
 interface ClamavConfigFormProps {
@@ -139,19 +140,31 @@ export function ClamavConfigForm({
         </div>
       </ConfigSection>
 
-      <ConfigSection title="Actions" description="What to do when a virus is found">
-        <SelectField
-          label="On virus detection"
-          value={config.onVirus ?? 'reject'}
-          onChange={(v) => update('onVirus', v as 'reject' | 'discard')}
-          options={[
-            { value: 'reject', label: 'Reject - Return 5xx error to sender' },
-            { value: 'discard', label: 'Discard - Accept and silently delete' },
-          ]}
-          help="Action to take when a virus is detected"
-          disabled={disabled}
-          isOverridden={isOverridden('onVirus')}
-        />
+      <ConfigSection title="Actions" description="What to do with verdicts and scan failures">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <SelectField
+            label="On virus detection"
+            value={config.onVirus ?? 'reject'}
+            onChange={(v) => update('onVirus', v as ClamavConfig['onVirus'])}
+            options={[
+              { value: 'reject', label: 'Reject - Return 5xx error to sender' },
+              { value: 'discard', label: 'Discard - Accept and silently delete' },
+              { value: 'tag', label: 'Tag - Accept and add an X-Scanner-ClamAV header' },
+            ]}
+            help="Action to take when a virus is detected"
+            disabled={disabled}
+            isOverridden={isOverridden('onVirus')}
+          />
+          <SelectField
+            label="On scan failure"
+            value={config.onFailure ?? 'defer'}
+            onChange={(v) => update('onFailure', v as FailureAction)}
+            options={FAILURE_ACTION_OPTIONS}
+            help="Action when ClamAV is unavailable or a scan fails"
+            disabled={disabled}
+            isOverridden={isOverridden('onFailure')}
+          />
+        </div>
       </ConfigSection>
     </div>
   );

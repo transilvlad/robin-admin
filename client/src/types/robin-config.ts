@@ -5,6 +5,8 @@
 
 // Port configuration shared by SMTP, Secure, and Submission ports
 export interface PortConfig {
+  requireAuthentication?: boolean;
+  skipFromValidation?: boolean;
   backlog: number;
   minimumPoolSize: number;
   maximumPoolSize: number;
@@ -41,6 +43,56 @@ export interface EndpointConfig {
   allowList: string[];
 }
 
+// Action when a scanner or security record write fails
+export type FailureAction = 'continue' | 'defer' | 'reject';
+
+export interface SenderAuthorizationConfig {
+  enabled?: boolean;
+}
+
+export interface RecipientRoutingConfig {
+  enabled?: boolean;
+  allowExternalForwarding?: boolean;
+  maxDepth?: number;
+  maxRecipients?: number;
+}
+
+export interface SubmissionQuota {
+  messages?: number;
+  recipients?: number;
+  bytes?: number;
+  concurrentConnections?: number;
+  authFailures?: number;
+}
+
+export interface SubmissionLimitsConfig {
+  enabled?: boolean;
+  windowSeconds?: number;
+  account?: SubmissionQuota;
+  domain?: SubmissionQuota;
+}
+
+export interface TraceHeadersConfig {
+  authenticationResults?: boolean;
+  spam?: boolean;
+}
+
+export interface SecurityRecordPgsqlConfig {
+  enabled?: boolean;
+  jdbcUrl?: string;
+  username?: string;
+  password?: string;
+  tableName?: string;
+  retentionMonths?: number;
+  maxPoolSize?: number;
+  writeTimeoutMillis?: number;
+}
+
+export interface SecurityRecordConfig {
+  onFailure?: FailureAction;
+  pgsql?: SecurityRecordPgsqlConfig;
+}
+
 // Server configuration (server.json5)
 export interface ServerConfig {
   hostname: string;
@@ -52,8 +104,13 @@ export interface ServerConfig {
   secureConfig: PortConfig;
   submissionConfig: PortConfig;
   auth: boolean;
+  senderAuthorization?: SenderAuthorizationConfig;
+  recipientRouting?: RecipientRoutingConfig;
+  submissionLimits?: SubmissionLimitsConfig;
   starttls: boolean;
   chunking: boolean;
+  traceHeaders?: TraceHeadersConfig;
+  securityRecord?: SecurityRecordConfig;
   pemCert: string;
   pemKey: string;
   keystore: string;
@@ -67,6 +124,7 @@ export interface ServerConfig {
   emailSizeLimit: number;
   envelopesLimit: number;
   chaosHeaders: boolean;
+  renameHeaderEnabled?: boolean;
   xclientEnabled: boolean;
   dnsNegativeTtl: number;
 }
@@ -238,7 +296,8 @@ export interface ClamavConfig {
   host: string;
   port: number;
   timeout: number;
-  onVirus: 'reject' | 'discard';
+  onVirus: 'reject' | 'discard' | 'tag';
+  onFailure?: FailureAction;
 }
 
 export interface RobinClamavLinkState {
@@ -265,10 +324,16 @@ export interface RspamdConfig {
   host?: string;
   port?: number;
   timeout?: number;
+  onFailure?: FailureAction;
+  requireDkimSigning?: boolean;
+  inboundSettingsId?: string;
+  outboundSettingsId?: string;
   spfScanEnabled?: boolean;
   dkimScanEnabled?: boolean;
   dmarcScanEnabled?: boolean;
   rejectThreshold?: number;
+  discardEnabled?: boolean;
+  onSpam?: 'enforce' | 'tag';
   discardThreshold?: number;
   dkimSigning?: DkimSigningConfig;
 }

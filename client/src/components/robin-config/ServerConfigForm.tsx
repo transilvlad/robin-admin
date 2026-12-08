@@ -6,7 +6,27 @@ import { AlertTriangle } from 'lucide-react';
 import { ConfigSection } from './ConfigSection';
 import { TextField, NumberField, ToggleField, SelectField } from './ConfigField';
 import { ArrayEditor } from './ArrayEditor';
-import type { ServerConfig, PortConfig } from '../../types/robin-config';
+import { FAILURE_ACTION_OPTIONS } from './failureActions';
+import type {
+  FailureAction,
+  PortConfig,
+  SecurityRecordPgsqlConfig,
+  ServerConfig,
+  SubmissionQuota,
+} from '../../types/robin-config';
+
+const QUOTA_FIELDS: { key: keyof SubmissionQuota; label: string; suffix?: string }[] = [
+  { key: 'messages', label: 'Messages' },
+  { key: 'recipients', label: 'Recipients' },
+  { key: 'bytes', label: 'Bytes', suffix: 'bytes' },
+  { key: 'concurrentConnections', label: 'Concurrent connections' },
+  { key: 'authFailures', label: 'Auth failures' },
+];
+
+const QUOTA_DEFAULTS: Record<'account' | 'domain', SubmissionQuota> = {
+  account: { messages: 200, recipients: 1000, bytes: 104857600, concurrentConnections: 5, authFailures: 20 },
+  domain: { messages: 2000, recipients: 10000, bytes: 1073741824, concurrentConnections: 50 },
+};
 
 interface ServerConfigFormProps {
   config: Partial<ServerConfig>;
@@ -22,6 +42,7 @@ function PortConfigSection({
   onChange,
   baseConfig,
   disabled,
+  showRequireAuthentication = false,
 }: {
   title: string;
   description: string;
@@ -29,6 +50,7 @@ function PortConfigSection({
   onChange: (config: Partial<PortConfig>) => void;
   baseConfig?: Partial<PortConfig>;
   disabled?: boolean;
+  showRequireAuthentication?: boolean;
 }) {
   const update = <K extends keyof PortConfig>(key: K, value: PortConfig[K]) => {
     onChange({ ...config, [key]: value });
@@ -124,6 +146,27 @@ function PortConfigSection({
           min={1}
           disabled={disabled}
           isOverridden={isOverridden('errorLimit')}
+        />
+      </div>
+
+      <div className="space-y-3 mt-4">
+        {showRequireAuthentication && (
+          <ToggleField
+            label="Require authentication"
+            value={config.requireAuthentication ?? false}
+            onChange={(v) => update('requireAuthentication', v)}
+            help="Make this listener submission-only"
+            disabled={disabled}
+            isOverridden={isOverridden('requireAuthentication')}
+          />
+        )}
+        <ToggleField
+          label="Skip MAIL FROM validation"
+          value={config.skipFromValidation ?? false}
+          onChange={(v) => update('skipFromValidation', v)}
+          help="Skip additional address validation; command syntax is still enforced"
+          disabled={disabled}
+          isOverridden={isOverridden('skipFromValidation')}
         />
       </div>
 
@@ -226,6 +269,13 @@ export function ServerConfigForm({ config, onChange, baseConfig, disabled }: Ser
   };
 
   const isOverridden = (key: keyof ServerConfig) => baseConfig && config[key] !== undefined && config[key] !== baseConfig[key];
+  const traceHeaders = config.traceHeaders ?? {};
+  const recipientRouting = config.recipientRouting ?? {};
+  const submissionLimits = config.submissionLimits ?? {};
+  const securityRecord = config.securityRecord ?? {};
+  const recordPgsql = securityRecord.pgsql ?? {};
+  const updateRecordPgsql = (value: Partial<SecurityRecordPgsqlConfig>) =>
+    update('securityRecord', { ...securityRecord, pgsql: { ...recordPgsql, ...value } });
 
   return (
     <div className="space-y-4">
@@ -303,6 +353,7 @@ export function ServerConfigForm({ config, onChange, baseConfig, disabled }: Ser
         onChange={(v) => update('secureConfig', v as PortConfig)}
         baseConfig={baseConfig?.secureConfig}
         disabled={disabled}
+        showRequireAuthentication
       />
 
       <PortConfigSection
@@ -312,6 +363,7 @@ export function ServerConfigForm({ config, onChange, baseConfig, disabled }: Ser
         onChange={(v) => update('submissionConfig', v as PortConfig)}
         baseConfig={baseConfig?.submissionConfig}
         disabled={disabled}
+        showRequireAuthentication
       />
 
       <ConfigSection title="Protocol features" description="SMTP extension support">
@@ -341,6 +393,203 @@ export function ServerConfigForm({ config, onChange, baseConfig, disabled }: Ser
             isOverridden={isOverridden('chunking')}
           />
         </div>
+      </ConfigSection>
+
+      <ConfigSection title="Trace headers" description="Headers prepended to inbound mail after scanning">
+        <div className="space-y-3">
+          <ToggleField
+            label="Authentication-Results"
+            value={traceHeaders.authenticationResults ?? true}
+            onChange={(v) => update('traceHeaders', { ...traceHeaders, authenticationResults: v })}
+            help="Add an RFC 8601 Authentication-Results header"
+            disabled={disabled}
+          />
+          <ToggleField
+            label="Spam headers"
+            value={traceHeaders.spam ?? true}
+            onChange={(v) => update('traceHeaders', { ...traceHeaders, spam: v })}
+            help="Add X-Spam-Status, X-Spam-Score and X-Spam-Flag from the Rspamd scan"
+            disabled={disabled}
+          />
+        </div>
+        <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
+          Turn these off where messages must be stored exactly as received, such as journal archives.
+        </p>
+      </ConfigSection>
+
+      <ConfigSection
+        title="Submission controls"
+        description="Sender authorization, routing and quotas"
+        defaultExpanded={Boolean(config.senderAuthorization?.enabled || recipientRouting.enabled || submissionLimits.enabled)}
+      >
+        <div className="space-y-3">
+          <ToggleField
+            label="Sender authorization"
+            value={config.senderAuthorization?.enabled ?? false}
+            onChange={(v) => update('senderAuthorization', { ...config.senderAuthorization, enabled: v })}
+            help="Require explicit SQL sender grants for MAIL FROM and From/Sender headers"
+            disabled={disabled}
+          />
+          <ToggleField
+            label="Recipient routing"
+            value={recipientRouting.enabled ?? false}
+            onChange={(v) => update('recipientRouting', { ...recipientRouting, enabled: v })}
+            help="Canonical SQL routing using users, aliases and mail domains"
+            disabled={disabled}
+          />
+          {recipientRouting.enabled && (
+            <>
+              <ToggleField
+                label="Allow external forwarding"
+                value={recipientRouting.allowExternalForwarding ?? false}
+                onChange={(v) => update('recipientRouting', { ...recipientRouting, allowExternalForwarding: v })}
+                help="Allow aliases to expand to external addresses"
+                disabled={disabled}
+              />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <NumberField
+                  label="Max alias depth"
+                  value={recipientRouting.maxDepth ?? 10}
+                  onChange={(v) => update('recipientRouting', { ...recipientRouting, maxDepth: v })}
+                  min={1}
+                  disabled={disabled}
+                />
+                <NumberField
+                  label="Max expanded recipients"
+                  value={recipientRouting.maxRecipients ?? 100}
+                  onChange={(v) => update('recipientRouting', { ...recipientRouting, maxRecipients: v })}
+                  min={1}
+                  disabled={disabled}
+                />
+              </div>
+            </>
+          )}
+          <ToggleField
+            label="Submission limits"
+            value={submissionLimits.enabled ?? false}
+            onChange={(v) => update('submissionLimits', { ...submissionLimits, enabled: v })}
+            help="Per-process quotas keyed by authenticated account and domain"
+            disabled={disabled}
+          />
+          {submissionLimits.enabled && (
+            <>
+              <NumberField
+                label="Quota window"
+                value={submissionLimits.windowSeconds ?? 3600}
+                onChange={(v) => update('submissionLimits', { ...submissionLimits, windowSeconds: v })}
+                suffix="sec"
+                min={1}
+                disabled={disabled}
+              />
+              {(['account', 'domain'] as const).map((scope) => (
+                <div key={scope}>
+                  <h4 className="font-medium mt-2 mb-2">{scope === 'account' ? 'Per account' : 'Per domain'}</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {QUOTA_FIELDS
+                      .filter((field) => scope === 'account' || field.key !== 'authFailures')
+                      .map((field) => (
+                        <NumberField
+                          key={field.key}
+                          label={field.label}
+                          value={submissionLimits[scope]?.[field.key] ?? QUOTA_DEFAULTS[scope][field.key] ?? 0}
+                          onChange={(v) => update('submissionLimits', {
+                            ...submissionLimits,
+                            [scope]: { ...submissionLimits[scope], [field.key]: v },
+                          })}
+                          suffix={field.suffix}
+                          min={0}
+                          disabled={disabled}
+                        />
+                      ))}
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      </ConfigSection>
+
+      <ConfigSection
+        title="Security records"
+        description="Optional per-message security results in PostgreSQL"
+        defaultExpanded={recordPgsql.enabled ?? false}
+      >
+        <div className="space-y-3">
+          <ToggleField
+            label="Security records enabled"
+            value={recordPgsql.enabled ?? false}
+            onChange={(v) => updateRecordPgsql({ enabled: v })}
+            help="Record bounded scanner results and outcomes for each message"
+            disabled={disabled}
+          />
+          <SelectField
+            label="On recording failure"
+            value={securityRecord.onFailure ?? 'continue'}
+            onChange={(v) => update('securityRecord', { ...securityRecord, onFailure: v as FailureAction })}
+            options={FAILURE_ACTION_OPTIONS}
+            help="Defer and reject write a record before processing and refuse mail when that fails"
+            disabled={disabled}
+          />
+        </div>
+        {recordPgsql.enabled && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+            <TextField
+              label="JDBC URL"
+              value={recordPgsql.jdbcUrl ?? ''}
+              onChange={(v) => updateRecordPgsql({ jdbcUrl: v })}
+              placeholder="jdbc:postgresql://localhost:5432/robin"
+              disabled={disabled}
+            />
+            <TextField
+              label="Username"
+              value={recordPgsql.username ?? ''}
+              onChange={(v) => updateRecordPgsql({ username: v })}
+              disabled={disabled}
+            />
+            <TextField
+              label="Password"
+              value={recordPgsql.password ?? ''}
+              onChange={(v) => updateRecordPgsql({ password: v })}
+              help="Use a secret reference such as {$secret:ROBIN_SECURITY_DB_PASSWORD}"
+              type="password"
+              disabled={disabled}
+            />
+            <TextField
+              label="Table name"
+              value={recordPgsql.tableName ?? 'robin_security_record'}
+              onChange={(v) => updateRecordPgsql({ tableName: v })}
+              help="Created automatically with monthly partitions"
+              disabled={disabled}
+            />
+            <NumberField
+              label="Retention"
+              value={recordPgsql.retentionMonths ?? 12}
+              onChange={(v) => updateRecordPgsql({ retentionMonths: v })}
+              suffix="months"
+              min={1}
+              max={120}
+              disabled={disabled}
+            />
+            <NumberField
+              label="Max pool size"
+              value={recordPgsql.maxPoolSize ?? 4}
+              onChange={(v) => updateRecordPgsql({ maxPoolSize: v })}
+              help="Raise for defer or reject under high concurrency"
+              min={1}
+              max={16}
+              disabled={disabled}
+            />
+            <NumberField
+              label="Write timeout"
+              value={recordPgsql.writeTimeoutMillis ?? 5000}
+              onChange={(v) => updateRecordPgsql({ writeTimeoutMillis: v })}
+              suffix="ms"
+              min={250}
+              max={30000}
+              disabled={disabled}
+            />
+          </div>
+        )}
       </ConfigSection>
 
       <ConfigSection title="TLS Certificates" description="SSL/TLS certificate configuration">
@@ -598,6 +847,14 @@ export function ServerConfigForm({ config, onChange, baseConfig, disabled }: Ser
             help="Adds intentionally disruptive headers for exception-path and resilience testing. Dev/e2e only."
             disabled={disabled}
             isOverridden={isOverridden('chaosHeaders')}
+          />
+          <ToggleField
+            label="Rename header"
+            value={config.renameHeaderEnabled ?? false}
+            onChange={(v) => update('renameHeaderEnabled', v)}
+            help="Honour X-Robin-Filename so tests can fetch a message by a stable name. Dev/e2e only."
+            disabled={disabled}
+            isOverridden={isOverridden('renameHeaderEnabled')}
           />
           <ToggleField
             label="XCLIENT Enabled"
