@@ -4,7 +4,9 @@
 
 import { ConfigSection } from './ConfigSection';
 import { TextField, NumberField, ToggleField } from './ConfigField';
-import type { QueueConfig } from '../../types/robin-config';
+import type { QueueConfig, RetryBackoffConfig } from '../../types/robin-config';
+
+const MIB = 1024 * 1024;
 
 interface QueueConfigFormProps {
   config: Partial<QueueConfig>;
@@ -21,38 +23,157 @@ export function QueueConfigForm({ config, onChange, baseConfig, disabled }: Queu
   const isOverridden = (key: keyof QueueConfig) => 
     baseConfig && config[key] !== undefined && JSON.stringify(config[key]) !== JSON.stringify(baseConfig[key]);
 
+  const retry = config.retry ?? {};
+  const updateRetry = (patch: Partial<RetryBackoffConfig>) => update('retry', { ...retry, ...patch });
+  const diskSafety = config.diskSafety ?? {};
+  const workerThreads = config.workerThreads ?? Math.max(2, Math.min(8, config.maxClaimBatch ?? 10));
+
   return (
     <div className="space-y-4">
-      <ConfigSection title="Queue processing" description="Cron job settings for queue processing">
+      <ConfigSection title="Delivery dispatcher" description="Continuous delivery workers and claims">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <NumberField
-            label="Initial delay"
-            value={config.queueInitialDelay ?? 10}
-            onChange={(v) => update('queueInitialDelay', v)}
-            help="Queue cron initial run delay in seconds"
+            label="Start delay"
+            value={config.startDelaySeconds ?? 10}
+            onChange={(v) => update('startDelaySeconds', v)}
+            help="Delay before the dispatcher starts delivering"
             suffix="sec"
             min={0}
             disabled={disabled}
-            isOverridden={isOverridden('queueInitialDelay')}
+            isOverridden={isOverridden('startDelaySeconds')}
           />
           <NumberField
-            label="Processing interval"
-            value={config.queueInterval ?? 30}
-            onChange={(v) => update('queueInterval', v)}
-            help="Queue cron processing interval in seconds"
+            label="Housekeeping interval"
+            value={config.housekeepingIntervalSeconds ?? 30}
+            onChange={(v) => update('housekeepingIntervalSeconds', v)}
+            help="Queue housekeeping interval, not delivery polling frequency"
             suffix="sec"
             min={1}
             disabled={disabled}
-            isOverridden={isOverridden('queueInterval')}
+            isOverridden={isOverridden('housekeepingIntervalSeconds')}
           />
           <NumberField
-            label="Max dequeue per tick"
-            value={config.maxDequeuePerTick ?? 10}
-            onChange={(v) => update('maxDequeuePerTick', v)}
-            help="Maximum messages to attempt to relay per cron tick"
+            label="Max claim batch"
+            value={config.maxClaimBatch ?? 10}
+            onChange={(v) => update('maxClaimBatch', v)}
+            help="Most messages claimed per dispatch"
             min={1}
             disabled={disabled}
-            isOverridden={isOverridden('maxDequeuePerTick')}
+            isOverridden={isOverridden('maxClaimBatch')}
+          />
+          <NumberField
+            label="Worker threads"
+            value={workerThreads}
+            onChange={(v) => update('workerThreads', v)}
+            help="Concurrent delivery workers"
+            min={1}
+            disabled={disabled}
+            isOverridden={isOverridden('workerThreads')}
+          />
+          <NumberField
+            label="Max in flight"
+            value={config.maxInFlight ?? workerThreads}
+            onChange={(v) => update('maxInFlight', v)}
+            help="Deliveries running or waiting for a worker"
+            min={1}
+            disabled={disabled}
+            isOverridden={isOverridden('maxInFlight')}
+          />
+          <NumberField
+            label="Max per destination"
+            value={config.maxConcurrentPerDestination ?? 0}
+            onChange={(v) => update('maxConcurrentPerDestination', v)}
+            help="Concurrent deliveries per destination (0 = unlimited)"
+            min={0}
+            disabled={disabled}
+            isOverridden={isOverridden('maxConcurrentPerDestination')}
+          />
+          <NumberField
+            label="Destination defer"
+            value={config.destinationDeferSeconds ?? 5}
+            onChange={(v) => update('destinationDeferSeconds', v)}
+            help="Wait when a destination is saturated; no delivery attempt is counted"
+            suffix="sec"
+            min={1}
+            disabled={disabled}
+            isOverridden={isOverridden('destinationDeferSeconds')}
+          />
+        </div>
+      </ConfigSection>
+
+      <ConfigSection title="Retry backoff" description="Delivery retries before permanent failure" defaultExpanded={false}>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <NumberField
+            label="Total retries"
+            value={retry.totalRetries ?? 30}
+            onChange={(v) => updateRetry({ totalRetries: v })}
+            min={0}
+            disabled={disabled}
+          />
+          <NumberField
+            label="First wait"
+            value={retry.firstWaitMinutes ?? 1}
+            onChange={(v) => updateRetry({ firstWaitMinutes: v })}
+            suffix="min"
+            min={1}
+            disabled={disabled}
+          />
+          <NumberField
+            label="Growth factor"
+            value={retry.growthFactor ?? 1.2}
+            onChange={(v) => updateRetry({ growthFactor: v })}
+            help="Multiplier applied to each successive wait"
+            min={1}
+            step={0.1}
+            disabled={disabled}
+          />
+          <NumberField
+            label="Max wait"
+            value={retry.maxWaitSeconds ?? 14400}
+            onChange={(v) => updateRetry({ maxWaitSeconds: v })}
+            help="Longest wait between retries"
+            suffix="sec"
+            min={1}
+            disabled={disabled}
+          />
+          <NumberField
+            label="Jitter fraction"
+            value={retry.jitterFraction ?? 0}
+            onChange={(v) => updateRetry({ jitterFraction: v })}
+            help="Random variation applied to each wait"
+            min={0}
+            max={1}
+            step={0.05}
+            disabled={disabled}
+          />
+          <NumberField
+            label="Max age"
+            value={retry.maxAgeSeconds ?? 0}
+            onChange={(v) => updateRetry({ maxAgeSeconds: v })}
+            help="Give up after this age (0 = count only; 432000 is five days)"
+            suffix="sec"
+            min={0}
+            disabled={disabled}
+          />
+        </div>
+      </ConfigSection>
+
+      <ConfigSection title="Disk safety" description="Refuse durable writes when disk space runs low" defaultExpanded={false}>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <ToggleField
+            label="Enabled"
+            value={diskSafety.enabled ?? true}
+            onChange={(v) => update('diskSafety', { ...diskSafety, enabled: v })}
+            disabled={disabled}
+          />
+          <NumberField
+            label="Minimum free space"
+            value={Math.round((diskSafety.minUsableBytes ?? MIB * 1024) / MIB)}
+            onChange={(v) => update('diskSafety', { ...diskSafety, minUsableBytes: v * MIB })}
+            help="Usable space required on the queue and storage volumes"
+            suffix="MiB"
+            min={0}
+            disabled={disabled}
           />
         </div>
       </ConfigSection>
@@ -81,6 +202,21 @@ export function QueueConfigForm({ config, onChange, baseConfig, disabled }: Queu
             help="MapDB concurrency scale (defaults to 32)"
             min={1}
             max={128}
+            disabled={disabled}
+          />
+          <ToggleField
+            label="Validate on startup"
+            value={config.queueMapDB?.validateOnStartup ?? true}
+            onChange={(v) => update('queueMapDB', { ...config.queueMapDB, validateOnStartup: v })}
+            help="Check queue indexes at startup and fail clearly on corruption"
+            disabled={disabled}
+          />
+          <NumberField
+            label="Max validation entries"
+            value={config.queueMapDB?.maxValidationEntries ?? 100}
+            onChange={(v) => update('queueMapDB', { ...config.queueMapDB, maxValidationEntries: v })}
+            help="Most entries checked during startup validation"
+            min={0}
             disabled={disabled}
           />
         </div>

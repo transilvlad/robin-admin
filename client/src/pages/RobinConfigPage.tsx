@@ -13,6 +13,7 @@ import {
   Key,
   Shield,
   ShieldAlert,
+  ScanSearch,
   Bot,
   Webhook,
   CheckCircle,
@@ -43,6 +44,7 @@ import { ClamavConfigForm } from '../components/robin-config/ClamavConfigForm';
 import { RspamdConfigForm } from '../components/robin-config/RspamdConfigForm';
 import { BotsConfigForm } from '../components/robin-config/BotsConfigForm';
 import { WebhooksConfigForm } from '../components/robin-config/WebhooksConfigForm';
+import { ScannersConfigForm } from '../components/robin-config/ScannersConfigForm';
 import { WhitelistConfigForm } from '../components/robin-config/WhitelistConfigForm';
 import { BlocklistConfigForm } from '../components/robin-config/BlocklistConfigForm';
 import { BlackholeConfigForm } from '../components/robin-config/BlackholeConfigForm';
@@ -73,6 +75,7 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   'rspamd.json5': ShieldAlert,
   'bots.json5': Bot,
   'webhooks.json5': Webhook,
+  'scanners.json5': ScanSearch,
   'whitelist.json5': CheckCircle,
   'blocklist.json5': XCircle,
   'blackhole.json5': Trash2,
@@ -93,6 +96,7 @@ const LABELS: Record<string, string> = {
   'rspamd.json5': 'Rspamd',
   'bots.json5': 'Bots',
   'webhooks.json5': 'Webhooks',
+  'scanners.json5': 'Scanners',
   'whitelist.json5': 'Whitelist',
   'blocklist.json5': 'Blocklist',
   'blackhole.json5': 'Blackhole',
@@ -410,6 +414,8 @@ export function RobinConfigPage() {
         return <BotsConfigForm {...commonProps} />;
       case 'webhooks.json5':
         return <WebhooksConfigForm {...commonProps} />;
+      case 'scanners.json5':
+        return <ScannersConfigForm {...commonProps} />;
       case 'whitelist.json5':
         return <WhitelistConfigForm {...commonProps} />;
       case 'blocklist.json5':

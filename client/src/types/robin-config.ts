@@ -134,6 +134,8 @@ export interface QueueMapDBConfig {
   enabled?: boolean;
   queueFile?: string;
   concurrencyScale?: number;
+  validateOnStartup?: boolean;
+  maxValidationEntries?: number;
 }
 
 // Redis queue backend
@@ -163,10 +165,30 @@ export interface QueuePgSQLConfig {
 }
 
 // Queue configuration (queue.json5)
+export interface RetryBackoffConfig {
+  totalRetries?: number;
+  firstWaitMinutes?: number;
+  growthFactor?: number;
+  maxWaitSeconds?: number;
+  jitterFraction?: number;
+  maxAgeSeconds?: number;
+}
+
+export interface QueueDiskSafetyConfig {
+  enabled?: boolean;
+  minUsableBytes?: number;
+}
+
 export interface QueueConfig {
-  queueInitialDelay?: number;
-  queueInterval?: number;
-  maxDequeuePerTick?: number;
+  startDelaySeconds?: number;
+  housekeepingIntervalSeconds?: number;
+  maxClaimBatch?: number;
+  workerThreads?: number;
+  maxInFlight?: number;
+  maxConcurrentPerDestination?: number;
+  destinationDeferSeconds?: number;
+  retry?: RetryBackoffConfig;
+  diskSafety?: QueueDiskSafetyConfig;
   queueMapDB?: QueueMapDBConfig;
   queueRedis?: QueueRedisConfig;
   queueMariaDB?: QueueMariaDBConfig;
@@ -339,18 +361,111 @@ export interface RspamdConfig {
 }
 
 // Bot definition
-export interface BotDefinition {
+export type BotAuthType = 'none' | 'basic' | 'bearer';
+
+export interface EmailAnalysisBotOptions {
+  rblCheckEnabled?: boolean;
+  rblProviders?: string[];
+  rblTimeoutSeconds?: number;
+  dblCheckEnabled?: boolean;
+  dblProviders?: string[];
+  dblTimeoutSeconds?: number;
+  rdnsCheckEnabled?: boolean;
+  spfCheckEnabled?: boolean;
+  dkimCheckEnabled?: boolean;
+  dmarcCheckEnabled?: boolean;
+  authenticationResultsCheckEnabled?: boolean;
+  eaiCheckEnabled?: boolean;
+  requireTlsCheckEnabled?: boolean;
+  arcDkim2AdvisoryEnabled?: boolean;
+  mxCheckEnabled?: boolean;
+  mxRblCheckEnabled?: boolean;
+  mxPtrCheckEnabled?: boolean;
+  recipientProbeEnabled?: boolean;
+  recipientProbeTimeoutSeconds?: number;
+  probeEhloName?: string;
+  probeMailFrom?: string;
+  roleAliases?: string[];
+  portCheckEnabled?: boolean;
+  portCheckPorts?: number[];
+  portCheckTimeoutSeconds?: number;
+  mtaStsCheckEnabled?: boolean;
+  daneCheckEnabled?: boolean;
+  certStrengthCheckEnabled?: boolean;
+  bimiCheckEnabled?: boolean;
+  soaCheckEnabled?: boolean;
+  soaCheckTimeoutSeconds?: number;
+  domainAgeCheckEnabled?: boolean;
+  domainAgeTimeoutSeconds?: number;
+  newDomainWarnDays?: number;
+  spamAnalysisEnabled?: boolean;
+}
+
+export interface BotDefinition extends EmailAnalysisBotOptions {
   addressPattern: string;
   allowedIps: string[];
   allowedTokens: string[];
   botName: string;
+  replyToEnvelope?: boolean;
   endpoint?: string;
   insecure?: boolean;
+  authType?: BotAuthType;
+  authValue?: string;
+  headers?: Record<string, string>;
+}
+
+export interface BotRetryConfig extends RetryBackoffConfig {
+  enabled?: boolean;
+  maxPending?: number;
+  pollSeconds?: number;
 }
 
 // Bots configuration (bots.json5)
 export interface BotsConfig {
   bots: BotDefinition[];
+  retry?: BotRetryConfig;
+}
+
+// External scanners configuration (scanners.json5)
+export type ScannerVerdict = 'no_finding' | 'suspicious' | 'malicious';
+export type ScannerAction = 'none' | 'tag' | 'defer' | 'reject';
+export type ScannerRecommendation = 'none' | 'tag' | 'hold' | 'quarantine' | 'defer' | 'reject';
+
+export interface ScannerStageConfig {
+  id: string;
+  url: string;
+  token: string;
+  timeoutSeconds?: number;
+  maxMessageBytes?: number;
+  maxResponseBytes?: number;
+}
+
+export interface ScannerPolicyStep {
+  stage: string;
+  profile?: string;
+  sharePreviousResults?: boolean;
+  continueOn?: ScannerVerdict[];
+  onFailure?: FailureAction;
+  onInconclusive?: FailureAction;
+  required?: boolean;
+}
+
+export interface ScannerPolicyConfig {
+  id: string;
+  direction?: 'inbound' | 'outbound' | 'both';
+  recipientDomains: string[];
+  mode?: 'enforce' | 'observe';
+  onFailure?: FailureAction;
+  onInconclusive?: FailureAction;
+  actions?: Partial<Record<ScannerRecommendation, ScannerAction>>;
+  allowedHeaders?: string[];
+  stages: ScannerPolicyStep[];
+}
+
+export interface ScannersConfig {
+  enabled?: boolean;
+  stages?: ScannerStageConfig[];
+  policies?: ScannerPolicyConfig[];
 }
 
 // Webhook configuration

@@ -30,4 +30,11 @@ describe('QueueConfigForm', () => {
     expect(screen.getByText('Queue file')).toBeInTheDocument();
     expect(screen.getByDisplayValue('/usr/local/robin/relayQueue.db')).toBeInTheDocument();
   });
+
+  it('derives dispatcher defaults from the claim batch', () => {
+    render(<QueueConfigForm config={{ maxClaimBatch: 4 }} onChange={() => undefined} />);
+
+    expect(screen.getByText('Delivery dispatcher')).toBeInTheDocument();
+    expect(screen.getAllByDisplayValue('4').length).toBeGreaterThanOrEqual(3);
+  });
 });
