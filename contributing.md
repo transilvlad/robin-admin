@@ -24,6 +24,22 @@ npm test
 
 - Open a pull request with a clear description and link any related issue.
 
+## Dependency updates
+
+Dependabot groups weekly package and GitHub Actions updates and also updates
+Docker base images. Its pull requests, including major version updates, are
+eligible for squash auto-merge after the `CI` workflow succeeds. The auto-merge
+workflow verifies the pull request still points to the exact commit CI tested;
+new commits must pass CI again. Other authors' pull requests are excluded.
+
+The repository's **Allow auto-merge** setting must be enabled. Any required
+checks or reviews configured in repository rules still apply. The workflow runs
+from the default branch and does not check out pull-request code.
+When it completes a merge, it explicitly dispatches the production-image
+workflow because merges made with `GITHUB_TOKEN` do not trigger push workflows.
+If repository rules leave auto-merge queued for a later approval, run
+`Publish production images` on `main` after that merge completes.
+
 ## Cosmetic changes
 
 - Changes that are cosmetic in nature and do not add anything substantial to the stability,

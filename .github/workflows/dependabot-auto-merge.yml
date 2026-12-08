@@ -1,0 +1,49 @@
+name: Dependabot auto-merge
+
+# Use the trusted default-branch workflow after CI has finished. Never check out
+# or execute pull-request code with the write token available to this job.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable squash auto-merge for Dependabot after CI passes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          while read -r number; do
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")
+            if jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .state == "open" and .draft == false and
+              .user.login == "dependabot[bot]" and
+              .base.ref == "main" and .head.repo.full_name == $repo and
+              .head.sha == $sha
+            ' <<< "$pr" > /dev/null; then
+              gh pr merge "$number" --repo "$GITHUB_REPOSITORY" \
+                --auto --squash --match-head-commit "$HEAD_SHA"
+              # GITHUB_TOKEN merges do not trigger push workflows. Preserve the
+              # normal main-branch CI and image publication through dispatch.
+              merged_at=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" \
+                --json mergedAt --jq '.mergedAt // empty')
+              if [[ -n "$merged_at" ]]; then
+                gh workflow run production-images.yml --repo "$GITHUB_REPOSITORY" --ref main
+              fi
+            fi
+          done < <(jq -r '.workflow_run.pull_requests[].number' "$GITHUB_EVENT_PATH")
