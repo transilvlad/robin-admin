@@ -651,6 +651,11 @@ func securityUnits(raw string) []securityItem {
 		if len(fields) < 2 || !strings.HasPrefix(fields[1], "enabled") {
 			continue
 		}
+		// snapd names each mount after the snap's revision (snap-core22-2045.mount),
+		// so every refresh replaces the unit. The snap's services keep stable names.
+		if strings.HasPrefix(fields[0], "snap-") && strings.HasSuffix(fields[0], ".mount") {
+			continue
+		}
 		items = append(items, securityItem{fields[0], map[string]string{"unit": fields[0], "state": fields[1]}})
 	}
 	return items
@@ -736,7 +741,27 @@ func listenerOwner(line string) string {
 	return fallback
 }
 
-func securityListeners(raw string) []securityItem {
+// securityEphemeralPorts reads the kernel's ephemeral port range, falling back
+// to the Linux default.
+func securityEphemeralPorts() [2]int {
+	raw, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err == nil {
+		if f := strings.Fields(string(raw)); len(f) == 2 {
+			low, lowErr := strconv.Atoi(f[0])
+			high, highErr := strconv.Atoi(f[1])
+			if lowErr == nil && highErr == nil && low > 0 && low <= high && high <= 65535 {
+				return [2]int{low, high}
+			}
+		}
+	}
+	return [2]int{32768, 60999}
+}
+
+// securityListeners lists non-loopback listeners. A UDP socket bound to port 0
+// gets a kernel-chosen port from the ephemeral range (mDNS, resolvers, RustDesk),
+// which changes on every restart. Those become one item per address and process
+// with a null port, so a new process opening one still shows as a change.
+func securityListeners(raw string, ephemeral [2]int) []securityItem {
 	items := map[string]securityItem{}
 	for _, line := range strings.Split(raw, "\n") {
 		f := strings.Fields(line)
@@ -760,10 +785,15 @@ func securityListeners(raw string) []securityItem {
 			process = securityText(name)
 		}
 		key := f[0] + "|" + address + "|" + port
+		var portValue any = n
+		if f[0] == "udp" && n >= ephemeral[0] && n <= ephemeral[1] {
+			name, _ := process.(string)
+			key, portValue = "udp|"+address+"|ephemeral|"+name, nil
+		}
 		if existing, exists := items[key]; exists && existing.Value.(map[string]any)["process"] != nil {
 			continue
 		}
-		items[key] = securityItem{key, map[string]any{"protocol": f[0], "address": address, "port": n, "process": process}}
+		items[key] = securityItem{key, map[string]any{"protocol": f[0], "address": address, "port": portValue, "process": process}}
 	}
 	result := make([]securityItem, 0, len(items))
 	for _, item := range items {
@@ -838,7 +868,8 @@ func securityPatching(ctx context.Context) securitySection {
 		rebootRequired = nil
 	}
 	pending, security := 0, 0
-	output, err := securityCommand(ctx, 6*time.Second, "apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade")
+	// A host hundreds of packages behind needs about 7 s on a small VM.
+	output, err := securityCommand(ctx, 12*time.Second, "apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade")
 	for _, line := range strings.Split(output, "\n") {
 		if strings.HasPrefix(line, "Inst ") {
 			pending++
@@ -875,7 +906,7 @@ func collectSecuritySnapshot(ctx context.Context, cfg securityConfig) map[string
 	units, unitsErr := securityCommand(ctx, 2*time.Second, "systemctl", "list-unit-files", "--state=enabled,enabled-runtime", "--no-pager", "--no-legend")
 	result["systemd"] = securitySectionResult(securityUnits(units), unitsErr)
 	listeners, listenersErr := securityCommand(ctx, 2*time.Second, "ss", "-H", "-lntup")
-	result["listeners"] = securitySectionResult(securityListeners(listeners), listenersErr)
+	result["listeners"] = securitySectionResult(securityListeners(listeners, securityEphemeralPorts()), listenersErr)
 	result["firewall"] = securityFirewall(ctx)
 	result["patching"] = securityPatching(ctx)
 	result["integrity"] = securityIntegrity(ctx, cfg.roots, cfg.fileCap, cfg.byteCap)

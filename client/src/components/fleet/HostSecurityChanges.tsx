@@ -35,7 +35,7 @@ function changeTitle(item: HostSecurityDiffItem) {
     const listener = item.after ?? item.before;
     if (listener) {
       const address = listener.address.includes(':') ? `[${listener.address}]` : listener.address;
-      return `${listener.protocol.toUpperCase()} ${address}:${listener.port}`;
+      return `${listener.protocol.toUpperCase()} ${address}:${listener.port ?? `ephemeral · ${listener.process ?? 'unknown process'}`}`;
     }
   }
   return item.section === 'sshd' ? sshSettingLabels[item.itemId] ?? item.itemId : item.itemId;

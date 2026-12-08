@@ -8,7 +8,7 @@ export interface HostSecurityValues {
   sudoers: { file: string; rule: string; nopasswd: boolean };
   cron: { file: string; sha256: string; lines: number };
   systemd: { unit: string; state: string };
-  listeners: { protocol: 'tcp' | 'udp'; address: string; port: number; process: string | null };
+  listeners: { protocol: 'tcp' | 'udp'; address: string; port: number | null; process: string | null };
   firewall: { backend: 'nftables' | 'iptables' | 'ufw' | 'unknown'; inbound: 'accept' | 'drop' | 'unknown' };
   patching: { pending: number | null; security: number | null; rebootRequired: boolean | null; rebootSince: string | null; kernel: string; os: string };
   integrity: { path: string; sha256: string };

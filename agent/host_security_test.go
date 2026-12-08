@@ -590,7 +590,7 @@ func BenchmarkHostSecuritySnapshotInventory(b *testing.B) {
 		for k := 0; k < 50; k++ {
 			parseSecurityKey(line, "fixture", "/home/fixture/.ssh/authorized_keys")
 		}
-		if len(securityListeners(listeners.String())) != 200 {
+		if len(securityListeners(listeners.String(), [2]int{32768, 60999})) != 200 {
 			b.Fatal("listener fixture not parsed")
 		}
 		section := securityIntegrity(context.Background(), []string{directory}, 10000, 1<<20)
@@ -609,7 +609,7 @@ func TestHostSecurityListenerOwnerIgnoresInheritingWorkers(t *testing.T) {
 	busy := `tcp LISTEN 0 100 0.0.0.0:25 0.0.0.0:* users:(("smtpd",pid=285139,fd=6),("smtpd",pid=288372,fd=6),("master",pid=997352,fd=13))`
 	idle := `tcp LISTEN 0 100 0.0.0.0:25 0.0.0.0:* users:(("master",pid=997352,fd=13))`
 	for _, raw := range []string{busy, idle} {
-		items := securityListeners(raw)
+		items := securityListeners(raw, [2]int{32768, 60999})
 		if len(items) != 1 || items[0].Value.(map[string]any)["process"] != "master" {
 			t.Fatalf("listener owner = %+v", items)
 		}
@@ -628,6 +628,48 @@ func TestHostSecurityListenerOwnerIgnoresInheritingWorkers(t *testing.T) {
 	}
 	if got := listenerOwner(`tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",fd=3))`); got != "sshd" {
 		t.Fatalf("owner without a PID = %q", got)
+	}
+}
+
+func TestHostSecurityUnitsSkipSnapRevisionMounts(t *testing.T) {
+	raw := "snap-core22-2045.mount enabled enabled\n" +
+		"snap.mesa-2404.component-monitor.service enabled enabled\n" +
+		"snapd.service enabled enabled\n" +
+		"ssh.service enabled enabled\n"
+	var units []string
+	for _, item := range securityUnits(raw) {
+		units = append(units, item.ID)
+	}
+	if strings.Join(units, ",") != "snap.mesa-2404.component-monitor.service,snapd.service,ssh.service" {
+		t.Fatalf("units = %v", units)
+	}
+}
+
+func TestHostSecurityEphemeralUDPListeners(t *testing.T) {
+	previous := processParent
+	processParent = func(int) (int, bool) { return 1, true }
+	t.Cleanup(func() { processParent = previous })
+	ephemeral := [2]int{32768, 60999}
+	before := `udp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi-daemon",pid=900,fd=12))
+udp UNCONN 0 0 0.0.0.0:33077 0.0.0.0:* users:(("avahi-daemon",pid=900,fd=14))
+udp UNCONN 0 0 0.0.0.0:41000 0.0.0.0:* users:(("avahi-daemon",pid=900,fd=15))
+tcp LISTEN 0 128 0.0.0.0:40000 0.0.0.0:* users:(("app",pid=910,fd=3))`
+	after := strings.NewReplacer("33077", "46764", "41000", "55506").Replace(before)
+	ids := func(raw string) map[string]any {
+		got := map[string]any{}
+		for _, item := range securityListeners(raw, ephemeral) {
+			got[item.ID] = item.Value.(map[string]any)["port"]
+		}
+		return got
+	}
+	first, second := ids(before), ids(after)
+	want := map[string]any{"udp|0.0.0.0|5353": 5353, "udp|0.0.0.0|ephemeral|avahi-daemon": nil, "tcp|0.0.0.0|40000": 40000}
+	if fmt.Sprint(first) != fmt.Sprint(want) || fmt.Sprint(second) != fmt.Sprint(want) {
+		t.Fatalf("listeners before = %v, after = %v", first, second)
+	}
+	other := before + "\n" + `udp UNCONN 0 0 0.0.0.0:50900 0.0.0.0:* users:(("rogue",pid=920,fd=4))`
+	if _, ok := ids(other)["udp|0.0.0.0|ephemeral|rogue"]; !ok {
+		t.Fatal("a new process on an ephemeral UDP port is not reported")
 	}
 }
 

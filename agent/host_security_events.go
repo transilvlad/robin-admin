@@ -669,7 +669,8 @@ func runHostSecurity(ctx context.Context, client *http.Client, c config, s state
 		case <-ctx.Done():
 			return
 		case <-snapshotDelay.C:
-			collection, cancel := context.WithTimeout(ctx, 20*time.Second*securityTimeoutScale())
+			// Room for the 12 s APT simulation plus the integrity scan after it.
+			collection, cancel := context.WithTimeout(ctx, 30*time.Second*securityTimeoutScale())
 			sections := collectSecuritySnapshot(collection, cfg)
 			cancel()
 			raw, _ := json.Marshal(sections)

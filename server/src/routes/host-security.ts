@@ -103,7 +103,7 @@ const fieldValidators = {
   systemd: { unit: text, state: text },
   listeners: {
     protocol: (v: unknown) => enums(v, ['tcp', 'udp']), address: text,
-    port: (v: unknown) => integer(v, 1, 65_535), process: (v: unknown) => nullable(v, masked),
+    port: (v: unknown) => nullable(v, value => integer(value, 1, 65_535)), process: (v: unknown) => nullable(v, masked),
   },
   firewall: {
     backend: (v: unknown) => enums(v, ['nftables', 'iptables', 'ufw', 'unknown']),

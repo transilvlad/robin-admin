@@ -23,10 +23,10 @@ live in `contracts/host-security-v1.ts`.
 | `privilegedGroups` | Group and members |
 | `sudoers` | File, sanitized rule and whether it grants NOPASSWD |
 | `cron` | File, SHA256 checksum and line count |
-| `systemd` | Unit name and state |
-| `listeners` | Protocol, non-loopback address, port and process name |
+| `systemd` | Unit name and state. Snap revision mounts (`snap-<name>-<revision>.mount`) are skipped, because every snap refresh renames them |
+| `listeners` | Protocol, non-loopback address, port and process name. UDP sockets on kernel-assigned ports in the ephemeral range become one item per address and process with a null port, so restarts do not show as drift |
 | `firewall` | Backend and default inbound policy of accept, drop or unknown |
-| `patching` | Counts of pending and security upgrades, reboot status and its first observed time, kernel and OS |
+| `patching` | Counts of pending and security upgrades, reboot status and its first observed time, kernel and OS. The APT simulation may take 12 seconds within the 30-second snapshot deadline; `ROBIN_AGENT_HOST_SECURITY_TIMEOUT_SCALE` multiplies both |
 | `integrity` | Absolute file path and SHA256 checksum, with a section root hash |
 
 The agent sorts items and hashes the serialized sections. Observation time

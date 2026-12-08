@@ -62,7 +62,7 @@ export function hostSecurityDriftSignals(diff: HostSecurityDiff): Signal[] {
       case 'listeners':
         if (item.change === 'added') {
           type = 'host_network';
-          summary = `New ${item.after?.protocol} listener on ${item.after?.address}:${item.after?.port}`;
+          summary = `New ${item.after?.protocol} listener on ${item.after?.address}:${item.after?.port ?? `ephemeral ports (${item.after?.process ?? 'unknown process'})`}`;
         }
         break;
       case 'firewall':
