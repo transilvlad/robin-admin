@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { beaconApi } from '../../api/client';
 import { Button } from '../ui/Button';
 import type { BeaconDownloadInfo } from '../../types/beacon';
+import { appUrl } from '../../utils/basePath';
 
 type DownloadTarget = {
   platform: 'windows' | 'darwin' | 'linux';
@@ -46,7 +47,8 @@ export function BeaconDownloads() {
   const info = downloadInfo.data;
   const downloadUrl = info ? releaseAssetUrl(info, target.asset) : null;
   const checksumUrl = info ? releaseAssetUrl(info, 'SHA256SUMS.beacon') : null;
-  const serverUrl = window.location.origin;
+  // Beacon appends its paths to this URL, so it must include the base path.
+  const serverUrl = appUrl(window.location.origin, import.meta.env.BASE_URL);
 
   async function copyServerUrl() {
     try {

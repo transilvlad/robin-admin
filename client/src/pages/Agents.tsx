@@ -8,7 +8,7 @@ import { Button } from '../components/ui/Button';
 import { Spinner } from '../components/ui/Spinner';
 import { PageHeader } from '../components/ui/PageHeader';
 import { appIcons } from '../constants/appIcons';
-import { normalizeBasePath } from '../utils/basePath';
+import { appUrl } from '../utils/basePath';
 import { useConfirm } from '../context/ConfirmContext';
 import type { AgentServiceResponsibility, CreatedFleetAgent, FleetAgent, FleetAgentStatus, FleetService } from '../types';
 
@@ -52,8 +52,8 @@ interface AgentDeployConfig {
 }
 
 export function agentDeploymentTarget(origin: string, basePath: string): { url: string; insecure: boolean } {
-  const url = new URL(normalizeBasePath(basePath), origin);
-  return { url: url.href.replace(/\/$/, ''), insecure: ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) };
+  const url = appUrl(origin, basePath);
+  return { url, insecure: ['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname) };
 }
 
 function buildInstallSnippet(method: DeployMethod, baseUrl: string, id: string, token: string, insecure: boolean, deploy: AgentDeployConfig): string {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeBasePath, prefixAppPath } from './basePath';
+import { appUrl, normalizeBasePath, prefixAppPath } from './basePath';
 
 describe('base path helpers', () => {
+  it('builds the app URL with its deployment base and no trailing slash', () => {
+    expect(appUrl('https://robin.example.test', '/admin/')).toBe('https://robin.example.test/admin');
+    expect(appUrl('https://robin.example.test', '/admin')).toBe('https://robin.example.test/admin');
+    expect(appUrl('https://robin.example.test', '/')).toBe('https://robin.example.test');
+  });
+
   it('normalizes root and path-prefixed deployment bases', () => {
     expect(normalizeBasePath()).toBe('/');
     expect(normalizeBasePath('/admin')).toBe('/admin/');
