@@ -594,63 +594,81 @@ func (ui *trayUI) wakeAlertsLocked() {
 	}
 }
 
+// pollAlerts keeps one event long-poll open while alerts are on. Failures
+// back off up to a minute.
 func (ui *trayUI) pollAlerts() {
 	defer ui.wg.Done()
-	timer := time.NewTimer(time.Minute)
-	defer timer.Stop()
+	var backoff time.Duration
 	for {
+		started := time.Now()
+		ran, err := ui.checkAlerts()
+		pause := time.Duration(-1) // until woken
+		switch {
+		case ran && err != nil:
+			backoff = min(max(2*backoff, 5*time.Second), time.Minute)
+			pause = backoff
+		case ran:
+			backoff = 0
+			// The server answers at once when alerts are waiting; never loop faster than this.
+			pause = max(0, 2*time.Second-time.Since(started))
+		}
+		var timer *time.Timer
+		var fired <-chan time.Time
+		if pause >= 0 {
+			timer = time.NewTimer(pause)
+			fired = timer.C
+		}
 		select {
 		case <-ui.ctx.Done():
-			return
 		case <-ui.alertsWake:
-		case <-timer.C:
+		case <-fired:
 		}
-		ui.checkAlerts()
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
+		if timer != nil {
+			timer.Stop()
 		}
-		timer.Reset(time.Minute)
+		if ui.ctx.Err() != nil {
+			return
+		}
 	}
 }
 
-func (ui *trayUI) checkAlerts() {
+// checkAlerts runs one long-poll; ran is false when alerts are off.
+func (ui *trayUI) checkAlerts() (ran bool, err error) {
 	ui.mu.Lock()
 	state, parent := ui.latest, ui.alertsContext
 	ready := ui.alertsEnabled && !ui.closing && state.SignedIn && state.Sync.AlertsAvailable
 	ui.mu.Unlock()
 	if !ready {
-		return
+		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	defer cancel()
 	cursor, err := ui.store.AlertCursor(state.DeviceID)
-	var feed api.AlertFeed
+	var events api.Events
 	if err == nil {
-		feed, err = ui.client.Alerts(ctx, state.DeviceID, cursor)
+		events, err = ui.client.Events(ctx, state.DeviceID, cursor)
 	}
-	if err == nil {
+	if err == nil && events.Alerts != nil {
 		ui.mu.Lock()
 		current := parent.Err() == nil && !ui.closing && ui.latest.SignedIn && ui.latest.DeviceID == state.DeviceID
 		ui.mu.Unlock()
 		if !current {
-			return
+			return true, nil
 		}
-		err = ui.deliverAlertFeed(parent, state.DeviceID, feed)
+		err = ui.deliverAlertFeed(parent, state.DeviceID, *events.Alerts)
 	}
 	ui.mu.Lock()
 	defer ui.mu.Unlock()
 	if parent.Err() != nil || ui.closing || ui.latest.DeviceID != state.DeviceID {
-		return
+		return true, nil
 	}
 	if err != nil {
 		ui.alertError = err.Error()
 		log.Printf("Robin Admin alerts: %v", err)
-		return
+		return true, err
 	}
 	ui.alertError = ""
+	return true, nil
 }
 
 type notificationSettingsError interface {

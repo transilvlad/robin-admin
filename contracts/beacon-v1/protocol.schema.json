@@ -104,6 +104,48 @@
           ]
         }
       }
+    },
+    "eventsResponse": {
+      "type": "object",
+      "required": ["success", "data"],
+      "properties": {
+        "success": { "const": true },
+        "data": {
+          "type": "object",
+          "required": ["alerts"],
+          "properties": {
+            "alerts": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["cursor", "total", "items"],
+                  "properties": {
+                    "cursor": { "type": "integer", "minimum": 0 },
+                    "total": { "type": "integer", "minimum": 0 },
+                    "items": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "required": ["id", "eventKind", "alertType", "title", "body", "createdAt"],
+                        "properties": {
+                          "id": { "type": "integer" },
+                          "eventKind": { "type": "string" },
+                          "alertType": { "type": "string" },
+                          "title": { "type": "string" },
+                          "body": { "type": "string" },
+                          "createdAt": { "type": "string", "format": "date-time" }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
     }
   }
 }

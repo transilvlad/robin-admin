@@ -50,13 +50,13 @@ Beacon offers to open the relevant Windows settings.
 Administrators also see **Robin Admin alerts** in the tray once an
 administrator has added a **Robin Beacon** destination under
 **Administration → Alerts** (see [Service alerts](alerting.md#robin-beacon)).
-When enabled, Beacon checks for new alerts every minute and shows failures,
+When enabled, Beacon keeps one waiting request open and shows failures,
 recoveries, and test alerts, independently of **Desktop notifications**. If
 more than three alerts arrived while the device was offline or Beacon was not
 running, it shows one summary with the latest alert instead. Enabling the
 setting starts from current alerts rather than replaying older ones. The item
-is hidden for users without the admin role, and the server rejects their
-devices' alert requests.
+is hidden for users without the admin role, and the server sends their
+devices no alerts.
 
 **Quit** does not revoke the device or invalidate its address; the existing
 lease expires normally. **Sign out** first revokes the device and immediately

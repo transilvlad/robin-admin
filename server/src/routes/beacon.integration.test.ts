@@ -247,12 +247,17 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     const viewer = await enroll(owner.id, 'Viewer alerts');
     const admin = await enroll(operator.id, 'Admin alerts');
     const as = (token: string) => ({ Authorization: `Bearer ${token}` });
-    const feed = (after?: number | string) => send(`/api/beacon/alerts${after === undefined ? '' : `?after=${after}`}`,
-      'GET', undefined, as(admin.token));
+    const events = (token: string, after?: number | string, wait = 0) => send(
+      `/api/beacon/events?wait=${wait}${after === undefined ? '' : `&alertsAfter=${after}`}`, 'GET', undefined, as(token));
+    const feed = async (after?: number | string) => {
+      const res = await events(admin.token, after);
+      return { status: res.status, body: { data: res.body.data?.alerts && { ...res.body.data.alerts, alerts: res.body.data.alerts.items } } };
+    };
     expect((await send('/api/beacon/heartbeat', 'POST', {}, as(viewer.token))).body.data.alertsAvailable).toBe(false);
     expect((await send('/api/beacon/heartbeat', 'POST', {}, as(admin.token))).body.data.alertsAvailable).toBe(true);
-    expect((await send('/api/beacon/alerts', 'GET', undefined, as(viewer.token))).status).toBe(403);
+    expect((await events(viewer.token)).body.data).toEqual({ alerts: null });
     expect((await feed('-1')).status).toBe(400);
+    expect((await events(admin.token, undefined, 'x')).status).toBe(400);
 
     const webhook = await createAlertWebhook({ name: 'Robin Beacon', adapter: 'beacon', webhookUrl: 'robin-beacon', enabled: true });
     const deliver = async (eventKind: 'failure' | 'repeat' | 'recovery', summary: string, status = 'accepted') => {
@@ -286,7 +291,21 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
       'Robin Admin recovery: Queue recovered',
     ]);
     expect((await feed(999999999999)).body.data).toMatchObject({ cursor: second.body.data.cursor, total: 0 });
-  });
+
+    // A waiting request returns as soon as an alert is accepted.
+    const started = Date.now();
+    const waiting = events(admin.token, second.body.data.cursor, 20);
+    setTimeout(() => void deliver('failure', 'Disk full'), 300);
+    const woken = await waiting;
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(woken.body.data.alerts.items.map((alert: { body: string }) => alert.body)).toEqual(['Disk full']);
+
+    // With nothing new, the request waits and returns an empty feed.
+    const quiet = Date.now();
+    const empty = await events(admin.token, woken.body.data.alerts.cursor, 3);
+    expect(Date.now() - quiet).toBeGreaterThanOrEqual(2_500);
+    expect(empty.body.data.alerts).toMatchObject({ cursor: woken.body.data.alerts.cursor, total: 0, items: [] });
+  }, 30_000);
 
   it('limits how many active devices one user can enroll', async () => {
     const user = operator;

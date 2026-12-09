@@ -2,6 +2,7 @@ import { operationsPolicy } from '../operations-settings.js';
 import { completeAlertDelivery, claimDueAlertDeliveries, expireStaleAlertDeliveries, getAlertWebhook, type ClaimedAlertDelivery } from '../../db/queries/alerts.js';
 import { logger } from '../../logger.js';
 import { runBackgroundTask } from '../background-tasks.js';
+import { wakeBeaconEventPolls } from '../beacon-events.js';
 import { validateOutboundUrl } from '../../middleware/security.js';
 import { sendAlertWebhook } from './webhook-transport.js';
 import { sendSentryAlert, sentryDeliveryUrl } from './sentry.js';
@@ -130,6 +131,7 @@ export async function processAlertDelivery(delivery: ClaimedAlertDelivery): Prom
   // Beacon devices pull accepted deliveries from the alert feed, so no outbound send is needed.
   if (delivery.adapter === 'beacon') {
     await completeAlertDelivery({ id: delivery.id, claimToken: delivery.claimToken, status: 'accepted' });
+    wakeBeaconEventPolls();
     return;
   }
 

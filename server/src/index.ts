@@ -37,6 +37,7 @@ import { logger } from './logger.js';
 import { createShutdownHandler } from './services/shutdown.js';
 import { stopBackgroundTasks, drainBackgroundTasks, runBackgroundTask } from './services/background-tasks.js';
 import { stopAgentCommandPolls } from './services/agent-commands.js';
+import { stopBeaconEventPolls } from './services/beacon-events.js';
 import { testConnection, closePool } from './db/connection.js';
 import { initializeSchema } from './db/schema.js';
 import { getConfig, startReportingMaintenanceScheduler, stopReportingMaintenanceScheduler } from './db/queries/config.js';
@@ -529,6 +530,7 @@ const shutdown = createShutdownHandler({
       httpServer.close(error => error ? reject(error) : resolve());
     });
     stopAgentCommandPolls();
+    stopBeaconEventPolls();
     return closed;
   },
   stopJobs: async () => {

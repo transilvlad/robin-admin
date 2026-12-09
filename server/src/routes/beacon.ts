@@ -11,8 +11,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
 import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
-import { listBeaconAlertFeed } from '../db/queries/alerts.js';
-import { buildBeaconAlert } from '../services/alerts/channels.js';
+import { MAX_EVENT_WAIT_SECONDS, pollBeaconEvents } from '../services/beacon-events.js';
 import { beaconReleaseVersion } from '../services/beacon-release.js';
 
 export const beaconRoutes = Router();
@@ -112,13 +111,19 @@ const heartbeatLimiter = rateLimit({
   keyGenerator: (_req, res) => `beacon:${authenticatedDevice(res).id}`,
   handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon heartbeats' }),
 });
-const alertsLimiter = rateLimit({
-  windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
-  keyGenerator: (_req, res) => `beacon-alerts:${authenticatedDevice(res).id}`,
-  handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon alert requests' }),
+const eventsLimiter = rateLimit({
+  windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (_req, res) => `beacon-events:${authenticatedDevice(res).id}`,
+  handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon event requests' }),
 });
 
 const alertsAvailable = (device: BeaconDevice) => device.adminRole === 'admin';
+
+function waitSeconds(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== 'string' || !/^\d{1,2}$/.test(value)) return fail(400, 'Invalid wait');
+  return Math.min(Number(value), MAX_EVENT_WAIT_SECONDS);
+}
 
 function feedCursor(value: unknown): number | null {
   if (value === undefined) return null;
@@ -198,25 +203,16 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
   });
 }));
 
-beaconRoutes.get('/alerts', requireDevice(), alertsLimiter, route(async (req, res) => {
+// Long-poll: waits up to `wait` seconds (at most 25) for new events.
+beaconRoutes.get('/events', requireDevice(), eventsLimiter, route(async (req, res) => {
   const device = authenticatedDevice(res);
-  if (!alertsAvailable(device)) return fail(403, 'Robin Admin alerts require the admin role');
-  const feed = await listBeaconAlertFeed(feedCursor(req.query.after));
+  const after = feedCursor(req.query.alertsAfter);
+  const poll = pollBeaconEvents({ id: device.id, alerts: alertsAvailable(device) }, after, waitSeconds(req.query.wait) * 1000);
+  res.on('close', poll.cancel);
+  const events = await poll.events;
+  if (res.writableEnded || res.destroyed) return;
   res.setHeader('Cache-Control', 'no-store');
-  res.json({
-    success: true,
-    data: {
-      cursor: feed.cursor,
-      total: feed.total,
-      alerts: feed.alerts.map((alert) => ({
-        id: alert.id,
-        eventKind: alert.eventKind,
-        alertType: alert.alertType,
-        ...buildBeaconAlert(alert),
-        createdAt: alert.createdAt,
-      })),
-    },
-  });
+  res.json({ success: true, data: events });
 }));
 
 beaconRoutes.get('/status', requireDevice(), route(async (_req, res) => {

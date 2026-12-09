@@ -65,6 +65,7 @@ by Beacon device endpoints, not general API routes. Message schemas live in
 | POST | `/beacon/token` | Exchange a one-time code and PKCE verifier |
 | POST | `/beacon/heartbeat` | Device token; register the server-observed address and renew its lease |
 | GET | `/beacon/status` | Device token; read the device and its leases |
+| GET | `/beacon/events` | Device token; wait up to `wait` seconds (at most 25) for new alerts after `alertsAfter` |
 | DELETE | `/beacon/session` | Device token; revoke the device and expire its addresses |
 | GET | `/profile/beacon-devices` | Browser session; list the user's devices |
 | DELETE | `/profile/beacon-devices/:id` | Browser session; revoke the user's device |

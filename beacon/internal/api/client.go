@@ -82,8 +82,17 @@ type Alert struct {
 type AlertFeed struct {
 	Cursor int64   `json:"cursor"`
 	Total  int     `json:"total"`
-	Alerts []Alert `json:"alerts"`
+	Alerts []Alert `json:"items"`
 }
+
+// Events is one answer from the event long-poll. Alerts is nil when the
+// signed-in user can't receive Robin Admin alerts.
+type Events struct {
+	Alerts *AlertFeed `json:"alerts"`
+}
+
+// EventsWaitSeconds keeps each long-poll inside the client's 30-second timeout.
+const EventsWaitSeconds = 20
 
 // ParseServerURL permits cleartext only for a local development server.
 func ParseServerURL(raw string) (*url.URL, error) {
@@ -182,15 +191,16 @@ func (c *Client) Revoke(ctx context.Context) error {
 	return c.request(ctx, 0, http.MethodDelete, "/api/beacon/session", nil, nil)
 }
 
-// Alerts starts a new feed at the server's current position when after is nil.
-func (c *Client) Alerts(ctx context.Context, after *int64) (AlertFeed, error) {
-	var result AlertFeed
-	params := url.Values{}
-	if after != nil {
-		params.Set("after", strconv.FormatInt(*after, 10))
+// Events waits up to EventsWaitSeconds for new events. The alert feed starts
+// at the server's current position when alertsAfter is nil.
+func (c *Client) Events(ctx context.Context, alertsAfter *int64) (Events, error) {
+	var result Events
+	params := url.Values{"wait": {strconv.Itoa(EventsWaitSeconds)}}
+	if alertsAfter != nil {
+		params.Set("alertsAfter", strconv.FormatInt(*alertsAfter, 10))
 	}
-	err := c.requestURL(ctx, 0, http.MethodGet, c.WebURL("/api/beacon/alerts", params), nil, &result)
-	if err == nil && (result.Cursor < 0 || result.Total < len(result.Alerts)) {
+	err := c.requestURL(ctx, 0, http.MethodGet, c.WebURL("/api/beacon/events", params), nil, &result)
+	if err == nil && result.Alerts != nil && (result.Alerts.Cursor < 0 || result.Alerts.Total < len(result.Alerts.Alerts)) {
 		err = errors.New("server returned an invalid alert feed")
 	}
 	return result, err

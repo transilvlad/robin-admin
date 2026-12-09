@@ -18,6 +18,7 @@
 
 import type { FleetService } from '../db/queries/fleet-services.js';
 import { operationsPolicy } from './operations-settings.js';
+import { LongPoll } from './long-poll.js';
 import {
   acknowledgeAgentCommands,
   agentRecentlyAdvertisedAction,
@@ -69,8 +70,7 @@ export interface AgentCommand {
 interface AgentPoller {
   actions: Set<string>;
   lastPollAt: number;
-  cancelOpenPoll: (() => void) | null;
-  wakeOpenPoll: (() => void) | null;
+  openPoll: LongPoll | null;
 }
 
 // An agent counts as connected while it has polled within this window. Agents
@@ -85,7 +85,7 @@ let stopping = false;
 /** End idle long-polls before the HTTP listener drains on shutdown. */
 export function stopAgentCommandPolls(): void {
   stopping = true;
-  for (const poller of pollers.values()) poller.cancelOpenPoll?.();
+  for (const poller of pollers.values()) poller.openPoll?.cancel();
 }
 
 function isAction(value: string): value is AgentCommandAction {
@@ -106,23 +106,8 @@ function toAgentCommand(record: AgentCommandRecord): AgentCommand {
   };
 }
 
-function delay(ms: number, wake: (resume: () => void) => void): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    wake(() => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-}
-
 function wakePoller(agentId: string): void {
-  const poller = pollers.get(agentId);
-  const wake = poller?.wakeOpenPoll;
-  if (wake) {
-    poller.wakeOpenPoll = null;
-    wake();
-  }
+  pollers.get(agentId)?.openPoll?.wake();
 }
 
 /**
@@ -143,14 +128,13 @@ export function agentSupports(agentId: string | null, action: AgentCommandAction
 
 async function waitForCommandResult(command: AgentCommandRecord, timeoutMs: number): Promise<string> {
   const timeoutMessage = `Agent ${command.agentId} did not answer ${command.action} within ${Math.round(timeoutMs / 1000)}s`;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  const done = await new LongPoll(250).wait(timeoutMs, async () => {
     const current = await getAgentCommand(command.id);
     if (!current) {
       throw new Error(`${command.action} was not found`);
     }
     if (current.status === 'succeeded') {
-      return current.resultOutput ?? '';
+      return { output: current.resultOutput ?? '' };
     }
     if (current.status === 'failed') {
       throw new Error(current.resultError?.trim() || `${command.action} failed`);
@@ -158,8 +142,9 @@ async function waitForCommandResult(command: AgentCommandRecord, timeoutMs: numb
     if (current.status === 'expired') {
       throw new Error(current.resultError?.trim() || timeoutMessage);
     }
-    await new Promise((resolve) => setTimeout(resolve, Math.min(250, Math.max(1, deadline - Date.now()))));
-  }
+    return null;
+  });
+  if (done) return done.output;
   const expired = await markAgentCommandExpired(command.id, timeoutMessage);
   // A result can be recorded between our last read and the conditional expiry.
   const final = expired ?? await getAgentCommand(command.id);
@@ -202,63 +187,37 @@ export function pollAgentCommands(
   acked: string[],
 ): { commands: Promise<AgentCommand[]>; cancel: () => void } {
   if (stopping) return { commands: Promise.resolve([]), cancel: () => undefined };
-  const poller = pollers.get(agentId) ?? { actions: new Set<string>(), lastPollAt: 0, cancelOpenPoll: null, wakeOpenPoll: null };
-  poller.cancelOpenPoll?.();
+  const poller = pollers.get(agentId) ?? { actions: new Set<string>(), lastPollAt: 0, openPoll: null };
+  poller.openPoll?.cancel();
   poller.actions = new Set(actions.filter(isAction));
   poller.lastPollAt = Date.now();
-  poller.cancelOpenPoll = null;
-  poller.wakeOpenPoll = null;
+  const poll = new LongPoll(POLL_SLEEP_MS);
+  poller.openPoll = poll;
   pollers.set(agentId, poller);
 
-  let cancelled = false;
   const validActions = [...poller.actions];
   const validAcked = normalizeCommandIds(acked);
-  let wakeCurrent: (() => void) | null = null;
-  function cancel(): void {
-    cancelled = true;
-    const wake = wakeCurrent;
-    wakeCurrent = null;
-    if (wake) wake();
-  }
-
   const commands = (async (): Promise<AgentCommand[]> => {
     try {
       await acknowledgeAgentCommands(agentId, validAcked);
       await requeueUnackedSentCommands(agentId, validAcked);
-      const deadline = Date.now() + waitMs;
-      while (!cancelled && Date.now() < deadline) {
+      const leased = await poll.wait(waitMs, async () => {
         poller.lastPollAt = Date.now();
         await expireDueAgentCommands();
         const policy = operationsPolicy();
-        const leased = await leaseQueuedAgentCommands(agentId, validActions, policy.fleetCommandLeaseMs, policy.fleetCommandBatchSize);
-        if (leased.length > 0) {
-          return leased.map(toAgentCommand);
-        }
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) break;
-        await delay(Math.min(POLL_SLEEP_MS, remainingMs), (wake) => {
-          wakeCurrent = wake;
-          poller.wakeOpenPoll = wake;
-        });
-        if (poller.wakeOpenPoll === wakeCurrent) {
-          poller.wakeOpenPoll = null;
-        }
-      }
-      return [];
+        const batch = await leaseQueuedAgentCommands(agentId, validActions, policy.fleetCommandLeaseMs, policy.fleetCommandBatchSize);
+        return batch.length > 0 ? batch.map(toAgentCommand) : null;
+      });
+      return leased ?? [];
     } finally {
-      if (poller.cancelOpenPoll === cancel) {
-        poller.cancelOpenPoll = null;
-      }
-      if (poller.wakeOpenPoll === wakeCurrent) {
-        poller.wakeOpenPoll = null;
+      if (poller.openPoll === poll) {
+        poller.openPoll = null;
       }
       poller.lastPollAt = Date.now();
     }
   })();
 
-  poller.cancelOpenPoll = cancel;
-
-  return { commands, cancel };
+  return { commands, cancel: () => poll.cancel() };
 }
 
 /** Put commands back when the poll that took them disconnected before delivery. */
@@ -281,7 +240,7 @@ export async function completeAgentCommand(
 export function resetAgentCommandsForTests(): void {
   stopping = false;
   for (const poller of pollers.values()) {
-    poller.cancelOpenPoll?.();
+    poller.openPoll?.cancel();
   }
   pollers.clear();
 }

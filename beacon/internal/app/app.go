@@ -153,15 +153,15 @@ func (a *App) UpdateNow(ctx context.Context) error {
 	return active.UpdateNow(ctx)
 }
 
-// Alerts reads the Robin Admin alert feed for the signed-in device.
-func (a *App) Alerts(ctx context.Context, deviceID string, after *int64) (api.AlertFeed, error) {
+// Events waits for new events for the signed-in device.
+func (a *App) Events(ctx context.Context, deviceID string, alertsAfter *int64) (api.Events, error) {
 	a.mu.RLock()
 	client, current := a.client, a.state.DeviceID
 	a.mu.RUnlock()
 	if client == nil || current != deviceID {
-		return api.AlertFeed{}, errors.New("sign in before reading alerts")
+		return api.Events{}, errors.New("sign in before reading events")
 	}
-	return client.Alerts(ctx, after)
+	return client.Events(ctx, alertsAfter)
 }
 
 func (a *App) SignOut(ctx context.Context) error {

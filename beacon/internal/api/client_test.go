@@ -73,31 +73,31 @@ func TestHeartbeatValidatesResponse(t *testing.T) {
 	}
 }
 
-func TestAlertsSendsCursorUnderBasePath(t *testing.T) {
+func TestEventsSendsCursorUnderBasePath(t *testing.T) {
 	var queries []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/admin/api/beacon/alerts" || r.Method != http.MethodGet {
+		if r.URL.Path != "/admin/api/beacon/events" || r.Method != http.MethodGet {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		}
 		queries = append(queries, r.URL.RawQuery)
-		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{
-			"cursor": 12, "total": 1, "alerts": []map[string]any{{"id": 12, "title": "Robin Admin alert", "body": "Mail down"}},
-		}})
+		json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"alerts": map[string]any{
+			"cursor": 12, "total": 1, "items": []map[string]any{{"id": 12, "title": "Robin Admin alert", "body": "Mail down"}},
+		}}})
 	}))
 	defer server.Close()
 	client, err := New(server.URL+"/admin", "rbn_test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Alerts(context.Background(), nil); err != nil {
+	if _, err := client.Events(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	after := int64(7)
-	feed, err := client.Alerts(context.Background(), &after)
-	if err != nil || feed.Cursor != 12 || len(feed.Alerts) != 1 || feed.Alerts[0].Body != "Mail down" {
-		t.Fatalf("unexpected feed %+v: %v", feed, err)
+	events, err := client.Events(context.Background(), &after)
+	if err != nil || events.Alerts == nil || events.Alerts.Cursor != 12 || len(events.Alerts.Alerts) != 1 || events.Alerts.Alerts[0].Body != "Mail down" {
+		t.Fatalf("unexpected events %+v: %v", events, err)
 	}
-	if len(queries) != 2 || queries[0] != "" || queries[1] != "after=7" {
+	if len(queries) != 2 || queries[0] != "wait=20" || queries[1] != "alertsAfter=7&wait=20" {
 		t.Fatalf("unexpected cursors %q", queries)
 	}
 }
