@@ -26,6 +26,7 @@ import { logger } from '../logger.js';
 import { routeParam } from './params.js';
 import { invalidateFleetCapabilities } from '../services/service-capabilities.js';
 import { operationsPolicy } from '../services/operations-settings.js';
+import { parseSshGateState, sshAccessManifest, SshAccessError } from '../services/ssh-access.js';
 import rateLimit from 'express-rate-limit';
 import {
   getMonitoringProbeManifest,
@@ -49,6 +50,13 @@ const router = Router();
 const probeManifestLimiter = rateLimit({
   windowMs: 60_000,
   limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: req => req.fleetAgentId ?? 'unresolved-agent',
+});
+const sshAccessLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 30,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: req => req.fleetAgentId ?? 'unresolved-agent',
@@ -306,6 +314,7 @@ async function requireFleetAgentCredential(req: Request, res: Response, next: Ne
 router.post('/heartbeat', requireFleetAgentCredential, async (req: Request, res: Response) => {
   try {
     const body = isRecord(req.body) ? req.body : {};
+    const sshGate = parseSshGateState(body.sshGate);
     const agent = await recordFleetAgentHeartbeat(req.fleetAgentId!, {
       agentVersion: typeof body.agentVersion === 'string' ? body.agentVersion : null,
       hostname: typeof body.hostname === 'string' ? body.hostname : null,
@@ -313,6 +322,7 @@ router.post('/heartbeat', requireFleetAgentCredential, async (req: Request, res:
       arch: typeof body.arch === 'string' ? body.arch : null,
       discovered: body.discovered,
       services: body.services,
+      sshGate,
     });
     const clientTime = typeof body.clientTime === 'string' && !Number.isNaN(Date.parse(body.clientTime))
       ? new Date(body.clientTime)
@@ -324,10 +334,37 @@ router.post('/heartbeat', requireFleetAgentCredential, async (req: Request, res:
       protocolVersion: probeProtocolVersion,
       clientTime,
     });
-    res.json({ success: true, data: { heartbeatIntervalSecs: 30, agentStatus: agent?.status ?? 'online', probeEnabled } });
+    // A list that can't be built gets an ETag that never matches, so the agent fetches the error and stops enforcing.
+    const sshAccessEtag = sshGate?.enabled
+      ? await sshAccessManifest(req.fleetAgentId!, sshGate).then(manifest => manifest.etag, () => '"unavailable"')
+      : undefined;
+    res.json({ success: true, data: { heartbeatIntervalSecs: 30, agentStatus: agent?.status ?? 'online', probeEnabled, sshAccessEtag } });
   } catch (error) {
     logger.error('Fleet agent heartbeat failed', { error: (error as Error).message });
     res.status(500).json({ success: false, error: 'Heartbeat failed' });
+  }
+});
+
+// GET /api/fleet/agent/ssh-access — the networks this host's SSH gate admits.
+router.get('/ssh-access', requireFleetAgentCredential, sshAccessLimiter, async (req: Request, res: Response) => {
+  try {
+    const { etag, entries } = await sshAccessManifest(req.fleetAgentId!);
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, no-cache, no-store');
+    const ifNoneMatch = req.headers['if-none-match'];
+    if (typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some(value => value.trim() === etag)) {
+      res.status(304).end();
+      return;
+    }
+    // Expiries are absolute; the agent converts them using serverTime, not its own clock.
+    res.json({ success: true, data: { serverTime: new Date().toISOString(), entries } });
+  } catch (error) {
+    if (error instanceof SshAccessError) {
+      res.status(error.status).json({ success: false, error: error.message });
+      return;
+    }
+    logger.error('Failed to build SSH access list', { error: (error as Error).message });
+    res.status(500).json({ success: false, error: 'Failed to build SSH access list' });
   }
 });
 

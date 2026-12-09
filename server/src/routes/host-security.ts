@@ -8,7 +8,7 @@ import { fleetAgentCredentialMatches } from '../db/queries/fleet-agents.js';
 import { enqueueLogsBatch } from '../db/queries/logs-spool.js';
 import { getCurrentAdmin, requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
-import { getTrustedClientIp } from '../middleware/security.js';
+import { getTrustedClientIp, normalizeIpNetwork } from '../middleware/security.js';
 import { fleetLogRows } from '../services/logs-store.js';
 import {
   acceptHostSecuritySnapshot, applyHostSecurityApproval, diffHostSecurity, getHostSecurityState, HostSecurityError,
@@ -473,16 +473,11 @@ const addressColumns = `id::text, network::text, label, expires_at AS "expiresAt
 
 function addressInput(raw: unknown) {
   const input = record(raw);
-  const value = text(input.network, 64);
-  const [address, prefix, extra] = value.split('/');
-  const family = isIP(address);
-  const max = family === 4 ? 32 : 128;
-  if (!family || address.includes('%') || extra !== undefined || (prefix !== undefined && (!/^\d{1,3}$/.test(prefix) || Number(prefix) > max))) {
-    return fail('Known address must be an IP address or CIDR');
-  }
+  const network = normalizeIpNetwork(text(input.network, 64));
+  if (!network) return fail('Known address must be an IP address or CIDR');
   const label = masked(input.label).trim();
   if (!label || label.length > 128) return fail('An address label is required');
-  return [`${address}/${prefix ?? max}`, label, input.expiresAt == null ? null : timestamp(input.expiresAt)];
+  return [network, label, input.expiresAt == null ? null : timestamp(input.expiresAt)];
 }
 
 hostSecurityRoutes.get('/known-addresses', (req, res, next) => handle(async () => {

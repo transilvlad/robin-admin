@@ -10,6 +10,8 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { appIcons } from '../constants/appIcons';
 import { appUrl } from '../utils/basePath';
 import { useConfirm } from '../context/ConfirmContext';
+import { AgentLabelsDialog } from '../components/fleet/AgentLabelsDialog';
+import { labelList } from '../utils/labels';
 import type { AgentServiceResponsibility, CreatedFleetAgent, FleetAgent, FleetAgentStatus, FleetService } from '../types';
 
 const STATUS_STYLES: Record<FleetAgentStatus, string> = {
@@ -161,6 +163,7 @@ export function AgentsPage() {
   const [configAssignId, setConfigAssignId] = useState('');
   const [svcBusy, setSvcBusy] = useState(false);
   const [deployConfig, setDeployConfig] = useState<AgentDeployConfig | null>(null);
+  const [labeling, setLabeling] = useState<FleetAgent | null>(null);
 
   const loadServices = useCallback(async (agent: FleetAgent) => {
     setSvcBusy(true);
@@ -441,6 +444,13 @@ export function AgentsPage() {
                     <td className="px-3 py-2">
                       <div className="font-medium">{agent.name}</div>
                       <div className="font-mono text-xs text-gray-400">{agent.agentId.slice(0, 12)}{agent.agentVersion ? ` · v${agent.agentVersion}` : ''}</div>
+                      {labelList(agent.labels).length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {labelList(agent.labels).map(label => (
+                            <span key={label} className="rounded-sm bg-gray-100 px-1.5 py-0.5 font-mono text-xs dark:bg-robin-gray-700">{label}</span>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <span className={`inline-block rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLES[agent.status]}`}>{agent.status}</span>
@@ -464,6 +474,7 @@ export function AgentsPage() {
                     <td className="px-3 py-2 text-right">
                       <div className="flex justify-end gap-2">
                         <Button size="sm" variant="secondary" onClick={() => openManage(agent)}>Services</Button>
+                        <Button size="sm" variant="secondary" onClick={() => setLabeling(agent)}>Labels</Button>
                         <Button
                           size="sm"
                           variant="secondary"
@@ -484,6 +495,13 @@ export function AgentsPage() {
           </div>
         )}
       </div>
+
+      {labeling && (
+        <AgentLabelsDialog agent={labeling} onClose={() => setLabeling(null)} onSaved={updated => {
+          setAgents(previous => previous.map(item => item.agentId === updated.agentId ? updated : item));
+          setLabeling(null);
+        }} />
+      )}
 
       {managing && (
         <div className="card border-robin-orange/40 p-4">

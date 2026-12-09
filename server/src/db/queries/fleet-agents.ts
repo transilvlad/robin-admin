@@ -7,6 +7,7 @@ import {
   ENCRYPTION_KEY_VERSION,
   storedSecretMatches,
 } from './secret-crypto.js';
+import type { SshGateState } from '../../services/ssh-access.js';
 
 export const AGENT_ENROLLMENT_TOKEN_SECRET = 'enrollment_token';
 export const AGENT_CREDENTIAL_SECRET = 'agent_credential';
@@ -174,7 +175,7 @@ export interface CreatedFleetAgent {
 
 export async function createFleetAgent(input: {
   name: string;
-  labels?: Record<string, unknown>;
+  labels?: Record<string, string>;
   enrollmentTtlHours?: number;
 }): Promise<CreatedFleetAgent> {
   const agentId = randomBytes(16).toString('hex');
@@ -205,7 +206,7 @@ export async function provisionFleetAgent(input: {
   credential: string;
   os?: string | null;
   arch?: string | null;
-  labels?: Record<string, unknown>;
+  labels?: Record<string, string>;
 }): Promise<FleetAgent> {
   await query(
     `INSERT INTO fleet_agents (agent_id, name, os, arch, labels_json, status, enrolled_at, last_seen_at)
@@ -225,6 +226,14 @@ export async function provisionFleetAgent(input: {
   // A provisioned agent never needs the one-time enrollment token.
   await deleteAgentSecret(input.agentId, AGENT_ENROLLMENT_TOKEN_SECRET);
   return (await getFleetAgentById(input.agentId))!;
+}
+
+export async function updateFleetAgentLabels(agentId: string, labels: Record<string, string>): Promise<FleetAgent | null> {
+  const { rowCount } = await query(
+    `UPDATE fleet_agents SET labels_json = $2::jsonb, updated_at = CURRENT_TIMESTAMP WHERE agent_id = $1`,
+    [agentId, JSON.stringify(labels)]
+  );
+  return rowCount ? getFleetAgentById(agentId) : null;
 }
 
 /** Issue a fresh enrollment token (e.g. the old one expired before the agent enrolled). */
@@ -373,7 +382,10 @@ export async function fleetAgentCredentialMatches(agentId: string, candidate: st
 
 export async function recordFleetAgentHeartbeat(
   agentId: string,
-  input: { agentVersion?: string | null; hostname?: string | null; os?: string | null; arch?: string | null; discovered?: unknown; services?: unknown } = {}
+  input: {
+    agentVersion?: string | null; hostname?: string | null; os?: string | null; arch?: string | null;
+    discovered?: unknown; services?: unknown; sshGate?: SshGateState | null;
+  } = {}
 ): Promise<FleetAgent | null> {
   const discovered = sanitizeDiscovered(input.discovered);
   const services = sanitizeServiceReports(input.services);
@@ -387,6 +399,7 @@ export async function recordFleetAgentHeartbeat(
            arch = COALESCE($5, arch),
            discovered_json = COALESCE($6::jsonb, discovered_json),
            services_json = COALESCE($7::jsonb, services_json),
+           ssh_gate_json = COALESCE($8::jsonb, ssh_gate_json),
            updated_at = CURRENT_TIMESTAMP
      WHERE agent_id = $1`,
     [
@@ -397,6 +410,7 @@ export async function recordFleetAgentHeartbeat(
       input.arch ?? null,
       discovered ? JSON.stringify(discovered) : null,
       services ? JSON.stringify(services) : null,
+      input.sshGate ? JSON.stringify(input.sshGate) : null,
     ]
   );
   return getFleetAgentById(agentId);

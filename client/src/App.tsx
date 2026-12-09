@@ -52,6 +52,7 @@ const FleetMetricsPage = lazy(() => import('./pages/FleetMetrics').then((m) => (
 const FleetSecurityPage = lazy(() => import('./pages/HostSecurity').then((m) => ({ default: m.FleetSecurityPage })));
 const HostSecurityPage = lazy(() => import('./pages/HostSecurity').then((m) => ({ default: m.HostSecurityPage })));
 const HostSecurityAddressesPage = lazy(() => import('./pages/HostSecurityAddresses').then((m) => ({ default: m.HostSecurityAddressesPage })));
+const SshAccessPage = lazy(() => import('./pages/SshAccess').then((m) => ({ default: m.SshAccessPage })));
 const ReportingOverviewPage = lazy(() => import('./pages/ReportingOverview'));
 const SourcesPage = lazy(() => import('./pages/Sources'));
 const ExplorerPage = lazy(() => import('./pages/Explorer'));
@@ -345,6 +346,7 @@ export function App() {
                   <Route path="fleet/metrics" element={<FleetRoute><Suspended><FleetMetricsPage /></Suspended></FleetRoute>} />
                   <Route path="fleet/security" element={<FleetRoute><Suspended><FleetSecurityPage /></Suspended></FleetRoute>} />
                   <Route path="fleet/security/known-addresses" element={<FleetRoute><Suspended><HostSecurityAddressesPage /></Suspended></FleetRoute>} />
+                  <Route path="fleet/security/ssh-access" element={<FleetRoute requireAdmin><Suspended><SshAccessPage /></Suspended></FleetRoute>} />
                   <Route path="fleet/security/:hostId" element={<FleetRoute><Suspended><HostSecurityPage /></Suspended></FleetRoute>} />
                   <Route path="monitoring" element={<MonitoringRoute><Suspended><MonitoringPage /></Suspended></MonitoringRoute>} />
                   <Route path="monitoring/email-delivery" element={<MonitoringRoute><Suspended><MonitoringEmailDeliveryPage /></Suspended></MonitoringRoute>} />

@@ -13,6 +13,7 @@
 
 import { provisionFleetAgent } from '../db/queries/fleet-agents.js';
 import { logger } from '../logger.js';
+import { parseAgentLabels } from './agent-labels.js';
 
 interface AgentBootstrapEntry {
   agentId: string;
@@ -20,7 +21,16 @@ interface AgentBootstrapEntry {
   credential: string;
   os?: string;
   arch?: string;
-  labels?: Record<string, unknown>;
+  labels?: Record<string, string>;
+}
+
+function bootstrapLabels(agentId: string, input: unknown): Record<string, string> | undefined {
+  try {
+    return input === undefined ? undefined : parseAgentLabels(input);
+  } catch (error) {
+    logger.warn('Ignoring invalid labels in FLEET_AGENTS_BOOTSTRAP_JSON', { agentId, error: (error as Error).message });
+    return undefined;
+  }
 }
 
 function parseEntries(raw: string): AgentBootstrapEntry[] {
@@ -50,9 +60,7 @@ function parseEntries(raw: string): AgentBootstrapEntry[] {
         credential: rec.credential as string,
         os: typeof rec.os === 'string' ? rec.os : undefined,
         arch: typeof rec.arch === 'string' ? rec.arch : undefined,
-        labels: rec.labels && typeof rec.labels === 'object' && !Array.isArray(rec.labels)
-          ? (rec.labels as Record<string, unknown>)
-          : undefined,
+        labels: bootstrapLabels(rec.agentId as string, rec.labels),
       });
     } else {
       logger.warn('Skipping FLEET_AGENTS_BOOTSTRAP_JSON entry missing agentId/name/credential');

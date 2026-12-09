@@ -31,6 +31,10 @@ vi.mock('../components/beacon/BeaconDownloads', () => ({
   BeaconDownloads: () => <div>Beacon downloads</div>,
 }));
 
+vi.mock('../components/beacon/MySshAccess', () => ({
+  MySshAccess: () => <div>SSH access</div>,
+}));
+
 vi.mock('../components/ui/PageHeader', () => ({
   PageHeader: ({ title, description }: any) => (
     <div>

@@ -4,6 +4,7 @@
 
 import crypto from 'crypto';
 import dns from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { Request, Response, NextFunction } from 'express';
 import ipaddr from 'ipaddr.js';
 import { getConfig, getConfigValue } from '../db/queries/config.js';
@@ -144,6 +145,21 @@ export function validateCidrOrIp(value: string): boolean {
   }
 }
 
+/**
+ * An IP address or CIDR as `address/prefix` (a bare address gets the full
+ * prefix), or null when invalid. Zone IDs are rejected.
+ */
+export function normalizeIpNetwork(value: string): string | null {
+  const [address, prefix, extra] = value.split('/');
+  const family = isIP(address);
+  const max = family === 4 ? 32 : 128;
+  if (!family || address.includes('%') || extra !== undefined
+    || (prefix !== undefined && (!/^\d{1,3}$/.test(prefix) || Number(prefix) > max))) {
+    return null;
+  }
+  return `${address}/${prefix ?? max}`;
+}
+
 export function hasApiKeyScope(req: Request, scope: string): boolean {
   const apiKey = req.apiKey;
   if (!apiKey || apiKey.revokedAt || (apiKey.expiresAt && apiKey.expiresAt <= new Date())) {
@@ -189,7 +205,8 @@ export function requiredScopeForRequest(req: Request): string {
     return 'admin:*';
   }
   if (base === '/api/security' || base.startsWith('/api/security/hosts')
-    || base.startsWith('/api/security/known-addresses') || base.startsWith('/api/security/beacon-devices')) {
+    || base.startsWith('/api/security/known-addresses') || base.startsWith('/api/security/beacon-devices')
+    || base.startsWith('/api/security/ssh-access')) {
     return write ? 'security:manage' : 'security:read';
   }
   if (base.startsWith('/api/security')) {

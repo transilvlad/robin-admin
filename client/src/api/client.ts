@@ -1,6 +1,7 @@
 import type { CyrusSession, CyrusQuotaResult, CyrusUserLookup, CyrusMetricsSnapshot, CyrusMetricsStats } from '../types';
 import type { ClientErrorReport } from '../types/client-errors';
 import type { BeaconAuthorization, BeaconDevice, BeaconDownloadInfo } from '../types/beacon';
+import type { MySshAccess, SshAccessGrant, SshAccessGrantInput, SshAccessHost } from '../types/ssh-access';
 import type {
   HostSecurityApproval, HostSecurityCounter, HostSecurityCurrentDiff, HostSecurityEvent, HostSecurityKnownAddress,
   HostSecurityPage, HostSecurityPosture, HostSecuritySnapshot,
@@ -1939,10 +1940,16 @@ export const agentsApi = {
 
   get: (agentId: string) => request<ApiResponse<FleetAgent>>(`/fleet/agents/${agentId}`),
 
-  create: (data: { name: string; labels?: Record<string, unknown>; enrollmentTtlHours?: number }) =>
+  create: (data: { name: string; labels?: Record<string, string>; enrollmentTtlHours?: number }) =>
     request<ApiResponse<CreatedFleetAgent>>('/fleet/agents', {
       method: 'POST',
       body: JSON.stringify(data),
+    }),
+
+  updateLabels: (agentId: string, labels: Record<string, string>) =>
+    request<ApiResponse<FleetAgent>>(`/fleet/agents/${agentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ labels }),
     }),
 
   rotateEnrollment: (agentId: string) =>
@@ -2926,6 +2933,21 @@ export const hostSecurityApi = {
     { method: id ? 'PATCH' : 'POST', body: JSON.stringify(address) }),
   deleteAddress: (id: string) => request<ApiResponse<null>>(
     `/security/known-addresses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+};
+
+export const sshAccessApi = {
+  grants: (agentId?: string) => request<ApiResponse<SshAccessGrant[]>>(
+    `/security/ssh-access/grants${agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''}`),
+  createGrant: (grant: SshAccessGrantInput) => request<ApiResponse<SshAccessGrant[]>>(
+    '/security/ssh-access/grants', { method: 'POST', body: JSON.stringify(grant) }),
+  deleteGrant: (id: string) => request<ApiResponse<null>>(
+    `/security/ssh-access/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  host: (agentId: string) => request<ApiResponse<SshAccessHost>>(`/security/ssh-access/hosts/${encodeURIComponent(agentId)}`),
+  mine: () => request<ApiResponse<MySshAccess>>('/profile/ssh-access'),
+  admitOwnAddress: (minutes: number) => request<ApiResponse<SshAccessGrant>>(
+    '/profile/ssh-access/own-addresses', { method: 'POST', body: JSON.stringify({ minutes }) }),
+  removeOwnAddress: (id: string) => request<ApiResponse<null>>(
+    `/profile/ssh-access/own-addresses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
 
 export const beaconApi = {

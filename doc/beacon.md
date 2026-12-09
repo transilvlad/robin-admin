@@ -4,8 +4,9 @@
 
 Robin Beacon keeps a user's current public network address known to Fleet host
 security. It is separate from the server-side [Robin Agent](agent.md): it runs on each
-user's Windows, macOS, or Linux computer. A known address classifies sign-ins;
-it does **not** grant SSH access or change a firewall.
+user's Windows, macOS, or Linux computer. A known address classifies sign-ins
+and, with an [SSH access](host-security.md#ssh-access) grant, admits SSH on
+gated hosts.
 
 ## Install and sign in
 

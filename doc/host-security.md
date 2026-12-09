@@ -155,10 +155,44 @@ staleness are distinct states.
 Known addresses are shared across Fleet hosts and sign-in types. They can also
 be maintained by [Robin Beacon](beacon.md) on users' computers. Active Beacon
 leases are read-only in the known-address list; revoke a device to expire its
-addresses. These entries classify host and mailbox sign-ins and do not grant
-SSH access. Successful sign-ins from unknown addresses appear in Fleet
-Security and raise the existing **Unknown-address sign-in** alert when that
-subscription is enabled on a configured Alerts destination.
+addresses. These entries classify host and mailbox sign-ins; they grant
+[SSH access](#ssh-access) only through a grant. Successful sign-ins from
+unknown addresses appear in Fleet Security and raise the existing
+**Unknown-address sign-in** alert when that subscription is enabled on a
+configured Alerts destination.
+
+## SSH access
+
+Robin Agent's SSH gate limits new SSH connections on a host to the addresses
+Robin Admin grants, plus break-glass networks set on the host. It only narrows
+access: the host firewall and SSH keys still apply. A shared NAT address admits
+everyone behind it.
+
+Administrators manage grants under **Fleet → Security → SSH access**. A grant
+admits either a **user**, meaning the current addresses of their Robin Beacon
+devices, or **networks**, for at most seven days. It applies to one host, to
+hosts carrying all of its labels, or to every gated host. Agent labels are
+edited under **Fleet → Agents → Labels**.
+
+Users with a grant can also admit their browser's address for up to eight
+hours under **Profile → SSH access**.
+
+Each host's **SSH access** tab shows the gate's last report, who it admits and
+recent logins the current grants would refuse. Check that list before enabling
+the gate. **Open for 30 minutes** admits every address on that host. Grant
+changes are recorded in the audit log.
+
+Hosts only receive addresses while their agent reports an enabled gate.
+
+### Agent protocol
+
+A gate-enabled agent sends `sshGate` in its heartbeat with `enabled`, `mode`
+(`enforcing`, `open_outage`, `open_error`, `disabled` or `unavailable`),
+`ports`, `breakGlass`, `entries`, `appliedEtag` and `error`. The response
+carries `sshAccessEtag`; when it changes, the agent fetches
+`GET /api/fleet/agent/ssh-access` for `serverTime` and `entries`
+(`network`, `expiresAt`). Compute durations from `serverTime`, not the host
+clock. If the list can't be fetched, stop enforcing.
 
 ## Deploy a collector
 

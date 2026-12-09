@@ -71,6 +71,22 @@ by Beacon device endpoints, not general API routes. Message schemas live in
 | GET | `/security/beacon-devices` | Admin session or API key with `security:read`; list all devices |
 | DELETE | `/security/beacon-devices/:id` | Admin session or API key with `security:manage`; revoke a device |
 
+### SSH access grants
+
+See [SSH access](host-security.md#ssh-access). Grant and host endpoints are
+administrator-only.
+
+| Method | Path | Authentication and purpose |
+|--------|------|----------------------------|
+| GET | `/security/ssh-access/grants` | `security:read`; list current grants (`agentId` optional) |
+| POST | `/security/ssh-access/grants` | `security:manage`; grant a user (`adminId`) or `networks`, scoped by `agentId`, `hostLabels` or neither |
+| DELETE | `/security/ssh-access/grants/:id` | `security:manage`; remove a grant |
+| GET | `/security/ssh-access/hosts/:agentId` | `security:read`; the host's gate state, admitted networks and refused logins |
+| GET | `/profile/ssh-access` | Browser session; your grants and admitted addresses |
+| POST | `/profile/ssh-access/own-addresses` | Browser session; admit your current address for `minutes` (5–480) |
+| DELETE | `/profile/ssh-access/own-addresses/:id` | Browser session; remove an admitted address |
+| PATCH | `/fleet/agents/:agentId` | Admin; replace the agent's `labels` |
+
 ### Automation authentication
 
 API keys use:

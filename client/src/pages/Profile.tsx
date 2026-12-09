@@ -8,6 +8,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { UserAvatar } from '../components/ui/UserAvatar';
 import { BeaconDownloads } from '../components/beacon/BeaconDownloads';
 import { BeaconDevices } from '../components/beacon/BeaconDevices';
+import { MySshAccess } from '../components/beacon/MySshAccess';
 import { appIcons } from '../constants/appIcons';
 import type { CurrentUser } from '../types';
 
@@ -320,6 +321,7 @@ export function ProfilePage() {
         </p>
         <BeaconDevices />
       </section>
+      <MySshAccess />
     </div>
   );
 }

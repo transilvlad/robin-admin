@@ -9,6 +9,7 @@
  * - admins, admin_audit_log: Administrator accounts and audit trail
  * - admin_password_recovery_tokens: One-time password recovery tokens
  * - admin_login_attempts, admin_api_keys, admin_ip_jail, admin_config: Security and app settings
+ * - ssh_access_grants: Who Robin Agent's SSH gate admits on each host
  * - *_config_store: Managed config row stores for every fleet service type
  * - fleet_services, fleet_service_secrets, fleet_service_sync_status: Fleet registry, secrets, and sync status
  * - modules_catalog, modules_installed, module_licenses: External module catalog, local installs, and license cache
@@ -3903,6 +3904,33 @@ export async function initializeSchema(): Promise<void> {
       );
       ALTER TABLE host_security_alert_states ADD COLUMN IF NOT EXISTS source_section VARCHAR(32);
       ALTER TABLE host_security_alert_states ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    `);
+
+    await client.query(`
+      ALTER TABLE fleet_agents ADD COLUMN IF NOT EXISTS ssh_gate_json JSONB;
+      -- A grant admits either a user's current Robin Beacon addresses (admin_id)
+      -- or a fixed network. A network grant is scoped to an agent, to agent
+      -- labels (empty = every gated host), or, with owner_admin_id, to the
+      -- hosts that owner's own user grants cover.
+      CREATE TABLE IF NOT EXISTS ssh_access_grants (
+        id BIGSERIAL PRIMARY KEY,
+        admin_id INTEGER REFERENCES admins(id) ON DELETE CASCADE,
+        network CIDR,
+        owner_admin_id INTEGER REFERENCES admins(id) ON DELETE CASCADE,
+        agent_id VARCHAR(64) REFERENCES fleet_agents(agent_id) ON DELETE CASCADE,
+        host_labels JSONB NOT NULL DEFAULT '{}'::jsonb,
+        reason VARCHAR(256) NOT NULL DEFAULT '',
+        created_by INTEGER REFERENCES admins(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMPTZ,
+        CONSTRAINT ssh_access_grant_subject CHECK ((admin_id IS NULL) <> (network IS NULL)),
+        CONSTRAINT ssh_access_grant_network_expiry CHECK (network IS NULL OR expires_at IS NOT NULL),
+        CONSTRAINT ssh_access_grant_owner CHECK (owner_admin_id IS NULL
+          OR (network IS NOT NULL AND agent_id IS NULL AND host_labels = '{}'::jsonb)),
+        CONSTRAINT ssh_access_grant_scope CHECK (agent_id IS NULL OR host_labels = '{}'::jsonb)
+      );
+      CREATE INDEX IF NOT EXISTS ssh_access_grants_admin ON ssh_access_grants (admin_id) WHERE admin_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS ssh_access_grants_owner ON ssh_access_grants (owner_admin_id) WHERE owner_admin_id IS NOT NULL;
     `);
 
     await client.query('COMMIT');

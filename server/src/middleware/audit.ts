@@ -86,6 +86,8 @@ export const AuditActions = {
   BEACON_ENROLL: 'beacon.enroll',
   BEACON_ADDRESS_CHANGE: 'beacon.address_change',
   BEACON_REVOKE: 'beacon.revoke',
+  SSH_ACCESS_GRANT: 'ssh_access.grant',
+  SSH_ACCESS_REVOKE: 'ssh_access.revoke',
   IP_JAIL_CREATE: 'ip_jail.create',
   IP_JAIL_UPDATE: 'ip_jail.update',
   IP_JAIL_LIFT: 'ip_jail.lift',

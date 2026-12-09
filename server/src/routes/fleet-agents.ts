@@ -8,7 +8,9 @@ import {
   getFleetAgentById,
   listFleetAgents,
   rotateFleetAgentEnrollmentToken,
+  updateFleetAgentLabels,
 } from '../db/queries/fleet-agents.js';
+import { AgentLabelError, parseAgentLabels } from '../services/agent-labels.js';
 import {
   assignFleetServiceAgent,
   assignFleetServiceConfigAgent,
@@ -47,9 +49,13 @@ router.post('/', async (req: Request, res: Response) => {
     if (!name) {
       return res.status(400).json({ success: false, error: 'name is required' });
     }
-    const labels = req.body?.labels && typeof req.body.labels === 'object' && !Array.isArray(req.body.labels)
-      ? (req.body.labels as Record<string, unknown>)
-      : {};
+    let labels: Record<string, string>;
+    try {
+      labels = parseAgentLabels(req.body?.labels);
+    } catch (error) {
+      if (error instanceof AgentLabelError) return res.status(400).json({ success: false, error: error.message });
+      throw error;
+    }
     const ttl = Number.isFinite(req.body?.enrollmentTtlHours) ? Number(req.body.enrollmentTtlHours) : undefined;
 
     const created = await createFleetAgent({ name, labels, enrollmentTtlHours: ttl });
@@ -78,6 +84,32 @@ router.get('/:agentId', async (req: Request, res: Response) => {
   } catch (error) {
     logger.error('Failed to fetch fleet agent', { error: (error as Error).message });
     res.status(500).json({ success: false, error: 'Failed to fetch agent' });
+  }
+});
+
+// Labels scope SSH access grants, so changing them can admit or remove users on this host.
+router.patch('/:agentId', async (req: Request, res: Response) => {
+  try {
+    const agentId = routeParam(req, 'agentId');
+    let labels: Record<string, string>;
+    try {
+      labels = parseAgentLabels(req.body?.labels);
+    } catch (error) {
+      if (error instanceof AgentLabelError) return res.status(400).json({ success: false, error: error.message });
+      throw error;
+    }
+    const before = await getFleetAgentById(agentId);
+    const agent = await updateFleetAgentLabels(agentId, labels);
+    if (!before || !agent) {
+      return res.status(404).json({ success: false, error: 'Agent not found' });
+    }
+    await logAudit(req, 'fleet_agent.labels_update', {
+      entityType: 'fleet_agent', entityId: agentId, oldValues: { labels: before.labels }, newValues: { labels },
+    });
+    res.json({ success: true, data: agent });
+  } catch (error) {
+    logger.error('Failed to update fleet agent', { error: (error as Error).message });
+    res.status(500).json({ success: false, error: 'Failed to update agent' });
   }
 });
 

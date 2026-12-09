@@ -3,11 +3,13 @@ import { useRefresh } from '../hooks/useRefresh';
 import { useRefreshPreference } from '../hooks/useViewPreference';
 import { RefreshControls } from '../components/ui/RefreshControls';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Clock3, FileCheck2, FileDiff, ListTree, LogIn, Server } from 'lucide-react';
+import { ArrowLeft, Clock3, FileCheck2, FileDiff, KeyRound, ListTree, LogIn, Server } from 'lucide-react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { hostSecurityApi } from '../api/client';
 import { HostSecurityChanges } from '../components/fleet/HostSecurityChanges';
 import { HostSecuritySignIns } from '../components/fleet/HostSecuritySignIns';
+import { HostSshAccess } from '../components/fleet/HostSshAccess';
+import { useAuth } from '../context/AuthContext';
 import {
   CoverageBadge, SecurityBadge, SecurityError, SecurityPagination, SecurityTime, hostSecuritySectionLabels,
   securityFieldLabel, securityFieldValue, useSecurityPagination,
@@ -80,6 +82,7 @@ const fleetColumns: Column<HostSecurityPosture>[] = [
 ];
 
 export function FleetSecurityPage() {
+  const { user } = useAuth();
   const pagination = useSecurityPagination();
   const hosts = useQuery({
     refetchOnWindowFocus: false,
@@ -98,6 +101,7 @@ export function FleetSecurityPage() {
         <>
           <RefreshControls {...refreshState} refreshing={hosts.isFetching} lastUpdated={hosts.dataUpdatedAt ? new Date(hosts.dataUpdatedAt) : null} intervalSeconds={refreshSeconds} onIntervalChange={setRefreshSeconds} onRefresh={() => void refresh()} />
           <Link className="btn btn-secondary" to="/fleet/security/known-addresses">Known addresses</Link>
+          {user?.role === 'admin' && <Link className="btn btn-secondary" to="/fleet/security/ssh-access">SSH access</Link>}
         </>
       } />
       <section aria-label="Security hosts" className="card overflow-hidden">
@@ -125,6 +129,7 @@ const tabs = [
   { id: 'changes', label: 'Changes', icon: FileDiff },
   { id: 'sign-ins', label: 'Sign-ins', icon: LogIn },
   { id: 'inventory', label: 'Inventory', icon: ListTree },
+  { id: 'ssh-access', label: 'SSH access', icon: KeyRound },
 ] as const satisfies readonly MetricTab<string>[];
 type SecurityTab = typeof tabs[number]['id'];
 
@@ -135,7 +140,10 @@ export function HostSecurityPage() {
 
 function HostSecurityDetails({ hostId }: { hostId: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = tabs.find(entry => entry.id === searchParams.get('tab'))?.id ?? 'changes';
+  const { user } = useAuth();
+  // Who a host admits includes operators' addresses, so only administrators see it.
+  const visibleTabs = user?.role === 'admin' ? tabs : tabs.filter(entry => entry.id !== 'ssh-access');
+  const tab = visibleTabs.find(entry => entry.id === searchParams.get('tab'))?.id ?? 'changes';
   const inventorySection = sectionNames.find(name => name === searchParams.get('section'));
   const snapshot = useQuery({
     refetchOnWindowFocus: false,
@@ -200,7 +208,7 @@ function HostSecurityDetails({ hostId }: { hostId: string }) {
           tone={gaps.length ? 'warning' : 'neutral'}
           sub={coverage.length > 0 && (gaps.length ? `${gaps.length} coverage ${gaps.length === 1 ? 'gap' : 'gaps'}` : 'Sections collected completely')} />
       </div>
-      <MetricTabs tabs={tabs} activeTab={tab} onChange={changeTab} />
+      <MetricTabs tabs={visibleTabs} activeTab={tab} onChange={changeTab} />
       {tab === 'changes' && (
         <div className="space-y-4">
           {gaps.length > 0 && <HostSecurityCoverageGaps gaps={gaps} />}
@@ -211,6 +219,7 @@ function HostSecurityDetails({ hostId }: { hostId: string }) {
         </div>
       )}
       {tab === 'sign-ins' && <HostSecuritySignIns hostId={hostId} />}
+      {tab === 'ssh-access' && <HostSshAccess hostId={hostId} hostName={currentSnapshot?.name ?? hostId} />}
       {tab === 'inventory' && (
         <>
           {snapshot.isPending && <div className="card flex justify-center p-8"><Spinner label="Loading host inventory" /></div>}
