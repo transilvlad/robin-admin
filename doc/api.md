@@ -110,9 +110,9 @@ API key's name as the app's name.
 
 Unknown, disabled and out-of-scope users, and users without a recently seen
 Beacon that can show approvals, all get the same `422` error; fall back to your
-own second factor. Each user has at most 3 pending requests, and after 3
-denials or reports in 15 minutes the key's requests to that user are paused
-(`429`). A report raises the **Sign-in approval reported** alert.
+own second factor. Each key has at most 3 pending requests per user, and after
+3 denials, reports or unanswered requests in 15 minutes the key's requests to
+that user are paused (`429`). A report raises the **Sign-in approval reported** alert.
 
 Two options are set when the key is created: `approvalSkipKnownAddress`
 approves at once when `ip` is in one of the user's current Beacon addresses

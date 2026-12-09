@@ -2,10 +2,12 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AdminsPage } from './Admins';
-const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), revoke: vi.fn(), admins: vi.fn() }));
-vi.mock('../api/client', () => ({ ApiError: class ApiError extends Error {}, apiKeysApi: api, adminsApi: { list: api.admins } }));
+const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), revoke: vi.fn(), admins: vi.fn(), allow: vi.fn() }));
+vi.mock('../api/client', () => ({
+  ApiError: class ApiError extends Error {}, apiKeysApi: api, adminsApi: { list: api.admins, allowWithoutApproval: api.allow },
+}));
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: { id: 1, role: 'admin' } }) }));
-vi.mock('../context/ConfirmContext', () => ({ useConfirm: () => vi.fn() }));
+vi.mock('../context/ConfirmContext', () => ({ useConfirm: () => vi.fn().mockResolvedValue(true) }));
 vi.mock('./AdminNotifications', () => ({ AdminNotificationsPage: () => null }));
 vi.mock('./AuditLog', () => ({ AuditLogPage: () => null }));
 beforeEach(() => {
@@ -40,4 +42,18 @@ it('sends approval options only with the approvals scope', async () => {
   await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({
     scopes: ['approvals:request'], approvalSkipKnownAddress: true, approvalUsers: ['a@example.test', 'b@example.test'],
   })));
+});
+it('lets an administrator allow another user to sign in without Beacon approval', async () => {
+  const admin = (id: number, name: string) => ({
+    id, uid: `uid-${id}`, name, email: `${name.toLowerCase()}@example.test`, role: 'viewer', allowedCidrs: [],
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', lastLogin: null, disabled: false,
+  });
+  api.admins.mockResolvedValue({ success: true, data: [admin(1, 'Me'), admin(2, 'Jane')], pagination: { page: 1, limit: 50, total: 2, totalPages: 1 } });
+  api.allow.mockResolvedValue({ success: true, data: { until: '2026-12-09T23:00:00Z' } });
+  render(<MemoryRouter initialEntries={['/administration/access?tab=admins']}><AdminsPage /></MemoryRouter>);
+  const buttons = await screen.findAllByTitle('Allow sign-in without Beacon approval');
+  expect(buttons).toHaveLength(1);
+  fireEvent.click(buttons[0]);
+  await waitFor(() => expect(api.allow).toHaveBeenCalledWith(2));
+  expect(await screen.findByText(/Jane can sign in and add one Robin Beacon device without approval until/)).toBeInTheDocument();
 });

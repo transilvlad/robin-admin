@@ -9,6 +9,8 @@ const COOLDOWN_MINUTES = 15;
 // Beacon heartbeats at least every 5 minutes; a device silent for longer can't answer.
 const DEVICE_SEEN_MINUTES = 10;
 const RETENTION_DAYS = 30;
+// A device seen this recently still counts as the user's Beacon while it is offline.
+const DEVICE_ENROLLED_DAYS = 30;
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'reported';
 /** What a request approves: an app's sign-in, a Robin Admin sign-in, or a new Beacon device. */
@@ -102,9 +104,12 @@ export async function createApprovalRequest(input: {
     await expireDue(client);
     await client.query(`DELETE FROM approval_requests WHERE admin_id = $1
       AND created_at < CURRENT_TIMESTAMP - make_interval(days => $2)`, [target.id, RETENTION_DAYS]);
+    // Limits are per source, so one app can't use up the user's Robin Admin sign-ins. An app's
+    // ignored prompts count as refusals, so it can't keep prompting a user who doesn't answer.
     const recent = await client.query<{ pending: number; refused: number }>(`
-      SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending,
-             count(*) FILTER (WHERE status IN ('denied', 'reported') AND api_key_id IS NOT DISTINCT FROM $2
+      SELECT count(*) FILTER (WHERE status = 'pending' AND api_key_id IS NOT DISTINCT FROM $2)::int AS pending,
+             count(*) FILTER (WHERE (status IN ('denied', 'reported') OR (status = 'expired' AND $2::int IS NOT NULL))
+               AND api_key_id IS NOT DISTINCT FROM $2
                AND decided_at > CURRENT_TIMESTAMP - make_interval(mins => $3))::int AS refused
       FROM approval_requests WHERE admin_id = $1`, [target.id, input.key?.id ?? null, COOLDOWN_MINUTES]);
     if (recent.rows[0].pending >= MAX_PENDING) {
@@ -194,10 +199,12 @@ export async function isKnownAddressFor(adminId: number, ip: string): Promise<bo
   return Boolean(result.rowCount);
 }
 
-export async function hasApprovalDevice(adminId: number): Promise<boolean> {
-  const result = await query(`SELECT 1 FROM beacon_devices WHERE admin_id = $1 AND revoked_at IS NULL
-    AND 'approvals' = ANY(capabilities) AND last_seen_at > CURRENT_TIMESTAMP - make_interval(mins => $2) LIMIT 1`,
-  [adminId, DEVICE_SEEN_MINUTES]);
+/** Whether the user has a Beacon that answers approvals, online or not. */
+export async function hasEnrolledApprovalDevice(adminId: number): Promise<boolean> {
+  const result = await query(`SELECT 1 FROM beacon_devices d JOIN admins a ON a.id = d.admin_id AND a.uid = d.admin_uid
+    WHERE d.admin_id = $1 AND d.revoked_at IS NULL AND 'approvals' = ANY(d.capabilities)
+      AND d.last_seen_at > CURRENT_TIMESTAMP - make_interval(days => $2) LIMIT 1`,
+  [adminId, DEVICE_ENROLLED_DAYS]);
   return Boolean(result.rowCount);
 }
 

@@ -54,6 +54,7 @@ export function AdminsPage() {
   const [admins, setAdmins] = useState<Admin[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
@@ -206,11 +207,14 @@ export function AdminsPage() {
 
   const handleAllowWithoutApproval = async (admin: Admin) => {
     if (!(await confirm(`Let ${admin.name} <${admin.email}> sign in and add one Robin Beacon device without approval for the next hour?`))) return;
+    setError('');
+    setNotice('');
     try {
       const response = await adminsApi.allowWithoutApproval(admin.id);
-      alert(`Allowed until ${new Date(response.data?.until ?? Date.now()).toLocaleTimeString()}.`);
+      setNotice(`${admin.name} can sign in and add one Robin Beacon device without approval until ${
+        new Date(response.data?.until ?? Date.now()).toLocaleTimeString()}.`);
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : 'Failed to allow sign-in without approval');
+      setError(err instanceof ApiError ? err.message : 'Failed to allow sign-in without approval');
     }
   };
 
@@ -360,6 +364,7 @@ export function AdminsPage() {
       />
 
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
+      {notice && <AdminNotice tone="success">{notice}</AdminNotice>}
 
       <MetricTabs tabs={ACCESS_TABS} activeTab={activeTab} onChange={setActiveTab} />
 

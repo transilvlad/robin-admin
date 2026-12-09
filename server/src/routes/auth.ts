@@ -188,6 +188,14 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
   }
 });
 
+function storedPendingLogin(req: Request, approvalId: string): Promise<boolean> {
+  return new Promise(resolve => {
+    req.sessionStore.get(req.sessionID, (error, stored) => {
+      resolve(!error && (stored as { pendingLogin?: { approvalId?: string } } | null | undefined)?.pendingLogin?.approvalId === approvalId);
+    });
+  });
+}
+
 function regenerateSession(req: Request): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     req.session.regenerate((err) => {
@@ -266,8 +274,9 @@ router.get('/login/approval', approvalPollLimiter, async (req: Request, res: Res
     res.on('close', poll.cancel);
     const result = await poll.result;
     if (res.writableEnded || res.destroyed) return;
-    // Another request may have finished this sign-in while we waited.
-    if (req.session.pendingLogin?.approvalId !== pending.approvalId) {
+    // The stored session, not this request's copy: another request may have
+    // finished the sign-in, or a password reset or disable ended it, while we waited.
+    if (!await storedPendingLogin(req, pending.approvalId)) {
       res.status(401).json({ success: false, error: 'No sign-in is waiting for approval' });
       return;
     }

@@ -202,7 +202,7 @@ export async function resetAdminPasswordWithRecoveryToken(
     }
     await client.query('UPDATE admins SET password_hash = $1, updated_at = NOW() WHERE id = $2', [passwordHash, row.admin_id]);
     await client.query('UPDATE admin_password_recovery_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = $1', [row.id]);
-    await client.query(`DELETE FROM session WHERE sess -> 'admin' ->> 'id' = $1`, [String(row.admin_id)]);
+    await client.query(`DELETE FROM session WHERE (sess -> 'admin' ->> 'id' = $1 OR sess -> 'pendingLogin' ->> 'adminId' = $1)`, [String(row.admin_id)]);
     await client.query('COMMIT');
     return { id: row.admin_id, email: row.email };
   } catch (error) {
@@ -222,8 +222,8 @@ export async function resetAdminPasswordWithRecoveryToken(
  */
 export async function invalidateAdminSessions(adminId: number, exceptSid?: string): Promise<number> {
   const result = exceptSid
-    ? await query(`DELETE FROM session WHERE sess -> 'admin' ->> 'id' = $1 AND sid != $2`, [String(adminId), exceptSid])
-    : await query(`DELETE FROM session WHERE sess -> 'admin' ->> 'id' = $1`, [String(adminId)]);
+    ? await query(`DELETE FROM session WHERE (sess -> 'admin' ->> 'id' = $1 OR sess -> 'pendingLogin' ->> 'adminId' = $1) AND sid != $2`, [String(adminId), exceptSid])
+    : await query(`DELETE FROM session WHERE (sess -> 'admin' ->> 'id' = $1 OR sess -> 'pendingLogin' ->> 'adminId' = $1)`, [String(adminId)]);
   return result.rowCount ?? 0;
 }
 

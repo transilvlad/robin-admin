@@ -524,6 +524,26 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     expect((await request('Renamed laptop', enrollment.id)).status).toBe(403);
     expect((await request('Second laptop', enrollment.id)).status).toBe(200);
     expect((await request('Second laptop', enrollment.id)).status).toBe(403);
+
+    // An offline Beacon still has to approve; it isn't treated as having none.
+    await updateConfig({ beaconLoginApproval: 'always' });
+    await query("UPDATE beacon_devices SET last_seen_at = CURRENT_TIMESTAMP - interval '1 hour' WHERE admin_id = $1", [signer.id]);
+    expect((await signIn()).body.error).toMatch(/Open Robin Beacon on your device/);
+    expect((await request('Third laptop')).body.error).toMatch(/device you already use/);
+    expect((await send('/api/beacon/heartbeat', 'POST', { capabilities: ['approvals'] }, as)).status).toBe(200);
+
+    // An app's pending requests don't use up the user's Robin Admin sign-ins.
+    const app = await createApiKey({
+      name: 'Busy app', role: 'viewer', scopes: ['approvals:request'], allowedCidrs: [], createdBy: operator.id,
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    const ask = () => send('/api/approvals', 'POST', { user: signer.email, ip: '203.0.113.9' }, { Authorization: `Bearer ${app.plainText}` });
+    expect((await Promise.all([ask(), ask(), ask()])).map(item => item.status)).toEqual([201, 201, 201]);
+    expect((await ask()).status).toBe(429);
+    expect((await signIn()).status).toBe(202);
+    // Prompts the user ignores pause the app like refusals.
+    await query("UPDATE approval_requests SET expires_at = CURRENT_TIMESTAMP - interval '1 second' WHERE status = 'pending'");
+    expect((await ask()).body.error).toMatch(/paused/);
     await updateConfig({ beaconLoginApproval: 'off' });
   }, 60_000);
 });

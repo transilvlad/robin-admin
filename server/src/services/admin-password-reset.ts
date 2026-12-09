@@ -28,7 +28,7 @@ export async function resetLocalAdminPassword(email: string, password: string, c
 
   await updateAdmin(admin.id, { passwordHash: await hashAdminPassword(password) });
   await query('DELETE FROM admin_password_recovery_tokens WHERE admin_id = $1', [admin.id]);
-  await query(`DELETE FROM session WHERE sess -> 'admin' ->> 'id' = $1`, [String(admin.id)]);
+  await query(`DELETE FROM session WHERE (sess -> 'admin' ->> 'id' = $1 OR sess -> 'pendingLogin' ->> 'adminId' = $1)`, [String(admin.id)]);
   if (clearApprovals) {
     for (const device of await listBeaconDevices(admin.id)) {
       if (!device.revokedAt) await revokeBeaconDevice(device.id, admin.id);

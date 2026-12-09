@@ -4,7 +4,7 @@
 
 import { getConfig } from '../db/queries/config.js';
 import {
-  APPROVAL_UNAVAILABLE, ApprovalError, approvalBypassActive, hasApprovalDevice, isKnownAddressFor,
+  APPROVAL_UNAVAILABLE, ApprovalError, approvalBypassActive, hasEnrolledApprovalDevice, isKnownAddressFor,
 } from '../db/queries/approvals.js';
 import { requestApproval } from './approvals.js';
 
@@ -31,6 +31,11 @@ export async function startLoginApproval(admin: { id: number; email: string }, i
     return { kind: 'pending', id: request.id, number: request.number, expiresAt: request.expiresAt };
   } catch (error) {
     if (!(error instanceof ApprovalError) || error.message !== APPROVAL_UNAVAILABLE) throw error;
+    // A user whose Beacon is only offline still needs it, or a stolen password
+    // would work whenever their devices sleep.
+    if (await hasEnrolledApprovalDevice(admin.id)) {
+      return { kind: 'refused', message: 'Open Robin Beacon on your device to approve this sign-in, or ask an administrator to allow a sign-in without it.' };
+    }
     return settings.beaconLoginApprovalRequired
       ? { kind: 'refused', message: 'Sign-in needs approval in Robin Beacon. Ask an administrator to allow a sign-in without it.' }
       : { kind: 'skip' };
@@ -47,14 +52,19 @@ export async function startEnrollmentApproval(
 ): Promise<ApprovalStart> {
   const settings = await getConfig();
   if (!approvalOn(settings.beaconLoginApproval) || await approvalBypassActive(admin.id)) return { kind: 'skip' };
-  if (!await hasApprovalDevice(admin.id)) {
+  if (!await hasEnrolledApprovalDevice(admin.id)) {
     return await isKnownAddressFor(admin.id, ip) ? { kind: 'skip' } : {
       kind: 'refused',
       message: 'Add your first Robin Beacon device from a known address, or ask an administrator to allow it.',
     };
   }
-  const request = await requestApproval({
-    key: null, purpose: 'enroll', appName: ROBIN_ADMIN_APP_NAME, user: admin.email, ip, context: enrollmentContext(deviceName),
-  });
-  return { kind: 'pending', id: request.id, number: request.number, expiresAt: request.expiresAt };
+  try {
+    const request = await requestApproval({
+      key: null, purpose: 'enroll', appName: ROBIN_ADMIN_APP_NAME, user: admin.email, ip, context: enrollmentContext(deviceName),
+    });
+    return { kind: 'pending', id: request.id, number: request.number, expiresAt: request.expiresAt };
+  } catch (error) {
+    if (!(error instanceof ApprovalError) || error.message !== APPROVAL_UNAVAILABLE) throw error;
+    return { kind: 'refused', message: 'Open Robin Beacon on a device you already use, to approve this one.' };
+  }
 }

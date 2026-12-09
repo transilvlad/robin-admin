@@ -79,6 +79,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (signal?.aborted) return;
         const next = (await authApi.loginApproval()).data;
         if (next && !('status' in next)) {
+          // Approved after the user cancelled: end the session it started.
+          if (signal?.aborted) {
+            await authApi.logout().catch(() => undefined);
+            return;
+          }
           data = next;
           break;
         }

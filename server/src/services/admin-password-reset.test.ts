@@ -39,7 +39,7 @@ describe('resetLocalAdminPassword', () => {
       [7],
     );
     expect(query).toHaveBeenCalledWith(
-      `DELETE FROM session WHERE sess -> 'admin' ->> 'id' = $1`,
+      `DELETE FROM session WHERE (sess -> 'admin' ->> 'id' = $1 OR sess -> 'pendingLogin' ->> 'adminId' = $1)`,
       ['7'],
     );
     expect(createAuditEntry).toHaveBeenCalledWith(
