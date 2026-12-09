@@ -186,7 +186,7 @@ unset, identifies the frontend assets.
 | `SENTRY_BROWSER_DSN` | `SENTRY_DSN` | DSN handed to the web UI; the browser SDK loads only when one is set. |
 | `SENTRY_ENVIRONMENT` | `NODE_ENV` | Environment name on reported events. |
 | `SENTRY_TRACES_SAMPLE_RATE` | `0.05` | Share of requests traced. |
-| `ROBIN_ADMIN_RELEASE` | none | Release name on reported events, usually the commit. |
+| `ROBIN_ADMIN_RELEASE` | none | Release name on reported events, usually the commit. A release tag (`vX.Y.Z`) also picks the Beacon release offered for download; otherwise the server offers the release in its package version. |
 
 ## First start only
 

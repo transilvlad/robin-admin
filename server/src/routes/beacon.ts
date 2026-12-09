@@ -13,6 +13,7 @@ import { AuditActions, logAudit } from '../middleware/audit.js';
 import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
 import { listBeaconAlertFeed } from '../db/queries/alerts.js';
 import { buildBeaconAlert } from '../services/alerts/channels.js';
+import { beaconReleaseVersion } from '../services/beacon-release.js';
 
 export const beaconRoutes = Router();
 export const beaconProfileRoutes = Router();
@@ -184,7 +185,6 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
       entityType: 'beacon_device', entityId: device.id, newValues: { network: result.address.network },
     }, device.adminId);
   }
-  const release = process.env.ROBIN_ADMIN_RELEASE?.trim();
   res.json({
     success: true,
     data: {
@@ -192,7 +192,7 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
       ip: observed.ip, ...result.address, leaseMinutes: settings.beaconLeaseMinutes,
       heartbeatSeconds: Math.min(300, Math.floor(settings.beaconLeaseMinutes * 60 / 3)),
       autoUpdate: settings.beaconAutoUpdate, updateBaseUrl: settings.beaconUpdateBaseUrl,
-      serverVersion: release && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release) ? release : null,
+      serverVersion: beaconReleaseVersion(),
       alertsAvailable: alertsAvailable(device),
     },
   });
@@ -237,12 +237,11 @@ beaconProfileRoutes.use(requireAuth);
 beaconProfileRoutes.get('/download-info', route(async (req, res) => {
   sessionUser(req);
   const settings = await getConfig();
-  const release = process.env.ROBIN_ADMIN_RELEASE?.trim();
   res.json({
     success: true,
     data: {
       releaseBaseUrl: settings.beaconUpdateBaseUrl,
-      serverVersion: release && /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(release) ? release : null,
+      serverVersion: beaconReleaseVersion(),
     },
   });
 }));
