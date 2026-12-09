@@ -69,6 +69,10 @@ denies it and alerts administrators. The first answer from any of your devices
 counts, and the dialog closes on your other devices. Requests expire after 2
 minutes. Only the tray app answers approvals, not `--headless`.
 
+Administrators can also require approval for Robin Admin's own sign-ins and for
+new Beacon devices; see
+[Sign-in approval in Robin Beacon](authentication.md#sign-in-approval-in-robin-beacon).
+
 **Quit** does not revoke the device or invalidate its address; the existing
 lease expires normally. **Sign out** first revokes the device and immediately
 expires its addresses. If revocation cannot reach the server, Beacon remains

@@ -11,6 +11,10 @@ const DEVICE_SEEN_MINUTES = 10;
 const RETENTION_DAYS = 30;
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'reported';
+/** What a request approves: an app's sign-in, a Robin Admin sign-in, or a new Beacon device. */
+export type ApprovalPurpose = 'app' | 'login' | 'enroll';
+/** Who may read a request: the API key that made it, or the user for Robin Admin's own requests. */
+export type ApprovalOwner = { keyId: number } | { adminId: number; purpose: Exclude<ApprovalPurpose, 'app'> };
 export type ApprovalDecision = { decision: 'approve'; number: number } | { decision: 'deny' } | { decision: 'report' };
 
 export class ApprovalError extends Error {
@@ -77,6 +81,7 @@ async function transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Prom
 
 export async function createApprovalRequest(input: {
   key: ApprovalKey | null;
+  purpose: ApprovalPurpose;
   appName: string;
   user: string;
   ip: string;
@@ -118,21 +123,23 @@ export async function createApprovalRequest(input: {
     }
     const { number, choices } = approvalNumbers();
     const row = await client.query<{ id: string; status: ApprovalStatus; expires_at: Date }>(`
-      INSERT INTO approval_requests (api_key_id, app_name, admin_id, ip, context, number, choices, status, expires_at, decided_at)
+      INSERT INTO approval_requests (api_key_id, app_name, admin_id, ip, context, number, choices, status, expires_at, decided_at, purpose)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP + make_interval(secs => $9),
-        CASE WHEN $10 THEN CURRENT_TIMESTAMP END)
+        CASE WHEN $10 THEN CURRENT_TIMESTAMP END, $11)
       RETURNING id::text, status, expires_at`,
     [input.key?.id ?? null, input.appName, target.id, input.ip, input.context, number, choices,
-      known ? 'approved' : 'pending', APPROVAL_TTL_SECONDS, known]);
+      known ? 'approved' : 'pending', APPROVAL_TTL_SECONDS, known, input.purpose]);
     return { id: row.rows[0].id, adminId: target.id, status: row.rows[0].status, number, expiresAt: row.rows[0].expires_at };
   });
 }
 
-/** The status of a request made with the given key (null for Robin Admin's own). */
-export async function getApprovalStatus(id: string, keyId: number | null): Promise<{ status: ApprovalStatus; expiresAt: Date } | null> {
+export async function getApprovalStatus(id: string, owner: ApprovalOwner): Promise<{ status: ApprovalStatus; expiresAt: Date } | null> {
+  const byKey = 'keyId' in owner;
   const result = await query<{ status: ApprovalStatus; expires_at: Date }>(`
     SELECT CASE WHEN status = 'pending' AND expires_at <= CURRENT_TIMESTAMP THEN 'expired' ELSE status END AS status, expires_at
-    FROM approval_requests WHERE id = $1 AND api_key_id IS NOT DISTINCT FROM $2`, [id, keyId]);
+    FROM approval_requests WHERE id = $1 AND purpose = $2
+      AND (api_key_id = $3 OR (api_key_id IS NULL AND admin_id = $4))`,
+  [id, byKey ? 'app' : owner.purpose, byKey ? owner.keyId : null, byKey ? null : owner.adminId]);
   const row = result.rows[0];
   return row ? { status: row.status, expiresAt: row.expires_at } : null;
 }
@@ -164,4 +171,48 @@ export async function decideApproval(id: string, device: { id: string; adminId: 
       WHERE id = $1`, [id, status, device.id]);
     return { status, apiKeyId: row.api_key_id, appName: row.app_name, ip: row.ip, context: row.context };
   });
+}
+
+/** Uses an approved Robin Admin request once; false if it isn't approved or was already used. */
+export async function consumeApproval(
+  id: string, adminId: number, purpose: Exclude<ApprovalPurpose, 'app'>, context?: string,
+): Promise<boolean> {
+  const result = await query(`UPDATE approval_requests SET consumed_at = CURRENT_TIMESTAMP
+    WHERE id = $1 AND admin_id = $2 AND purpose = $3 AND status = 'approved' AND consumed_at IS NULL
+      AND decided_at > CURRENT_TIMESTAMP - make_interval(secs => $4) AND ($5::text IS NULL OR context = $5)`,
+  [id, adminId, purpose, APPROVAL_TTL_SECONDS, context ?? null]);
+  return Boolean(result.rowCount);
+}
+
+/** Whether ip is a manual known address or one of the user's own current Beacon addresses. */
+export async function isKnownAddressFor(adminId: number, ip: string): Promise<boolean> {
+  const result = await query(`
+    SELECT 1 FROM host_security_known_addresses k LEFT JOIN beacon_devices d ON d.id = k.beacon_device_id
+    WHERE k.network >>= $2::inet AND (k.expires_at IS NULL OR k.expires_at > CURRENT_TIMESTAMP)
+      AND (k.source = 'manual' OR (k.source = 'beacon' AND k.is_current AND d.admin_id = $1 AND d.revoked_at IS NULL))
+    LIMIT 1`, [adminId, ip]);
+  return Boolean(result.rowCount);
+}
+
+export async function hasApprovalDevice(adminId: number): Promise<boolean> {
+  const result = await query(`SELECT 1 FROM beacon_devices WHERE admin_id = $1 AND revoked_at IS NULL
+    AND 'approvals' = ANY(capabilities) AND last_seen_at > CURRENT_TIMESTAMP - make_interval(mins => $2) LIMIT 1`,
+  [adminId, DEVICE_SEEN_MINUTES]);
+  return Boolean(result.rowCount);
+}
+
+export async function approvalBypassActive(adminId: number): Promise<boolean> {
+  const result = await query('SELECT 1 FROM admins WHERE id = $1 AND approval_bypass_until > CURRENT_TIMESTAMP', [adminId]);
+  return Boolean(result.rowCount);
+}
+
+/** Lets the user sign in and enroll one Beacon device without approval for an hour. */
+export async function grantApprovalBypass(adminId: number): Promise<Date | null> {
+  const result = await query<{ until: Date }>(`UPDATE admins SET approval_bypass_until = CURRENT_TIMESTAMP + interval '1 hour'
+    WHERE id = $1 RETURNING approval_bypass_until AS until`, [adminId]);
+  return result.rows[0]?.until ?? null;
+}
+
+export async function endApprovalBypass(adminId: number): Promise<void> {
+  await query('UPDATE admins SET approval_bypass_until = NULL WHERE id = $1', [adminId]);
 }

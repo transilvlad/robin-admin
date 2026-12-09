@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BeaconAuthorizePage, parseBeaconAuthorization, validBeaconCallback } from './BeaconAuthorize';
 
-const { authorize } = vi.hoisted(() => ({ authorize: vi.fn() }));
-vi.mock('../api/client', () => ({ beaconApi: { authorize } }));
+const { authorize, authorizeApproval } = vi.hoisted(() => ({ authorize: vi.fn(), authorizeApproval: vi.fn() }));
+vi.mock('../api/client', () => ({ beaconApi: { authorize, authorizeApproval } }));
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({ user: { name: 'Jane', email: 'jane@example.test' } }),
 }));
@@ -25,6 +25,7 @@ function parameters() {
 
 describe('Beacon authorization', () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(cleanup);
 
   it('only accepts literal loopback callbacks and unambiguous parameters', () => {
     const valid = parameters();
@@ -52,5 +53,31 @@ describe('Beacon authorization', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('invalid device callback');
     expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ name: 'Jane laptop', state }));
+  });
+
+  it('waits for an existing device to approve the new one', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    authorize
+      .mockResolvedValueOnce({ data: { approval: { id, number: 42, expiresAt: new Date().toISOString() } } })
+      .mockResolvedValueOnce({ data: { redirectTo: `https://evil.example/callback?code=${code}&state=${state}` } });
+    let decide: (value: unknown) => void = () => undefined;
+    authorizeApproval.mockResolvedValueOnce({ data: { status: 'pending' } })
+      .mockReturnValueOnce(new Promise(resolve => { decide = resolve; }));
+    render(<MemoryRouter initialEntries={[`/beacon/authorize?${parameters()}`]}><BeaconAuthorizePage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));
+    expect(await screen.findByLabelText('Approval number')).toHaveTextContent('42');
+    decide({ data: { status: 'approved' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('invalid device callback');
+    expect(authorizeApproval).toHaveBeenCalledTimes(2);
+    expect(authorize).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Jane laptop' }), id);
+  });
+
+  it('stops when the new device is not approved', async () => {
+    authorize.mockResolvedValueOnce({ data: { approval: { id: 'x', number: 7, expiresAt: new Date().toISOString() } } });
+    authorizeApproval.mockResolvedValueOnce({ data: { status: 'denied' } });
+    render(<MemoryRouter initialEntries={[`/beacon/authorize?${parameters()}`]}><BeaconAuthorizePage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('was not approved');
+    expect(authorize).toHaveBeenCalledTimes(1);
   });
 });

@@ -60,7 +60,7 @@ approvalRoutes.post('/', route(async (req, res) => {
   const key = approvalKey(req);
   const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
   const request = await requestApproval({
-    key, appName: key.name,
+    key, purpose: 'app', appName: key.name,
     user: field(body.user, 'user', 255, true),
     ip: clientIp(body.ip),
     context: field(body.context, 'context', 120, false),
@@ -82,7 +82,7 @@ approvalRoutes.get('/:id', route(async (req, res) => {
   const wait = req.query.wait === undefined ? 0 : Number(req.query.wait);
   if (!Number.isInteger(wait) || wait < 0) return fail(400, 'Invalid wait');
   if (!isUuid(id)) return fail(404, 'Approval request not found');
-  const poll = waitForApproval(id, key.id, Math.min(wait, MAX_APPROVAL_WAIT_SECONDS) * 1000);
+  const poll = waitForApproval(id, { keyId: key.id }, Math.min(wait, MAX_APPROVAL_WAIT_SECONDS) * 1000);
   res.on('close', poll.cancel);
   const result = await poll.result;
   if (res.writableEnded || res.destroyed) return;

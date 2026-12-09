@@ -4,6 +4,8 @@ import { getAdminByEmail, updateAdmin } from '../db/queries/admins.js';
 import { createAuditEntry } from '../db/queries/audit.js';
 import { query } from '../db/connection.js';
 import { hashAdminPassword } from './password.js';
+import { listBeaconDevices, revokeBeaconDevice } from '../db/queries/beacon.js';
+import { grantApprovalBypass } from '../db/queries/approvals.js';
 
 vi.mock('../db/queries/admins.js', () => ({
   getAdminByEmail: vi.fn(),
@@ -11,6 +13,8 @@ vi.mock('../db/queries/admins.js', () => ({
 }));
 vi.mock('../db/queries/audit.js', () => ({ createAuditEntry: vi.fn() }));
 vi.mock('../db/connection.js', () => ({ query: vi.fn() }));
+vi.mock('../db/queries/beacon.js', () => ({ listBeaconDevices: vi.fn(), revokeBeaconDevice: vi.fn() }));
+vi.mock('../db/queries/approvals.js', () => ({ grantApprovalBypass: vi.fn() }));
 vi.mock('./password.js', () => ({
   hashAdminPassword: vi.fn().mockResolvedValue('hashed'),
   validatePasswordStrength: vi.fn((password: string) => ({
@@ -52,5 +56,25 @@ describe('resetLocalAdminPassword', () => {
   it('rejects weak passwords before querying for an admin', async () => {
     await expect(resetLocalAdminPassword('admin@example.com', 'weak')).rejects.toThrow('weak password');
     expect(getAdminByEmail).not.toHaveBeenCalled();
+  });
+
+  it('revokes Beacon devices and allows one sign-in without approval when asked', async () => {
+    vi.mocked(getAdminByEmail).mockResolvedValue({ id: 7, email: 'admin@example.com' } as never);
+    vi.mocked(listBeaconDevices).mockResolvedValue([
+      { id: 'a', revokedAt: null }, { id: 'b', revokedAt: new Date() },
+    ] as never);
+
+    await resetLocalAdminPassword('admin@example.com', 'StrongPass1', true);
+
+    expect(revokeBeaconDevice).toHaveBeenCalledTimes(1);
+    expect(revokeBeaconDevice).toHaveBeenCalledWith('a', 7);
+    expect(grantApprovalBypass).toHaveBeenCalledWith(7);
+  });
+
+  it('leaves Beacon alone by default', async () => {
+    vi.mocked(getAdminByEmail).mockResolvedValue({ id: 7, email: 'admin@example.com' } as never);
+    await resetLocalAdminPassword('admin@example.com', 'StrongPass1');
+    expect(listBeaconDevices).not.toHaveBeenCalled();
+    expect(grantApprovalBypass).not.toHaveBeenCalled();
   });
 });

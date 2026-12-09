@@ -7,13 +7,16 @@ import session from 'express-session';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, query } from '../db/connection.js';
 import { initializeSchema } from '../db/schema.js';
-import { createAdmin, deleteAdmin, updateAdmin } from '../db/queries/admins.js';
+import { createAdmin, deleteAdmin, getAdminById, updateAdmin } from '../db/queries/admins.js';
 import { getConfig, updateConfig } from '../db/queries/config.js';
 import { provisionFleetAgent } from '../db/queries/fleet-agents.js';
 import { MAX_BEACON_DEVICES } from '../db/queries/beacon.js';
 import { createAlertDelivery, createAlertWebhook } from '../db/queries/alerts.js';
 import { createApiKey } from '../db/queries/security.js';
 import { approvalRoutes } from './approvals.js';
+import authRoutes from './auth.js';
+import { grantApprovalBypass } from '../db/queries/approvals.js';
+import { hashAdminPassword } from '../services/password.js';
 import { attachApiKey, csrfProtection, enforceIpRestrictions, getCsrfToken } from '../middleware/security.js';
 import { beaconRoutes, beaconProfileRoutes, beaconAdminRoutes } from './beacon.js';
 import { hostSecurityAgentRoutes, hostSecurityRoutes } from './host-security.js';
@@ -48,12 +51,13 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     const app = express();
     app.use(express.json(), session({ secret: 'beacon-integration-only-secret', resave: false, saveUninitialized: false }));
     app.post('/test/session/:id', async (req, res) => {
-      const user = [owner, other, operator, approver].find(item => String(item.id) === req.params.id);
+      const user = await getAdminById(Number(req.params.id));
       if (!user) { res.sendStatus(404); return; }
       req.session.admin = { id: user.id, uid: user.uid, name: user.name, email: user.email, role: user.role };
       res.json({ csrfToken: getCsrfToken(req) });
     });
     app.use('/api', attachApiKey, enforceIpRestrictions, csrfProtection);
+    app.use('/api/auth', authRoutes);
     app.use('/api/beacon', beaconRoutes);
     app.use('/api/approvals', approvalRoutes);
     app.use('/api/profile/beacon-devices', beaconProfileRoutes);
@@ -426,5 +430,100 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     const known = await newKey('Trusts Beacon addresses', { skip: true });
     expect((await ask(known, approver.email, lease.rows[0].ip)).body.data.status).toBe('approved');
     expect((await ask(known)).body.data.status).toBe('pending');
+  }, 60_000);
+
+  it('approves Robin Admin sign-ins and new Beacon devices in Beacon', async () => {
+    const password = 'Signer-password-1234';
+    const signer = await createAdmin('Signer', 'beacon-signer@example.test', await hashAdminPassword(password), 'viewer');
+    let nextSignIn = 10;
+    const signIn = async (ip = `192.0.2.${nextSignIn++}`) => {
+      const response = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+        body: JSON.stringify({ email: signer.email, password }),
+      });
+      return { status: response.status, body: await response.json(), cookie: response.headers.get('set-cookie')?.split(';')[0] ?? '' };
+    };
+    const poll = async (cookie: string, wait = 0) => {
+      const response = await fetch(`${base}/api/auth/login/approval?wait=${wait}`, { headers: { Cookie: cookie } });
+      return { status: response.status, body: await response.json(), cookie: response.headers.get('set-cookie')?.split(';')[0] ?? '' };
+    };
+    const failures = async (reason: string) => (await query(
+      'SELECT 1 FROM admin_login_attempts WHERE email = $1 AND failure_reason = $2', [signer.email, reason])).rowCount;
+
+    await updateConfig({ beaconLoginApproval: 'always' });
+    // Without a Beacon the password is enough unless Beacon is required.
+    expect((await signIn()).status).toBe(200);
+    await updateConfig({ beaconLoginApprovalRequired: true });
+    expect((await signIn()).status).toBe(403);
+    expect(await failures('approval_unavailable')).toBe(1);
+    await updateConfig({ beaconLoginApprovalRequired: false });
+
+    // A first device needs a known address or an administrator's allowance, which it uses up.
+    const browser = await login(signer.id);
+    const request = (name: string, approvalId?: string) => send('/api/beacon/authorize', 'POST', {
+      name, platform: 'linux', arch: 'amd64', appVersion: '1.0.0', redirectUri: callback,
+      state: randomBytes(32).toString('base64url'), codeChallenge: randomBytes(32).toString('base64url'), approvalId,
+    }, { Cookie: browser.cookie, 'X-CSRF-Token': browser.csrfToken });
+    expect((await request('First laptop')).status).toBe(403);
+    await grantApprovalBypass(signer.id);
+    const device = await enroll(signer.id, 'First laptop');
+    expect((await query('SELECT approval_bypass_until FROM admins WHERE id = $1', [signer.id])).rows[0].approval_bypass_until).toBeNull();
+    const as = { Authorization: `Bearer ${device.token}` };
+    expect((await send('/api/beacon/heartbeat', 'POST', { capabilities: ['approvals'] }, as)).status).toBe(200);
+    const prompts = async () => (await send('/api/beacon/events?alerts=0&wait=0', 'GET', undefined, as)).body.data.approvals;
+    const answer = (id: string, body: unknown) => send(`/api/beacon/approvals/${id}`, 'POST', body, as);
+
+    // The pending session can only wait for its approval.
+    const pending = await signIn();
+    expect(pending.status).toBe(202);
+    const { number } = pending.body.data.approval;
+    expect(pending.body.data).not.toHaveProperty('id');
+    expect((await fetch(`${base}/api/profile/beacon-devices`, { headers: { Cookie: pending.cookie } })).status).toBe(401);
+    expect((await poll(pending.cookie)).status).toBe(202);
+    const [prompt] = await prompts();
+    expect(prompt).toMatchObject({ appName: 'Robin Admin', context: 'Sign-in', ip: `192.0.2.${nextSignIn - 1}` });
+    const waiting = poll(pending.cookie, 20);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await answer(prompt.id, { decision: 'approve', number });
+    const approved = await waiting;
+    expect(approved.status).toBe(200);
+    expect(approved.body.data).toMatchObject({ email: signer.email });
+    expect(approved.cookie).not.toBe(pending.cookie);
+    expect((await fetch(`${base}/api/profile/beacon-devices`, { headers: { Cookie: approved.cookie } })).status).toBe(200);
+    expect((await poll(pending.cookie)).status).toBe(401);
+
+    // A refusal or expiry counts as a failed sign-in.
+    const refused = await signIn();
+    await answer((await prompts())[0].id, { decision: 'deny' });
+    expect((await poll(refused.cookie)).status).toBe(401);
+    expect(await failures('approval_denied')).toBe(1);
+    const late = await signIn();
+    await query("UPDATE approval_requests SET expires_at = CURRENT_TIMESTAMP - interval '1 second' WHERE status = 'pending'");
+    expect((await poll(late.cookie)).body.error).toBe('The sign-in approval expired');
+
+    // From unknown addresses only: the device's own address signs in directly.
+    await updateConfig({ beaconLoginApproval: 'unknown' });
+    const lease = await query<{ ip: string }>(`SELECT host(network) AS ip FROM host_security_known_addresses
+      WHERE beacon_device_id = $1 AND is_current`, [device.deviceId]);
+    expect((await signIn(lease.rows[0].ip)).status).toBe(200);
+    expect((await signIn()).status).toBe(202);
+    await query("UPDATE approval_requests SET status = 'expired' WHERE status = 'pending'");
+
+    // A second device is approved on the first, once, for that device name only.
+    const second = await request('Second laptop');
+    expect(second.status).toBe(202);
+    const enrollment = (await prompts())[0];
+    expect(enrollment).toMatchObject({ id: second.body.data.approval.id, context: 'Add device: Second laptop' });
+    const check = (cookie = browser.cookie) => send(`/api/beacon/authorize/approvals/${enrollment.id}`, 'GET', undefined, { Cookie: cookie });
+    expect((await check()).body.data.status).toBe('pending');
+    expect((await check((await login(approver.id)).cookie)).status).toBe(404);
+    expect((await request('Second laptop', enrollment.id)).status).toBe(403);
+    await answer(enrollment.id, { decision: 'approve', number: second.body.data.approval.number });
+    expect((await check()).body.data.status).toBe('approved');
+    expect((await request('Renamed laptop', enrollment.id)).status).toBe(403);
+    expect((await request('Second laptop', enrollment.id)).status).toBe(200);
+    expect((await request('Second laptop', enrollment.id)).status).toBe(403);
+    await updateConfig({ beaconLoginApproval: 'off' });
   }, 60_000);
 });

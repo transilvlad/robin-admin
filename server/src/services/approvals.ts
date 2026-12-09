@@ -5,7 +5,7 @@
 import { createAlertDelivery, listAlertWebhooks } from '../db/queries/alerts.js';
 import {
   createApprovalRequest, decideApproval, getApprovalStatus,
-  type ApprovalDecision, type ApprovalKey, type ApprovalStatus,
+  type ApprovalDecision, type ApprovalKey, type ApprovalOwner, type ApprovalPurpose, type ApprovalStatus,
 } from '../db/queries/approvals.js';
 import { logger } from '../logger.js';
 import { applicableWebhooks, securityAlertPayload } from './alerts/host-security.js';
@@ -19,20 +19,20 @@ export const MAX_APPROVAL_WAIT_SECONDS = 25;
 const openPolls = new Set<LongPoll>();
 
 export async function requestApproval(input: {
-  key: ApprovalKey | null; appName: string; user: string; ip: string; context: string;
+  key: ApprovalKey | null; purpose: ApprovalPurpose; appName: string; user: string; ip: string; context: string;
 }) {
   const request = await createApprovalRequest(input);
   if (request.status === 'pending') wakeBeaconEventPolls();
   return request;
 }
 
-/** Waits up to waitMs for a decision. Returns null for a request the key didn't make. */
-export function waitForApproval(id: string, keyId: number | null, waitMs: number) {
+/** Waits up to waitMs for a decision. Returns null for a request the owner can't read. */
+export function waitForApproval(id: string, owner: ApprovalOwner, waitMs: number) {
   const poll = new LongPoll(CHECK_INTERVAL_MS);
   openPolls.add(poll);
   let latest: Awaited<ReturnType<typeof getApprovalStatus>> = null;
   const result = poll.wait(waitMs, async () => {
-    latest = await getApprovalStatus(id, keyId);
+    latest = await getApprovalStatus(id, owner);
     return latest && latest.status !== 'pending' ? latest : null;
   }).then(decided => decided ?? latest).finally(() => openPolls.delete(poll));
   return { result, cancel: () => poll.cancel() };

@@ -207,6 +207,8 @@ export interface AdminConfig extends OperationsPolicy {
   beaconExpireOnUserDisable: boolean;
   beaconAutoUpdate: boolean;
   beaconUpdateBaseUrl: string;
+  beaconLoginApproval: 'off' | 'unknown' | 'always';
+  beaconLoginApprovalRequired: boolean;
   telemetrySourceWindowDays: number;
   telemetrySourceLabel: string;
   telemetryGroupLabel: string;

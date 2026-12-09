@@ -23,7 +23,7 @@
  */
 
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import { authApi, ApiError } from '../api/client';
+import { authApi, ApiError, type PendingApproval } from '../api/client';
 import { setSessionExpiredHandler } from '../utils/sessionExpiry';
 import type { CurrentUser } from '../types';
 
@@ -31,7 +31,12 @@ interface AuthContextType {
   user: CurrentUser | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  /**
+   * Signs in. When the sign-in needs approval in Robin Beacon, onApproval
+   * receives the number to show, and the call waits until it is decided or
+   * signal aborts.
+   */
+  login: (email: string, password: string, onApproval?: (approval: PendingApproval) => void, signal?: AbortSignal) => Promise<void>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
 }
@@ -65,9 +70,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setSessionExpiredHandler(null);
   }, []);
 
-  const login = async (email: string, password: string) => {
+  const login = async (email: string, password: string, onApproval?: (approval: PendingApproval) => void, signal?: AbortSignal) => {
     const response = await authApi.login(email, password);
-    setUser(response.data ?? null);
+    let data = response.data;
+    if (data && 'approval' in data) {
+      onApproval?.(data.approval);
+      for (;;) {
+        if (signal?.aborted) return;
+        const next = (await authApi.loginApproval()).data;
+        if (next && !('status' in next)) {
+          data = next;
+          break;
+        }
+      }
+    }
+    if (signal?.aborted) return;
+    setUser(data && !('approval' in data) ? data : null);
   };
 
   const logout = async () => {

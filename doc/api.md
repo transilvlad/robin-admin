@@ -28,7 +28,8 @@ Key endpoints:
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/auth/login` | Sign in and establish session |
+| POST | `/auth/login` | Sign in and establish session; returns 202 with `approval.number` when the sign-in needs approval in Robin Beacon |
+| GET | `/auth/login/approval` | Wait up to `wait` seconds (at most 25) for that approval; returns 202 while pending, then signs in like `/auth/login` |
 | POST | `/auth/logout` | Destroy current session |
 | GET | `/auth/me` | Return current authenticated admin |
 | GET | `/auth/csrf` | Return the current session CSRF token |
@@ -61,7 +62,8 @@ by Beacon device endpoints, not general API routes. Message schemas live in
 
 | Method | Path | Authentication and purpose |
 |--------|------|----------------------------|
-| POST | `/beacon/authorize` | Browser session and CSRF; approve a loopback callback |
+| POST | `/beacon/authorize` | Browser session and CSRF; approve a loopback callback. While sign-in approval is on, returns 202 with `approval` until an existing device approves; repeat with `approvalId` |
+| GET | `/beacon/authorize/approvals/:id` | Browser session; wait up to `wait` seconds (at most 25) for a new device's approval |
 | POST | `/beacon/token` | Exchange a one-time code and PKCE verifier |
 | POST | `/beacon/heartbeat` | Device token; register the server-observed address and renew its lease |
 | GET | `/beacon/status` | Device token; read the device and its leases |

@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, Bell, Plus, Edit, Trash2, Shield, Eye, Pencil, KeyRound, ShieldOff, X, Users } from 'lucide-react';
+import { Activity, Bell, Plus, Edit, Trash2, Shield, Eye, Pencil, KeyRound, ShieldOff, X, Users, Radio } from 'lucide-react';
 import { adminsApi, apiKeysApi, ApiError, type ApiKey } from '../api/client';
 import { AdminNotice, SettingsCard, StatusBadge } from '../components/administration/AdminPrimitives';
 import { Table } from '../components/ui/Table';
@@ -204,6 +204,16 @@ export function AdminsPage() {
     }
   };
 
+  const handleAllowWithoutApproval = async (admin: Admin) => {
+    if (!(await confirm(`Let ${admin.name} <${admin.email}> sign in and add one Robin Beacon device without approval for the next hour?`))) return;
+    try {
+      const response = await adminsApi.allowWithoutApproval(admin.id);
+      alert(`Allowed until ${new Date(response.data?.until ?? Date.now()).toLocaleTimeString()}.`);
+    } catch (err) {
+      alert(err instanceof ApiError ? err.message : 'Failed to allow sign-in without approval');
+    }
+  };
+
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleString();
   };
@@ -303,9 +313,18 @@ export function AdminsPage() {
     {
       key: 'actions',
       header: 'Actions',
-      className: 'w-24',
+      className: 'w-32',
       render: (admin: Admin) => (
         <div className="flex gap-1">
+          {admin.id !== user?.id && (
+            <button
+              onClick={() => handleAllowWithoutApproval(admin)}
+              className="p-1.5 hover:bg-gray-100 dark:hover:bg-robin-gray-700 rounded-sm"
+              title="Allow sign-in without Beacon approval"
+            >
+              <Radio className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={() => openEditModal(admin)}
             className="p-1.5 hover:bg-gray-100 dark:hover:bg-robin-gray-700 rounded-sm"

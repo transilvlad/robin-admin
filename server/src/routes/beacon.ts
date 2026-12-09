@@ -12,8 +12,9 @@ import { requireAdmin } from '../middleware/rbac.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
 import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
 import { MAX_EVENT_WAIT_SECONDS, pollBeaconEvents } from '../services/beacon-events.js';
-import { ApprovalError, type ApprovalDecision } from '../db/queries/approvals.js';
-import { answerApproval } from '../services/approvals.js';
+import { ApprovalError, consumeApproval, endApprovalBypass, type ApprovalDecision } from '../db/queries/approvals.js';
+import { answerApproval, MAX_APPROVAL_WAIT_SECONDS, waitForApproval } from '../services/approvals.js';
+import { enrollmentContext, startEnrollmentApproval } from '../services/login-approval.js';
 import { beaconReleaseVersion } from '../services/beacon-release.js';
 
 export const beaconRoutes = Router();
@@ -171,6 +172,27 @@ beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return fail(400, 'Invalid PKCE challenge');
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(state)) return fail(400, 'Invalid authorization state');
   const device = metadata(input);
+  // While sign-in approval is on, a new device is approved on an existing one (see startEnrollmentApproval).
+  if (input.approvalId !== undefined) {
+    if (typeof input.approvalId !== 'string' || !isUuid(input.approvalId)
+      || !await consumeApproval(input.approvalId, user.id, 'enroll', enrollmentContext(device.name))) {
+      return fail(403, 'The new device was not approved');
+    }
+  } else {
+    let start;
+    try {
+      start = await startEnrollmentApproval(user, await getTrustedClientIp(req), device.name);
+    } catch (error) {
+      if (error instanceof ApprovalError) return fail(error.status, error.message);
+      throw error;
+    }
+    if (start.kind === 'refused') return fail(403, start.message);
+    if (start.kind === 'pending') {
+      res.status(202).json({ success: true, data: { approval: { id: start.id, number: start.number, expiresAt: start.expiresAt } } });
+      return;
+    }
+  }
+  await endApprovalBypass(user.id);
   const code = await createBeaconAuthorization({ adminId: user.id, adminUid: user.uid, challenge, redirectUri, device });
   await logAudit(req, AuditActions.BEACON_AUTHORIZE, {
     entityType: 'beacon_device', newValues: { name: device.name, platform: device.platform, arch: device.arch },
@@ -180,6 +202,21 @@ beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
   callback.searchParams.set('state', state);
   res.setHeader('Cache-Control', 'no-store');
   res.json({ success: true, data: { redirectTo: callback.toString() } });
+}));
+
+// Long-poll for the browser while an existing device approves a new one.
+beaconRoutes.get('/authorize/approvals/:id', route(async (req, res) => {
+  const user = sessionUser(req);
+  const id = String(req.params.id);
+  if (!isUuid(id)) return fail(404, 'Approval request not found');
+  const wait = Math.min(Math.max(Number(req.query.wait) || 0, 0), MAX_APPROVAL_WAIT_SECONDS);
+  const poll = waitForApproval(id, { adminId: user.id, purpose: 'enroll' }, wait * 1000);
+  res.on('close', poll.cancel);
+  const result = await poll.result;
+  if (res.writableEnded || res.destroyed) return;
+  if (!result) return fail(404, 'Approval request not found');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ success: true, data: { status: result.status } });
 }));
 
 beaconRoutes.post('/token', enrollmentLimiter, route(async (req, res) => {

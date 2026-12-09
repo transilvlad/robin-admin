@@ -34,6 +34,8 @@ interface AdminConfig extends OperationsPolicy {
   beaconExpireOnUserDisable: boolean;
   beaconAutoUpdate: boolean;
   beaconUpdateBaseUrl: string;
+  beaconLoginApproval: 'off' | 'unknown' | 'always';
+  beaconLoginApprovalRequired: boolean;
   reportingCacheMiB: number;
   reportingCacheEntries: number;
   reportingCacheTtlSeconds: number;
@@ -272,6 +274,8 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
     beaconExpireOnUserDisable: true,
     beaconAutoUpdate: true,
     beaconUpdateBaseUrl: 'https://github.com/transilvlad/robin-admin/releases',
+    beaconLoginApproval: 'off',
+    beaconLoginApprovalRequired: false,
     reportingRetentionDays: 365,
     reportingCacheMiB: 128,
     reportingCacheEntries: 200,
@@ -1320,6 +1324,26 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
                 </label>
                 <Input label="Update release URL" type="url" value={config.beaconUpdateBaseUrl} disabled={!isAdmin}
                   onChange={event => setConfig({ ...config, beaconUpdateBaseUrl: event.target.value })} />
+                <label className="block">
+                  <span className="mb-1 block text-sm font-medium">Approve Robin Admin sign-ins in Beacon</span>
+                  <select className="input w-full" value={config.beaconLoginApproval} disabled={!isAdmin}
+                    onChange={event => setConfig({ ...config, beaconLoginApproval: event.target.value as AdminConfig['beaconLoginApproval'] })}>
+                    <option value="off">Off</option>
+                    <option value="unknown">From unknown addresses</option>
+                    <option value="always">Always</option>
+                  </select>
+                  <span className="mt-1 block text-xs text-gray-500">
+                    After the password, the user picks the number shown on the sign-in page in Robin Beacon. New Beacon devices
+                    then need approval on an existing one.
+                  </span>
+                </label>
+                <label className="flex items-start gap-3">
+                  <input type="checkbox" checked={config.beaconLoginApprovalRequired} disabled={!isAdmin || config.beaconLoginApproval === 'off'}
+                    onChange={event => setConfig({ ...config, beaconLoginApprovalRequired: event.target.checked })} />
+                  <span><span className="block font-medium">Require Robin Beacon to sign in</span>
+                    <span className="text-sm text-gray-500">Otherwise users without Beacon sign in with the password alone.</span>
+                  </span>
+                </label>
               </div>
               {isAdmin && (
                 <div className="space-y-3 border-t border-gray-200 pt-5 dark:border-robin-gray-700">

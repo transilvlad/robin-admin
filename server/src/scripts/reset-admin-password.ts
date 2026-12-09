@@ -14,7 +14,7 @@ function readStdin(): Promise<string> {
 function getEmail(): string {
   const emailIndex = process.argv.indexOf('--email');
   if (emailIndex === -1 || !process.argv[emailIndex + 1]) {
-    throw new Error('Usage: npm run admin:reset-password -- --email admin@example.com');
+    throw new Error('Usage: npm run admin:reset-password -- --email admin@example.com [--clear-approvals]');
   }
   return process.argv[emailIndex + 1];
 }
@@ -26,8 +26,12 @@ async function main(): Promise<void> {
     throw new Error('Provide the new password through ROBIN_ADMIN_NEW_PASSWORD or standard input');
   }
 
-  await resetLocalAdminPassword(email, password);
+  const clearApprovals = process.argv.includes('--clear-approvals');
+  await resetLocalAdminPassword(email, password, clearApprovals);
   process.stdout.write(`Password reset completed for ${email.trim().toLowerCase()}\n`);
+  if (clearApprovals) {
+    process.stdout.write('Robin Beacon devices revoked; sign-in without approval is allowed for one hour\n');
+  }
 }
 
 main()

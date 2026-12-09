@@ -59,6 +59,22 @@ printf '%s\n' 'NewStrongPassword1' | npm --prefix server run admin:reset-passwor
 
 The command applies the normal password policy, uses the existing bcrypt helper, invalidates active sessions and any active recovery tokens, and writes an audit entry.
 
+Add `--clear-approvals` for a user who lost their Robin Beacon devices while sign-in approval is on. It also revokes the user's devices and lets them sign in and add one new device without approval for the next hour.
+
+### Sign-in approval in Robin Beacon
+
+Under **Administration → Security → Robin Beacon**, **Approve Robin Admin sign-ins in Beacon** can be set to:
+
+- **Off** (default).
+- **From unknown addresses**: sign-ins from a manual known address or one of the user's own current Beacon addresses need only the password.
+- **Always**.
+
+After a correct password the sign-in page shows a number, and the user picks it in the Robin Beacon dialog within 2 minutes. Until then the session can only wait for the approval; every other route refuses it. An approved sign-in starts a new session. A denial, a report or an expired request counts as a failed login for login protection, and three refusals pause further prompts for 15 minutes.
+
+Users without a Beacon that answers approvals sign in with the password alone, unless **Require Robin Beacon to sign in** is on.
+
+While approval is on, adding a Beacon device needs approval too: a new device is approved on one the user already has. A user's first device must be added from a known address. An administrator can let another user sign in and add one device without approval for an hour with the radio icon in **Administration → Access**, which is audited; adding the device ends the allowance.
+
 ## Health checks
 
 - `GET /health/live` checks that the process is serving requests.

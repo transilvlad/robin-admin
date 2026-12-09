@@ -2,13 +2,13 @@
  * Login page.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { Spinner } from '../components/ui/Spinner';
-import { ApiError, authApi } from '../api/client';
+import { ApiError, authApi, type PendingApproval } from '../api/client';
 
 export function LoginPage() {
   const { login, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -20,6 +20,10 @@ export function LoginPage() {
   const [showRecovery, setShowRecovery] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [setupRequired, setSetupRequired] = useState<boolean | null>(null);
+  const [approval, setApproval] = useState<PendingApproval | null>(null);
+  const approvalAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => approvalAbort.current?.abort(), []);
 
   // Check if setup is required
   useEffect(() => {
@@ -57,18 +61,30 @@ export function LoginPage() {
     e.preventDefault();
     setError('');
     setIsLoading(true);
+    const abort = new AbortController();
+    approvalAbort.current = abort;
 
     try {
-      await login(email, password);
+      await login(email, password, setApproval, abort.signal);
     } catch (err) {
+      if (abort.signal.aborted) return;
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
         setError('An unexpected error occurred');
       }
     } finally {
-      setIsLoading(false);
+      if (!abort.signal.aborted) {
+        setIsLoading(false);
+        setApproval(null);
+      }
     }
+  };
+
+  const cancelApproval = () => {
+    approvalAbort.current?.abort();
+    setApproval(null);
+    setIsLoading(false);
   };
 
   const handleRecovery = async (e: React.FormEvent) => {
@@ -97,7 +113,17 @@ export function LoginPage() {
             <p className="text-gray-500 dark:text-gray-400">Sign in to your account</p>
           </div>
 
-          {/* Form */}
+          {approval ? (
+            <div className="space-y-4 text-center">
+              <p className="text-gray-700 dark:text-gray-300">Approve this sign-in in Robin Beacon. Choose this number:</p>
+              <p className="text-5xl font-bold tracking-widest text-robin-orange" aria-label="Approval number">{approval.number}</p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                The request expires at {new Date(approval.expiresAt).toLocaleTimeString()}.
+              </p>
+              <Spinner className="mx-auto text-robin-orange" />
+              <Button variant="secondary" className="w-full" onClick={cancelApproval}>Cancel</Button>
+            </div>
+          ) : (
           <form onSubmit={showRecovery ? handleRecovery : handleSubmit} className="space-y-4">
             {error && (
               <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-sm text-red-600 dark:text-red-400 text-sm">
@@ -146,6 +172,7 @@ export function LoginPage() {
               {showRecovery ? 'Back to sign in' : 'Forgot password?'}
             </button>
           </form>
+          )}
 
         </div>
       </div>

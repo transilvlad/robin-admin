@@ -5,6 +5,10 @@ export interface BeaconSettings {
   beaconExpireOnUserDisable: boolean;
   beaconAutoUpdate: boolean;
   beaconUpdateBaseUrl: string;
+  /** When Robin Admin sign-ins need approval in Beacon. */
+  beaconLoginApproval: 'off' | 'unknown' | 'always';
+  /** Refuse sign-ins that need approval when the user has no Beacon to approve them. */
+  beaconLoginApprovalRequired: boolean;
 }
 
 export const BEACON_DEFAULTS: BeaconSettings = {
@@ -14,12 +18,14 @@ export const BEACON_DEFAULTS: BeaconSettings = {
   beaconExpireOnUserDisable: true,
   beaconAutoUpdate: true,
   beaconUpdateBaseUrl: 'https://github.com/transilvlad/robin-admin/releases',
+  beaconLoginApproval: 'off',
+  beaconLoginApprovalRequired: false,
 };
 
 export const BEACON_KEYS = Object.keys(BEACON_DEFAULTS) as Array<keyof BeaconSettings>;
 
 export function validateBeaconSettings(updates: Record<string, unknown>): string | null {
-  for (const key of ['beaconEnabled', 'beaconExpireOnUserDisable', 'beaconAutoUpdate'] as const) {
+  for (const key of ['beaconEnabled', 'beaconExpireOnUserDisable', 'beaconAutoUpdate', 'beaconLoginApprovalRequired'] as const) {
     if (updates[key] !== undefined && typeof updates[key] !== 'boolean') return `${key} must be a boolean`;
   }
   for (const [key, min, max] of [
@@ -30,6 +36,9 @@ export function validateBeaconSettings(updates: Record<string, unknown>): string
     if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max)) {
       return `${key} must be an integer between ${min} and ${max}`;
     }
+  }
+  if (updates.beaconLoginApproval !== undefined && !['off', 'unknown', 'always'].includes(updates.beaconLoginApproval as string)) {
+    return 'beaconLoginApproval must be off, unknown or always';
   }
   if (updates.beaconUpdateBaseUrl !== undefined) {
     if (typeof updates.beaconUpdateBaseUrl !== 'string') return 'beaconUpdateBaseUrl must be an HTTPS URL';

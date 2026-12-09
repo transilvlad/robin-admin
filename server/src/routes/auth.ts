@@ -3,7 +3,10 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { getAdminByEmail, resetAdminPasswordWithRecoveryToken, updateLastLogin } from '../db/queries/admins.js';
+import { getAdminByEmail, getAdminById, resetAdminPasswordWithRecoveryToken, updateLastLogin } from '../db/queries/admins.js';
+import { ApprovalError, consumeApproval } from '../db/queries/approvals.js';
+import { MAX_APPROVAL_WAIT_SECONDS, waitForApproval } from '../services/approvals.js';
+import { startLoginApproval } from '../services/login-approval.js';
 import { updateAdmin } from '../db/queries/admins.js';
 import { query } from '../db/connection.js';
 import { hashAdminPassword, validatePasswordStrength, verifyAdminPassword } from '../services/password.js';
@@ -145,62 +148,148 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
       return;
     }
 
-    // Update last login
-    await updateLastLogin(admin.id);
-
-    await new Promise<void>((resolve, reject) => {
-      req.session.regenerate((err) => {
-        if (err) reject(err);
-        else resolve();
-      });
-    });
-
-    const now = Date.now();
-    req.session.admin = {
-      id: admin.id,
-      uid: admin.uid,
-      name: admin.name,
-      email: admin.email,
-      role: admin.role,
-      allowedCidrs: admin.allowedCidrs,
-    };
-    req.session.authenticatedAt = now;
-    req.session.lastSeenAt = now;
-    getCsrfToken(req);
-
-    await recordLoginAttempt({
-      email: normalizedEmail,
-      ipAddress,
-      userAgent,
-      success: true,
-    });
-
-    // Audit log
-    await logAudit(req, AuditActions.ADMIN_LOGIN, {
-      entityType: 'admin',
-      entityId: admin.id.toString(),
-    });
-
-    logger.info('Admin login successful', { email: admin.email, ip: ipAddress });
-
-    res.json({
-      success: true,
-      data: {
-        id: admin.id,
-        uid: admin.uid,
-        name: admin.name,
-        email: admin.email,
-        role: admin.role,
-        allowedCidrs: admin.allowedCidrs,
-        csrfToken: req.session.csrfToken,
-      },
-    });
+    let approval;
+    try {
+      approval = await startLoginApproval(admin, ipAddress);
+    } catch (error) {
+      if (!(error instanceof ApprovalError)) throw error;
+      res.status(error.status).json({ success: false, error: error.message });
+      return;
+    }
+    if (approval.kind === 'refused') {
+      await handleFailedLogin(req, normalizedEmail, ipAddress, userAgent, 'approval_unavailable');
+      res.status(403).json({ success: false, error: approval.message });
+      return;
+    }
+    if (approval.kind === 'pending') {
+      // The new session can only wait for the approval; requireAuth refuses it everywhere else.
+      await regenerateSession(req);
+      req.session.pendingLogin = { adminId: admin.id, email: normalizedEmail, approvalId: approval.id };
+      res.status(202).json({ success: true, data: { approval: { number: approval.number, expiresAt: approval.expiresAt } } });
+      return;
+    }
+    await completeLogin(req, res, admin, ipAddress, userAgent);
   } catch (error) {
     logger.error('Login failed', { error: (error as Error).message });
     res.status(500).json({
       success: false,
       error: 'Login failed',
     });
+  }
+});
+
+function regenerateSession(req: Request): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    req.session.regenerate((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+async function completeLogin(
+  req: Request,
+  res: Response,
+  admin: { id: number; uid: string; name: string; email: string; role: 'viewer' | 'editor' | 'admin'; allowedCidrs: string[] },
+  ipAddress: string,
+  userAgent: string | undefined,
+  approvalId?: string,
+): Promise<void> {
+  await updateLastLogin(admin.id);
+  await regenerateSession(req);
+
+  const now = Date.now();
+  req.session.admin = {
+    id: admin.id,
+    uid: admin.uid,
+    name: admin.name,
+    email: admin.email,
+    role: admin.role,
+    allowedCidrs: admin.allowedCidrs,
+  };
+  req.session.authenticatedAt = now;
+  req.session.lastSeenAt = now;
+  getCsrfToken(req);
+
+  await recordLoginAttempt({
+    email: admin.email,
+    ipAddress,
+    userAgent,
+    success: true,
+  });
+
+  await logAudit(req, AuditActions.ADMIN_LOGIN, {
+    entityType: 'admin',
+    entityId: admin.id.toString(),
+    ...(approvalId && { newValues: { approvalId } }),
+  });
+
+  logger.info('Admin login successful', { email: admin.email, ip: ipAddress });
+
+  res.json({
+    success: true,
+    data: {
+      id: admin.id,
+      uid: admin.uid,
+      name: admin.name,
+      email: admin.email,
+      role: admin.role,
+      allowedCidrs: admin.allowedCidrs,
+      csrfToken: req.session.csrfToken,
+    },
+  });
+}
+
+/**
+ * GET /api/auth/login/approval?wait=<seconds>
+ * Waits for the pending sign-in's approval in Robin Beacon and completes it.
+ */
+router.get('/login/approval', async (req: Request, res: Response) => {
+  try {
+    const pending = req.session?.pendingLogin;
+    if (!pending) {
+      res.status(401).json({ success: false, error: 'No sign-in is waiting for approval' });
+      return;
+    }
+    const wait = Math.min(Math.max(Number(req.query.wait) || 0, 0), MAX_APPROVAL_WAIT_SECONDS);
+    const poll = waitForApproval(pending.approvalId, { adminId: pending.adminId, purpose: 'login' }, wait * 1000);
+    res.on('close', poll.cancel);
+    const result = await poll.result;
+    if (res.writableEnded || res.destroyed) return;
+    // Another request may have finished this sign-in while we waited.
+    if (req.session.pendingLogin?.approvalId !== pending.approvalId) {
+      res.status(401).json({ success: false, error: 'No sign-in is waiting for approval' });
+      return;
+    }
+    if (result?.status === 'pending') {
+      res.status(202).json({ success: true, data: { status: 'pending' } });
+      return;
+    }
+    delete req.session.pendingLogin;
+    const ipAddress = await getTrustedClientIp(req);
+    const userAgent = req.headers['user-agent'];
+    if (result?.status === 'approved') {
+      // Only one request can use an approval; a concurrent one has already signed in.
+      if (!await consumeApproval(pending.approvalId, pending.adminId, 'login')) {
+        res.status(401).json({ success: false, error: 'No sign-in is waiting for approval' });
+        return;
+      }
+      const admin = await getAdminById(pending.adminId);
+      if (admin && !admin.disabled) {
+        await completeLogin(req, res, admin, ipAddress, userAgent, pending.approvalId);
+        return;
+      }
+    }
+    const reason = result?.status === 'expired' ? 'approval_expired'
+      : result?.status === 'reported' ? 'approval_reported' : 'approval_denied';
+    await handleFailedLogin(req, pending.email, ipAddress, userAgent, reason);
+    res.status(401).json({
+      success: false,
+      error: result?.status === 'expired' ? 'The sign-in approval expired' : 'The sign-in was not approved',
+    });
+  } catch (error) {
+    logger.error('Login approval failed', { error: (error as Error).message });
+    res.status(500).json({ success: false, error: 'Login failed' });
   }
 });
 

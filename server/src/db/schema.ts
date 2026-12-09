@@ -3939,10 +3939,14 @@ export async function initializeSchema(): Promise<void> {
       ALTER TABLE admin_api_keys
         ADD COLUMN IF NOT EXISTS approval_skip_known BOOLEAN NOT NULL DEFAULT false,
         ADD COLUMN IF NOT EXISTS approval_users UUID[] NOT NULL DEFAULT '{}';
-      -- A request to approve a sign-in in Robin Beacon. api_key_id is null for
-      -- Robin Admin's own sign-ins. choices holds the three numbers Beacon shows.
+      -- Lets a user sign in and enroll a Robin Beacon device without approval until then.
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS approval_bypass_until TIMESTAMPTZ;
+      -- A request to approve something in Robin Beacon: an app's sign-in
+      -- (purpose 'app', with its API key), a Robin Admin sign-in ('login') or a
+      -- new Beacon device ('enroll'). choices holds the three numbers Beacon shows.
       CREATE TABLE IF NOT EXISTS approval_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        purpose VARCHAR(8) NOT NULL DEFAULT 'app',
         api_key_id INTEGER REFERENCES admin_api_keys(id) ON DELETE CASCADE,
         app_name VARCHAR(120) NOT NULL,
         admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
@@ -3955,7 +3959,9 @@ export async function initializeSchema(): Promise<void> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         expires_at TIMESTAMPTZ NOT NULL,
         decided_at TIMESTAMPTZ,
-        CONSTRAINT approval_request_status CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'reported'))
+        consumed_at TIMESTAMPTZ,
+        CONSTRAINT approval_request_status CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'reported')),
+        CONSTRAINT approval_request_purpose CHECK ((purpose = 'app') = (api_key_id IS NOT NULL) AND purpose IN ('app', 'login', 'enroll'))
       );
       CREATE INDEX IF NOT EXISTS approval_requests_admin ON approval_requests (admin_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS approval_requests_pending ON approval_requests (expires_at) WHERE status = 'pending';

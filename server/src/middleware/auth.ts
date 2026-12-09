@@ -18,6 +18,8 @@ declare module 'express-session' {
       allowedCidrs?: string[];
     };
     authenticatedAt?: number;
+    /** Set after a correct password while the sign-in waits for approval in Robin Beacon. */
+    pendingLogin?: { adminId: number; email: string; approvalId: string };
     lastSeenAt?: number;
     csrfToken?: string;
   }

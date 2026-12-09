@@ -405,13 +405,23 @@ export const clientErrorsApi = {
   }),
 };
 
+/** A sign-in waiting for approval in Robin Beacon; show number to the user. */
+export interface PendingApproval {
+  number: number;
+  expiresAt: string;
+}
+
 // Auth API
 export const authApi = {
   login: (email: string, password: string) =>
-    request<ApiResponse<CurrentUser>>('/auth/login', {
+    request<ApiResponse<CurrentUser | { approval: PendingApproval }>>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+
+  /** Waits up to 25 seconds for the pending sign-in's approval. */
+  loginApproval: () =>
+    request<ApiResponse<CurrentUser | { status: 'pending' }>>('/auth/login/approval?wait=25'),
 
   logout: () =>
     request<ApiResponse>('/auth/logout', { method: 'POST' }).finally(() => {
@@ -1013,6 +1023,10 @@ export const modulesApi = {
 
 // Admins API
 export const adminsApi = {
+  /** Lets another user sign in and enroll one Robin Beacon device without approval for an hour. */
+  allowWithoutApproval: (id: number) =>
+    request<ApiResponse<{ until: string }>>(`/admins/${id}/approval-bypass`, { method: 'POST' }),
+
   list: (page = 1, limit = 50) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     return request<PaginatedResponse<Admin>>(`/admins?${params}`);
@@ -2956,10 +2970,16 @@ export const sshAccessApi = {
 
 export const beaconApi = {
   downloadInfo: () => request<ApiResponse<BeaconDownloadInfo>>('/profile/beacon-devices/download-info'),
-  authorize: (authorization: BeaconAuthorization) => request<ApiResponse<{ redirectTo: string }>>('/beacon/authorize', {
+  authorize: (authorization: BeaconAuthorization, approvalId?: string) => request<ApiResponse<
+    { redirectTo: string } | { approval: PendingApproval & { id: string } }
+  >>('/beacon/authorize', {
     method: 'POST',
-    body: JSON.stringify(authorization),
+    body: JSON.stringify({ ...authorization, approvalId }),
   }),
+  /** Waits up to 25 seconds for an existing device to approve the new one. */
+  authorizeApproval: (id: string) => request<ApiResponse<{ status: string }>>(
+    `/beacon/authorize/approvals/${encodeURIComponent(id)}?wait=25`,
+  ),
   devices: (admin = false) => request<ApiResponse<BeaconDevice[]>>(
     admin ? '/security/beacon-devices' : '/profile/beacon-devices',
   ),

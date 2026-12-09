@@ -20,6 +20,7 @@ import { logAudit, AuditActions } from '../middleware/audit.js';
 import { logger } from '../logger.js';
 import type { AdminRole } from '../types/index.js';
 import { routeParam } from './params.js';
+import { grantApprovalBypass } from '../db/queries/approvals.js';
 
 const router = Router();
 
@@ -460,6 +461,36 @@ router.delete('/:id', async (req: Request, res: Response) => {
       success: false,
       error: 'Failed to delete admin',
     });
+  }
+});
+
+/**
+ * POST /api/admins/:id/approval-bypass
+ * Let another user sign in and enroll one Robin Beacon device without approval for an hour.
+ */
+router.post('/:id/approval-bypass', async (req: Request, res: Response) => {
+  try {
+    const id = parseInt(routeParam(req, 'id'), 10);
+    if (isNaN(id)) {
+      res.status(400).json({ success: false, error: 'Invalid admin ID' });
+      return;
+    }
+    if (req.session.admin?.id === id) {
+      res.status(400).json({ success: false, error: 'Another administrator must allow this for you' });
+      return;
+    }
+    const until = await grantApprovalBypass(id);
+    if (!until) {
+      res.status(404).json({ success: false, error: 'Admin not found' });
+      return;
+    }
+    await logAudit(req, AuditActions.APPROVAL_BYPASS, {
+      entityType: 'admin', entityId: String(id), newValues: { until: until.toISOString() },
+    });
+    res.json({ success: true, data: { until } });
+  } catch (error) {
+    logger.error('Failed to allow sign-in without approval', { error: (error as Error).message });
+    res.status(500).json({ success: false, error: 'Failed to allow sign-in without approval' });
   }
 });
 

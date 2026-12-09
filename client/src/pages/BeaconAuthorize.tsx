@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { beaconApi } from '../api/client';
+import { beaconApi, type PendingApproval } from '../api/client';
 import { Button } from '../components/ui/Button';
 import { PageHeader } from '../components/ui/PageHeader';
 import { appIcons } from '../constants/appIcons';
@@ -59,14 +59,31 @@ export function BeaconAuthorizePage() {
   const authorization = parseBeaconAuthorization(params);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [approval, setApproval] = useState<PendingApproval | null>(null);
+  const unmounted = useRef(false);
+
+  useEffect(() => () => { unmounted.current = true; }, []);
 
   async function approve() {
     if (!authorization || busy) return;
     setBusy(true);
     setError('');
     try {
-      const response = await beaconApi.authorize(authorization);
-      const callback = response.data?.redirectTo;
+      let response = await beaconApi.authorize(authorization);
+      if (response.data && 'approval' in response.data) {
+        // While sign-in approval is on, an existing Beacon device approves the new one.
+        const pending = response.data.approval;
+        setApproval(pending);
+        let status = 'pending';
+        while (status === 'pending' && !unmounted.current) {
+          status = (await beaconApi.authorizeApproval(pending.id)).data?.status ?? 'expired';
+        }
+        if (unmounted.current) return;
+        setApproval(null);
+        if (status !== 'approved') throw new Error('The new device was not approved on your existing Robin Beacon.');
+        response = await beaconApi.authorize(authorization, pending.id);
+      }
+      const callback = response.data && 'redirectTo' in response.data ? response.data.redirectTo : undefined;
       if (!callback || !validBeaconCallback(callback, authorization)) {
         throw new Error('The server returned an invalid device callback.');
       }
@@ -105,6 +122,13 @@ export function BeaconAuthorizePage() {
             This device can update its own known network addresses until you revoke it. Known addresses classify sign-ins;
             they do not grant SSH access or change firewalls.
           </p>
+          {approval && (
+            <p className="rounded-lg bg-orange-50 p-4 text-sm dark:bg-orange-900/20">
+              Approve this device in Robin Beacon on a device you already use. Choose
+              <span className="mx-1 text-xl font-bold text-robin-orange" aria-label="Approval number">{approval.number}</span>
+              before {new Date(approval.expiresAt).toLocaleTimeString()}.
+            </p>
+          )}
           {error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
           <div className="flex flex-wrap gap-3">
             <Button onClick={() => void approve()} isLoading={busy}>Approve device</Button>
