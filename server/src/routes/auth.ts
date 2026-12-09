@@ -29,6 +29,16 @@ import { enqueuePasswordRecoveryEmail } from '../services/email/messages.js';
 const router = Router();
 
 // Rate limit for login attempts
+// Each poll waits up to 25 seconds, so a waiting sign-in needs only a few a minute.
+const approvalPollLimiter = rateLimit({
+  keyGenerator: (req) => getTrustedClientIp(req),
+  windowMs: 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: 'Too many requests' },
+});
+
 const loginLimiter = rateLimit({
   // The same client IP as every other security decision, not Express's req.ip,
   // which trusts one X-Forwarded-For hop even when nothing proxies the request.
@@ -244,7 +254,7 @@ async function completeLogin(
  * GET /api/auth/login/approval?wait=<seconds>
  * Waits for the pending sign-in's approval in Robin Beacon and completes it.
  */
-router.get('/login/approval', async (req: Request, res: Response) => {
+router.get('/login/approval', approvalPollLimiter, async (req: Request, res: Response) => {
   try {
     const pending = req.session?.pendingLogin;
     if (!pending) {

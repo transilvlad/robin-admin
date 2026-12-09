@@ -7,6 +7,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import ipaddr from 'ipaddr.js';
 import { query } from '../db/connection.js';
 import { normalizeIpNetwork } from '../middleware/security.js';
 import { parseAgentLabels, AgentLabelError } from './agent-labels.js';
@@ -124,6 +125,40 @@ function future(input: unknown, required: boolean, maxMs?: number): Date | null 
   return new Date(ms);
 }
 
+/**
+ * A network grant as the gate enforces it. IPv4-mapped IPv6 becomes IPv4, as
+ * on the agent, which rejects a whole list with a network it can't use and
+ * then stops enforcing. `0.0.0.0/0` and `::/0` open a host for maintenance.
+ */
+export function grantNetwork(value: string): string {
+  const input = value.trim();
+  if (input.includes('%')) return fail('Scoped addresses are not supported');
+  let address: ipaddr.IPv4 | ipaddr.IPv6;
+  let bits: number;
+  try {
+    if (input.includes('/')) {
+      [address, bits] = ipaddr.parseCIDR(input);
+    } else {
+      address = ipaddr.parse(input);
+      bits = address.kind() === 'ipv4' ? 32 : 128;
+    }
+  } catch {
+    return fail('Each network must be an IP address or CIDR');
+  }
+  if (address.kind() === 'ipv6' && (address as ipaddr.IPv6).isIPv4MappedAddress()) {
+    if (bits < 96) return fail('An IPv4-mapped network needs a prefix of at least /96');
+    address = (address as ipaddr.IPv6).toIPv4Address();
+    bits -= 96;
+  }
+  const network = address.kind() === 'ipv4'
+    ? ipaddr.IPv4.networkAddressFromCIDR(`${address.toString()}/${bits}`)
+    : ipaddr.IPv6.networkAddressFromCIDR(`${address.toString()}/${bits}`);
+  if (network.toString() !== address.toString()) {
+    return fail(`${input} has host bits set; use ${network.toString()}/${bits}`);
+  }
+  return `${address.toString()}/${bits}`;
+}
+
 export interface GrantInput {
   adminId: number | null;
   networks: string[];
@@ -141,10 +176,9 @@ export function parseGrantInput(raw: unknown): GrantInput {
   if (adminId !== null && (!Number.isSafeInteger(adminId) || adminId < 1)) return fail('Invalid user');
   const rawNetworks = input.networks === undefined ? [] : input.networks;
   if (!Array.isArray(rawNetworks) || rawNetworks.length > 8) return fail('At most eight networks per grant');
-  const networks = [...new Set(rawNetworks.map(value => {
-    const network = typeof value === 'string' ? normalizeIpNetwork(value.trim()) : null;
-    return network ?? fail('Each network must be an IP address or CIDR');
-  }))];
+  const networks = [...new Set(rawNetworks.map(value => typeof value === 'string'
+    ? grantNetwork(value)
+    : fail('Each network must be an IP address or CIDR')))];
   if ((adminId === null) === (networks.length === 0)) return fail('A grant is for either a user or networks');
   const agentId = input.agentId === undefined || input.agentId === null ? null : text(input.agentId, 'host', 64);
   let hostLabels: Record<string, string>;

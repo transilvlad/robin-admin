@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseAgentLabels } from './agent-labels.js';
-import { parseGrantInput, parseSshGateState } from './ssh-access.js';
+import { grantNetwork, parseGrantInput, parseSshGateState } from './ssh-access.js';
 
 const hour = () => new Date(Date.now() + 3_600_000).toISOString();
 
@@ -35,7 +35,7 @@ describe('parseGrantInput', () => {
   it('rejects ambiguous or invalid grants', () => {
     expect(() => parseGrantInput({})).toThrow(/either a user or networks/);
     expect(() => parseGrantInput({ adminId: 1, networks: ['192.0.2.1'], expiresAt: hour() })).toThrow(/either a user or networks/);
-    expect(() => parseGrantInput({ networks: ['fe80::1%eth0'], expiresAt: hour() })).toThrow(/IP address or CIDR/);
+    expect(() => parseGrantInput({ networks: ['fe80::1%eth0'], expiresAt: hour() })).toThrow(/Scoped/);
     expect(() => parseGrantInput({ adminId: 1, agentId: 'a1', hostLabels: { env: 'x' } })).toThrow(/not both/);
     expect(() => parseGrantInput({ adminId: 0 })).toThrow(/Invalid user/);
   });
@@ -65,3 +65,22 @@ describe('parseSshGateState', () => {
     expect(parseSshGateState({ enabled: true, mode: 'open_error', error: 'nft\nfailed' }, now)?.error).toBe('nft failed');
   });
 });
+
+describe('grantNetwork', () => {
+  it('normalizes addresses and IPv4-mapped networks the way the agent enforces them', () => {
+    expect(grantNetwork(' 192.0.2.7 ')).toBe('192.0.2.7/32');
+    expect(grantNetwork('2001:db8::/48')).toBe('2001:db8::/48');
+    expect(grantNetwork('::ffff:192.0.2.0/120')).toBe('192.0.2.0/24');
+    expect(grantNetwork('::ffff:192.0.2.7')).toBe('192.0.2.7/32');
+  });
+
+  it('refuses networks the agent would reject or the database would not store', () => {
+    expect(grantNetwork('0.0.0.0/0')).toBe('0.0.0.0/0');
+    expect(grantNetwork('::/0')).toBe('::/0');
+    expect(() => grantNetwork('::ffff:0.0.0.0/90')).toThrow(/at least \/96/);
+    expect(() => grantNetwork('10.0.0.5/8')).toThrow(/use 10\.0\.0\.0\/8/);
+    expect(() => grantNetwork('fe80::1%eth0')).toThrow(/Scoped/);
+    expect(() => grantNetwork('nope')).toThrow(/IP address or CIDR/);
+  });
+});
+

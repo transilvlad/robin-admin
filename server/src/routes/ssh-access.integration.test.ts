@@ -129,6 +129,8 @@ describe.skipIf(process.env.SSH_ACCESS_IT_DB !== '1')('SSH access grants with di
     const tooLong = new Date(Date.now() + 8 * 86_400_000).toISOString();
     expect((await send('/api/security/ssh-access/grants', 'POST', { networks: ['198.51.100.0/24'], expiresAt: tooLong }, manage())).status).toBe(400);
     const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
+    const hostBits = await send('/api/security/ssh-access/grants', 'POST', { networks: ['198.51.100.7/24'], expiresAt }, manage());
+    expect(hostBits).toMatchObject({ status: 400, body: { error: '198.51.100.7/24 has host bits set; use 198.51.100.0/24' } });
     const open = await send('/api/security/ssh-access/grants', 'POST',
       { networks: ['0.0.0.0/0', '::/0'], agentId: production, expiresAt, reason: 'Maintenance' }, manage());
     expect(open.status).toBe(201);

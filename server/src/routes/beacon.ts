@@ -205,7 +205,7 @@ beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
 }));
 
 // Long-poll for the browser while an existing device approves a new one.
-beaconRoutes.get('/authorize/approvals/:id', route(async (req, res) => {
+beaconRoutes.get('/authorize/approvals/:id', enrollmentLimiter, route(async (req, res) => {
   const user = sessionUser(req);
   const id = String(req.params.id);
   if (!isUuid(id)) return fail(404, 'Approval request not found');
