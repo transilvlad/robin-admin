@@ -1,0 +1,81 @@
+# End-to-end test for Robin Agent's SSH gate. Run it with ./run.sh; see README.md.
+name: robin-ssh-gate-test
+
+x-client: &client
+  build: { context: ../.., dockerfile: test/ssh-gate/Dockerfile, target: client }
+  image: robin-ssh-gate-test-client
+  init: true
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: robin
+      POSTGRES_PASSWORD: ssh-gate-test
+      POSTGRES_DB: robin
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "robin", "-d", "robin"]
+      interval: 2s
+      retries: 30
+    networks:
+      gate: { ipv4_address: 10.250.250.11 }
+
+  server:
+    build: { context: ../../../server }
+    image: robin-ssh-gate-test-server
+    environment:
+      - PORT=3001
+      - NODE_ENV=production
+      - COOKIE_SECURE=true
+      - ROBIN_ADMIN_PUBLIC_URL=https://admin.example.test
+      - SESSION_SECRET=ssh-gate-test-session-secret-0123456789abcdef
+      - ROBIN_ADMIN_ENCRYPTION_KEY=ssh-gate-test-encryption-key-0123456789abcdef
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=robin
+      - DB_USER=robin
+      - DB_PASSWORD=ssh-gate-test
+      - 'FLEET_AGENTS_BOOTSTRAP_JSON=[{"agentId":"gate-target","name":"gate-target","credential":"ssh-gate-test-agent-credential-0123456789"}]'
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks:
+      gate: { ipv4_address: 10.250.250.10 }
+
+  target:
+    build: { context: ../.., dockerfile: test/ssh-gate/Dockerfile, target: target }
+    image: robin-ssh-gate-test-target
+    cap_add: [NET_ADMIN]
+    environment:
+      - ROBIN_ADMIN_URL=http://10.250.250.10:3001
+      - ROBIN_AGENT_ID=gate-target
+      - ROBIN_AGENT_CREDENTIAL=ssh-gate-test-agent-credential-0123456789
+      - ROBIN_AGENT_STATE=/var/lib/robin-agent/state.json
+      - ROBIN_AGENT_SSH_GATE=1
+      - ROBIN_AGENT_SSH_GATE_BREAK_GLASS=10.250.250.33,fd42:5eed:5eed::33
+      - ROBIN_AGENT_SSH_GATE_FAIL_OPEN_AFTER=1m
+    networks:
+      gate: { ipv4_address: 10.250.250.20, ipv6_address: "fd42:5eed:5eed::20" }
+
+  # Granted in the tests.
+  client-a:
+    <<: *client
+    networks:
+      gate: { ipv4_address: 10.250.250.31, ipv6_address: "fd42:5eed:5eed::31" }
+  # Never granted.
+  client-b:
+    <<: *client
+    networks:
+      gate: { ipv4_address: 10.250.250.32, ipv6_address: "fd42:5eed:5eed::32" }
+  # Break-glass.
+  client-c:
+    <<: *client
+    networks:
+      gate: { ipv4_address: 10.250.250.33, ipv6_address: "fd42:5eed:5eed::33" }
+
+networks:
+  gate:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 10.250.250.0/24
+        - subnet: fd42:5eed:5eed::/64

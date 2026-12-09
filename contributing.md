@@ -22,6 +22,9 @@ npm run lint
 npm test
 ```
 
+- For changes to Robin Agent's SSH gate, also run
+  [`agent/test/ssh-gate/run.sh`](agent/test/ssh-gate/README.md), which needs
+  Docker and takes about ten minutes.
 - Open a pull request with a clear description and link any related issue.
 
 ## Dependency updates

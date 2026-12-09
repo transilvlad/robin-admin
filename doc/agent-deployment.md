@@ -156,6 +156,10 @@ If robin-admin itself uses a self-signed certificate on an internal network, add
 | `ROBIN_AGENT_<TYPE>_LOG_{MASK,MASK_PRESETS}` / `ROBIN_AGENT_LOG_<SERVICE_ID>_{MASK,MASK_PRESETS}` | `MASK` is semicolon-separated `re:<pattern>=><replacement>` rules. Credential key/value, bearer-token, and `auth` masking are always enabled; `email` and `tokens` are opt-in. Unknown presets stop collection with a warning. Email masking retains the domain and replaces the local part with a stable short hash. |
 | `ROBIN_AGENT_<TYPE>_LOG_{ENTRY_STARTS_WITH,ENTRY_MAX_LINES,ENTRY_MAX_BYTES}` / matching per-service names | Entry-start regex (default: timestamp), maximum entry lines (default 100), and bytes (default 65536). |
 | `ROBIN_AGENT_<TYPE>_LOG_{RATE_PER_SECOND,RATE_BURST}` / matching per-service names | Optional per-second token bucket with a burst allowance, applied across each collection window. Idle credit is capped at the burst. The default burst is the rate or 1, whichever is larger; an explicit burst must be at least 1. Multiline entries spend one token per line and are never split; set the burst at least as high as the longest entry. Within each bounded read window, feasible higher-severity lines take priority over lower-severity lines, with a synthetic dropped-line summary. |
+| `ROBIN_AGENT_SSH_GATE` | `1` = enforce [SSH access](host-security.md#ssh-access) grants on this host (Linux with `nft`). |
+| `ROBIN_AGENT_SSH_GATE_BREAK_GLASS` | Comma list of addresses or CIDRs always allowed to SSH in. Required unless `ROBIN_AGENT_SSH_GATE_ALLOW_NO_BREAK_GLASS=1`. |
+| `ROBIN_AGENT_SSH_GATE_PORTS` | Comma list of gated TCP ports (default `22`). |
+| `ROBIN_AGENT_SSH_GATE_FAIL_OPEN_AFTER` | How long the gate stays closed without reaching Robin Admin (default `1h`, `1m`–`24h`). |
 | `ROBIN_AGENT_INSECURE` | `1` = skip TLS verification (self-signed dev only). |
 | Installer-only: `ROBIN_AGENT_VERSION`, `ROBIN_AGENT_REPO`, `ROBIN_AGENT_DOWNLOAD_BASE` | Pin a version, change the repo, or mirror assets internally. |
 

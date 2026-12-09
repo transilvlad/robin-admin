@@ -23,6 +23,8 @@ export const ALERT_CATALOG: readonly AlertCatalogEntry[] = [
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
   { key: 'host_security_stale', label: 'Host security telemetry stale', description: 'Alerts when Robin Admin stops receiving host security snapshots or heartbeats.', serviceTypes: ['monitoring'],
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
+  { key: 'host_ssh_gate_open', label: 'SSH gate open', description: 'Alerts while a host with the SSH gate enabled is not enforcing it.', serviceTypes: ['monitoring'],
+    unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
   {
     key: 'availability',
     label: 'Service availability',

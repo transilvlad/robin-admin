@@ -29,6 +29,7 @@ export type AlertType =
   | 'host_failed_auth_rate'
   | 'host_patching'
   | 'host_security_stale'
+  | 'host_ssh_gate_open'
   | 'module_alert';
 
 export type AlertServiceType = FleetServiceType | 'monitoring';

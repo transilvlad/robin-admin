@@ -74,7 +74,8 @@ connections; disabling verification is for development only.
 
 Optional Linux inventory, authentication counters, and security events are
 documented in [Host security telemetry](host-security.md). These are host-side
-observations, distinct from Beacon's user-device address reporting.
+observations, distinct from Beacon's user-device address reporting. The
+optional [SSH gate](host-security.md#enable-the-gate) needs `CAP_NET_ADMIN`.
 
 ## Troubleshooting
 

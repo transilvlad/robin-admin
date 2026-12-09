@@ -170,7 +170,7 @@ func securityTimeoutScale() time.Duration {
 func securityNFTInboundPolicy(raw string) (string, error) {
 	var rules struct {
 		NFTables []struct {
-			Chain struct{ Hook, Family, Policy string }
+			Chain struct{ Hook, Family, Policy, Table string }
 		}
 	}
 	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
@@ -179,7 +179,9 @@ func securityNFTInboundPolicy(raw string) (string, error) {
 	policies := map[string]string{}
 	for _, entry := range rules.NFTables {
 		chain := entry.Chain
-		if chain.Hook != "input" || (chain.Family != "ip" && chain.Family != "ip6" && chain.Family != "inet") {
+		// The SSH gate's own chain accepts by default and only narrows SSH.
+		if chain.Hook != "input" || (chain.Family != "ip" && chain.Family != "ip6" && chain.Family != "inet") ||
+			(chain.Family == "inet" && chain.Table == sshGateTable) {
 			continue
 		}
 		if chain.Policy != "accept" && chain.Policy != "drop" {

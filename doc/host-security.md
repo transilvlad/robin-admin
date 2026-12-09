@@ -184,6 +184,28 @@ changes are recorded in the audit log.
 
 Hosts only receive addresses while their agent reports an enabled gate.
 
+### Enable the gate
+
+Set `ROBIN_AGENT_SSH_GATE=1` and at least one break-glass network in
+`ROBIN_AGENT_SSH_GATE_BREAK_GLASS` (see the
+[environment reference](agent-deployment.md#environment-reference)). The agent
+needs Linux, `nft` and root or `CAP_NET_ADMIN`. Enable host security telemetry
+on the same host for the refused-logins list and the **SSH gate open** alert.
+
+- The agent manages only the `inet robin_agent_ssh_gate` table. Loopback and
+  established connections are never filtered.
+- If the agent stops or can't reach Robin Admin for
+  `ROBIN_AGENT_SSH_GATE_FAIL_OPEN_AFTER` (default one hour), the kernel stops
+  filtering on its own. An unusable access list opens the gate at once.
+- Add anything that connects over SSH without a person behind it, such as
+  deployment tools, backups or cluster peers (Proxmox uses SSH between
+  nodes), to the break-glass networks.
+- Only the host's own SSH is gated, not containers that publish port 22.
+- Connect the agent to Robin Admin over HTTPS with certificate checks. Over
+  plain HTTP, anyone on the network path can open the gate.
+- Each user can have at most 10 active Robin Beacon devices.
+- Setting `ROBIN_AGENT_SSH_GATE=0` removes the table on the next heartbeat.
+
 ### Agent protocol
 
 A gate-enabled agent sends `sshGate` in its heartbeat with `enabled`, `mode`

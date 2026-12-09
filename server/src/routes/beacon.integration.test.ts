@@ -10,6 +10,7 @@ import { initializeSchema } from '../db/schema.js';
 import { createAdmin, deleteAdmin, updateAdmin } from '../db/queries/admins.js';
 import { getConfig, updateConfig } from '../db/queries/config.js';
 import { provisionFleetAgent } from '../db/queries/fleet-agents.js';
+import { MAX_BEACON_DEVICES } from '../db/queries/beacon.js';
 import { createAlertDelivery, createAlertWebhook } from '../db/queries/alerts.js';
 import { attachApiKey, csrfProtection, enforceIpRestrictions, getCsrfToken } from '../middleware/security.js';
 import { beaconRoutes, beaconProfileRoutes, beaconAdminRoutes } from './beacon.js';
@@ -285,6 +286,18 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
       'Robin Admin recovery: Queue recovered',
     ]);
     expect((await feed(999999999999)).body.data).toMatchObject({ cursor: second.body.data.cursor, total: 0 });
+  });
+
+  it('limits how many active devices one user can enroll', async () => {
+    const user = operator;
+    await query(`INSERT INTO beacon_devices (admin_id, admin_uid, name, platform, arch, app_version, token_hash)
+      SELECT $1, $2, 'Spare ' || n, 'linux', 'amd64', '1.0.0', encode(sha256(('spare-' || n)::bytea), 'hex')
+      FROM generate_series(1, $3::int - (SELECT count(*)::int FROM beacon_devices WHERE admin_id = $1 AND revoked_at IS NULL)) n`,
+    [user.id, user.uid, MAX_BEACON_DEVICES]);
+    const { tokenBody } = await authorize(user.id, 'One too many');
+    expect((await send('/api/beacon/token', 'POST', tokenBody)).status).toBe(409);
+    await query("UPDATE beacon_devices SET revoked_at = CURRENT_TIMESTAMP WHERE admin_id = $1 AND name = 'Spare 1'", [user.id]);
+    expect((await send('/api/beacon/token', 'POST', tokenBody)).status).toBe(200);
   });
 
   it('revokes devices on disable or deletion and honors the configured expiration policy', async () => {

@@ -26,6 +26,8 @@ func TestSecurityNFTInputBaseChains(t *testing.T) {
 		{"reverse order", `{"nftables":[{"chain":{"family":"inet","hook":"input","policy":"accept"}},{"chain":{"family":"inet","hook":"input","policy":"drop"}}]}`, "drop"},
 		{"missing ipv6", `{"nftables":[{"chain":{"family":"ip","hook":"input","policy":"drop"}}]}`, "unknown"},
 		{"different families", `{"nftables":[{"chain":{"family":"ip","hook":"input","policy":"drop"}},{"chain":{"family":"ip6","hook":"input","policy":"accept"}}]}`, "unknown"},
+		{"ssh gate only", `{"nftables":[{"chain":{"family":"inet","table":"robin_agent_ssh_gate","hook":"input","policy":"accept"}}]}`, ""},
+		{"ssh gate beside a drop policy", `{"nftables":[{"chain":{"family":"inet","table":"robin_agent_ssh_gate","hook":"input","policy":"accept"}},{"chain":{"family":"inet","table":"filter","hook":"input","policy":"drop"}}]}`, "drop"},
 		{"forward only", `{"nftables":[{"chain":{"family":"inet","hook":"forward","policy":"drop"}}]}`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {

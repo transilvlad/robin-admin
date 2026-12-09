@@ -33,6 +33,8 @@ export interface BeaconDevice {
 }
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+/** Bounds how many addresses one user can add to SSH access lists. */
+export const MAX_BEACON_DEVICES = 10;
 const secret = (prefix = '') => prefix + randomBytes(32).toString('base64url');
 
 export async function createBeaconAuthorization(input: {
@@ -73,6 +75,11 @@ export async function exchangeBeaconAuthorization(input: {
       'SELECT id FROM admins WHERE id = $1 AND uid = $2 AND NOT disabled FOR UPDATE', [adminId, adminUid],
     );
     if (!account.rowCount) throw new BeaconError(400, 'Authorization code is invalid or expired');
+    const active = await client.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM beacon_devices WHERE admin_id = $1 AND revoked_at IS NULL', [adminId]);
+    if (active.rows[0].n >= MAX_BEACON_DEVICES) {
+      throw new BeaconError(409, `Revoke one of your ${MAX_BEACON_DEVICES} Robin Beacon devices first`);
+    }
     const challenge = createHash('sha256').update(input.verifier).digest('base64url');
     const authorization = await client.query<{
       device_name: string; platform: string; arch: string; app_version: string;

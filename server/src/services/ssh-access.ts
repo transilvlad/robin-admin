@@ -30,7 +30,7 @@ export const DEFAULT_SELF_GRANT_MINUTES = 60;
 const MAX_SELF_GRANTS = 5;
 /** Manifest expiries are rounded up so Beacon lease renewals don't change it every few minutes. */
 const EXPIRY_STEP_MS = 15 * 60_000;
-const MAX_MANIFEST_ENTRIES = 4_096;
+const MAX_MANIFEST_ENTRIES = 16_384;
 
 export interface SshAccessGrant {
   id: string;

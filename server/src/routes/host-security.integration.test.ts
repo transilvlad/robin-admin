@@ -51,6 +51,7 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
         { alertType: 'host_failed_auth_rate', enabled: true },
         { alertType: 'host_patching', enabled: true },
         { alertType: 'host_security_stale', enabled: true },
+        { alertType: 'host_ssh_gate_open', enabled: true },
       ],
     });
     for (const [adapter, webhookUrl] of [
@@ -183,6 +184,8 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
         CASE WHEN n <= 5 THEN 10 ELSE 1 END, 0, 1 FROM generate_series(1, 30) n`, [hostId]);
     await query("UPDATE host_security_hosts SET last_received_at = NOW() - interval '1 hour' WHERE agent_id = $1", [hostId]);
     expect((await send(host + '/snapshot', readToken)).data.stale).toBe(true);
+    await query(`UPDATE fleet_agents SET ssh_gate_json = '{"enabled":true,"mode":"open_error","error":"nft: not found"}'
+      WHERE agent_id = $1`, [hostId]);
     const webhooks = await listAlertWebhooks();
     await evaluateHostSecurity(hostId, webhooks, true);
     await evaluateHostSecurity(hostId, webhooks, true);
@@ -212,6 +215,7 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
       'host_patching',
       'host_privilege',
       'host_security_stale',
+      'host_ssh_gate_open',
       'host_ssh_keys',
       'host_sshd',
       'host_unknown_login',
@@ -233,6 +237,7 @@ describe.skipIf(process.env.HOST_SECURITY_IT_DB !== '1')('host security with dis
     sections.patching.items[0].value.rebootSince = null;
     sections.patching.items[0].value.security = 0;
     expect((await send(agent + '/snapshot', agentToken, 'POST', snapshot('6'))).status).toBe(200);
+    await query(`UPDATE fleet_agents SET ssh_gate_json = '{"enabled":true,"mode":"enforcing"}' WHERE agent_id = $1`, [hostId]);
     await evaluateHostSecurity(hostId, webhooks, true);
     const recovered = await query<{ alert_type: string }>("SELECT DISTINCT alert_type FROM alert_deliveries WHERE event_kind = 'recovery'");
     expect(recovered.rows.map(row => row.alert_type).sort()).toEqual(fired.rows.map(row => row.alert_type).sort());

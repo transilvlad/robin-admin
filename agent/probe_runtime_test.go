@@ -54,13 +54,13 @@ func TestHeartbeatAdvertisesProbeProtocolAndReadsCapabilityGrant(t *testing.T) {
 		_, _ = io.WriteString(w, `{"success":true,"data":{"probeEnabled":true}}`)
 	}))
 	defer server.Close()
-	enabled, err := heartbeat(newHTTPClient(false), config{adminURL: server.URL}, state{
+	reply, err := heartbeat(newHTTPClient(false), config{adminURL: server.URL}, state{
 		AgentID: "probe-agent", Credential: "probe-credential",
-	}, nil)
+	}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !enabled {
+	if !reply.ProbeEnabled {
 		t.Fatal("heartbeat did not return the probe capability grant")
 	}
 }

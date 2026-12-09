@@ -15,6 +15,7 @@ describe('alert type catalog', () => {
       ['host_failed_auth_rate', null],
       ['host_patching', null],
       ['host_security_stale', null],
+      ['host_ssh_gate_open', null],
       ['availability', null],
       ['telemetry_stale', 180],
       ['postfix_queue', 1000],

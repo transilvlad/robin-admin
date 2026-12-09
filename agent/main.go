@@ -423,7 +423,12 @@ func enroll(client *http.Client, c config) (state, error) {
 	return state{AgentID: data.AgentID, Credential: data.Credential}, nil
 }
 
-func heartbeat(client *http.Client, c config, s state, reports map[string]serviceReport) (bool, error) {
+type heartbeatReply struct {
+	ProbeEnabled  bool   `json:"probeEnabled"`
+	SSHAccessEtag string `json:"sshAccessEtag"`
+}
+
+func heartbeat(client *http.Client, c config, s state, reports map[string]serviceReport, gate *sshGate) (heartbeatReply, error) {
 	body := map[string]any{
 		"services":             reports,
 		"agentId":              s.AgentID,
@@ -434,6 +439,7 @@ func heartbeat(client *http.Client, c config, s state, reports map[string]servic
 		"os":                   runtime.GOOS,
 		"arch":                 runtime.GOARCH,
 		"discovered":           discover(c.probes),
+		"sshGate":              gate.report(),
 	}
 	headers := map[string]string{
 		"Authorization":    "Bearer " + s.Credential,
@@ -442,21 +448,19 @@ func heartbeat(client *http.Client, c config, s state, reports map[string]servic
 	var env apiEnvelope
 	code, err := postJSON(client, c.adminURL+"/api/fleet/agent/heartbeat", headers, body, &env)
 	if err != nil {
-		return false, err
+		return heartbeatReply{}, err
 	}
 	if code == http.StatusUnauthorized {
-		return false, fmt.Errorf("credential rejected (HTTP 401) — re-enrollment required")
+		return heartbeatReply{}, fmt.Errorf("credential rejected (HTTP 401) — re-enrollment required")
 	}
 	if code < 200 || code >= 300 || !env.Success {
-		return false, fmt.Errorf("heartbeat failed (HTTP %d): %s", code, env.Error)
+		return heartbeatReply{}, fmt.Errorf("heartbeat failed (HTTP %d): %s", code, env.Error)
 	}
-	var data struct {
-		ProbeEnabled bool `json:"probeEnabled"`
-	}
+	var data heartbeatReply
 	if err := json.Unmarshal(env.Data, &data); err != nil {
-		return false, fmt.Errorf("heartbeat response was invalid: %w", err)
+		return heartbeatReply{}, fmt.Errorf("heartbeat response was invalid: %w", err)
 	}
-	return data.ProbeEnabled, nil
+	return data, nil
 }
 
 // ── Config apply (Phase 2) ──────────────────────────────────────────────────
@@ -1119,18 +1123,23 @@ func main() {
 
 	actions := &actionSet{}
 	interval := 30 * time.Second
-	probeEnabled, err := heartbeat(client, c, s, nil)
+	gate := newSSHGate(loadSSHGateConfig(os.Getenv))
+	gate.start(ctx)
+	fetchAccess := fetchSSHAccess(client, c, s)
+	reply, err := heartbeat(client, c, s, nil, gate)
 	if err != nil {
 		log.Printf("robin-agent: initial heartbeat: %v", err)
 	} else {
 		log.Printf("robin-agent: online (heartbeat + config sync every %s, commands via long-poll)", interval)
 	}
+	gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
 	syncConfig(ctx, client, c, &s, actions)
 	// Report right away what this agent can do, rather than a cycle later.
-	if enabled, err := heartbeat(client, c, s, actions.serviceReports()); err != nil {
+	probeEnabled := reply.ProbeEnabled
+	if reply, err := heartbeat(client, c, s, actions.serviceReports(), gate); err != nil {
 		log.Printf("robin-agent: heartbeat: %v", err)
 	} else {
-		probeEnabled = enabled
+		probeEnabled = reply.ProbeEnabled
 	}
 	probeRuntime := newProbeRuntime(client, c, s, probeEnabled)
 	go probeRuntime.run(ctx)
@@ -1147,11 +1156,13 @@ func main() {
 			log.Printf("robin-agent: shutting down")
 			return
 		case <-ticker.C:
-			if enabled, err := heartbeat(client, c, s, actions.serviceReports()); err != nil {
+			reply, err := heartbeat(client, c, s, actions.serviceReports(), gate)
+			if err != nil {
 				log.Printf("robin-agent: heartbeat: %v", err)
 			} else {
-				probeRuntime.SetEnabled(enabled)
+				probeRuntime.SetEnabled(reply.ProbeEnabled)
 			}
+			gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
 			syncConfig(ctx, client, c, &s, actions)
 		}
 	}

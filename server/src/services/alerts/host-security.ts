@@ -21,6 +21,7 @@ const securityTypes = [
   'host_failed_auth_rate',
   'host_patching',
   'host_security_stale',
+  'host_ssh_gate_open',
 ] as const satisfies readonly AlertType[];
 
 type SecurityType = typeof securityTypes[number];
@@ -127,6 +128,14 @@ export async function evaluateHostSecurity(hostId: string, webhooks: AlertWebhoo
       FROM host_security_hosts WHERE agent_id = $1`, [hostId]);
     if (state.rows[0].stale) {
       signals.push({ type: 'host_security_stale', key: 'heartbeat', summary: 'Host security telemetry is stale' });
+    }
+    const gate = await client.query<{ mode: string | null; error: string | null }>(`
+      SELECT ssh_gate_json->>'mode' AS mode, ssh_gate_json->>'error' AS error FROM fleet_agents
+      WHERE agent_id = $1 AND (ssh_gate_json->>'enabled')::boolean`, [hostId]);
+    const gateMode = gate.rows[0]?.mode;
+    if (gateMode === 'open_outage' || gateMode === 'open_error') {
+      const reason = gateMode === 'open_outage' ? 'Robin Admin was unreachable' : gate.rows[0].error ?? 'an error';
+      signals.push({ type: 'host_ssh_gate_open', key: 'ssh-gate', summary: `SSH gate is open: ${reason}` });
     }
     if (patching?.rebootSince && now.getTime() - Date.parse(patching.rebootSince) >= patchAge) {
       signals.push({ type: 'host_patching', key: 'reboot', section: 'patching', summary: 'A system reboot has been pending past the configured deadline' });
