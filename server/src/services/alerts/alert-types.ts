@@ -25,6 +25,8 @@ export const ALERT_CATALOG: readonly AlertCatalogEntry[] = [
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
   { key: 'host_ssh_gate_open', label: 'SSH gate open', description: 'Alerts while a host with the SSH gate enabled is not enforcing it.', serviceTypes: ['monitoring'],
     unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
+  { key: 'approval_reported', label: 'Sign-in approval reported', description: 'Alerts when a user answers a sign-in approval with “This wasn’t me”.', serviceTypes: ['monitoring'],
+    unit: 'none', direction: 'boolean', defaultThreshold: null, minimum: null, maximum: null },
   {
     key: 'availability',
     label: 'Service availability',

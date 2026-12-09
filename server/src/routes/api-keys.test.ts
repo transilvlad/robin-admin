@@ -8,6 +8,7 @@ import * as configQueries from '../db/queries/config.js';
 import type { ApiKeyRecord } from '../db/queries/security.js';
 
 vi.mock('../db/queries/security.js', () => ({
+  adminUidsByEmail: vi.fn(),
   createApiKey: vi.fn(),
   deleteApiKey: vi.fn(),
   listApiKeys: vi.fn(),
@@ -178,5 +179,25 @@ describe('POST /api-keys expiry defaulting (SEC-13)', () => {
       success: false,
       error: 'Invalid expiration date',
     });
+  });
+});
+
+describe('POST /api-keys approval options', () => {
+  it('stores approval options only with the approvals scope and known users', async () => {
+    const mockUsers = vi.mocked(securityQueries.adminUidsByEmail);
+    expect((await createKey({ name: 'app', role: 'viewer', scopes: ['metrics:read'], approvalSkipKnownAddress: true })).status).toBe(400);
+    mockUsers.mockResolvedValueOnce([]);
+    const unknown = await createKey({ name: 'app', role: 'viewer', scopes: ['approvals:request'], approvalUsers: ['nobody@example.test'] });
+    expect(unknown.status).toBe(400);
+    expect(mockCreateApiKey).not.toHaveBeenCalled();
+    mockUsers.mockResolvedValueOnce([{ uid: '6a8f0c1e-0b4e-4c7e-9d55-3f1a2b3c4d5e', email: 'user@example.test' }]);
+    const created = await createKey({
+      name: 'app', role: 'viewer', scopes: ['approvals:request'], approvalSkipKnownAddress: true, approvalUsers: [' User@Example.test '],
+    });
+    expect(created.status).toBe(201);
+    expect(mockUsers).toHaveBeenLastCalledWith(['user@example.test']);
+    expect(mockCreateApiKey).toHaveBeenCalledWith(expect.objectContaining({
+      approvalSkipKnownAddress: true, approvalUsers: ['6a8f0c1e-0b4e-4c7e-9d55-3f1a2b3c4d5e'],
+    }));
   });
 });

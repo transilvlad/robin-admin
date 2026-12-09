@@ -81,7 +81,7 @@ func main() {
 }
 
 func runHeadless(ctx context.Context, store *storage.Store, server string, signOut bool) error {
-	client := app.New(ctx, store, version, func(state app.State) {
+	client := app.New(ctx, store, version, []string{}, func(state app.State) {
 		if !state.SignedIn || state.Sync.LastAttempt.IsZero() {
 			return
 		}

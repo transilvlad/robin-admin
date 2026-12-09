@@ -65,7 +65,8 @@ by Beacon device endpoints, not general API routes. Message schemas live in
 | POST | `/beacon/token` | Exchange a one-time code and PKCE verifier |
 | POST | `/beacon/heartbeat` | Device token; register the server-observed address and renew its lease |
 | GET | `/beacon/status` | Device token; read the device and its leases |
-| GET | `/beacon/events` | Device token; wait up to `wait` seconds (at most 25) for new alerts after `alertsAfter` |
+| GET | `/beacon/events` | Device token; wait up to `wait` seconds (at most 25) for new alerts after `alertsAfter` or a change to pending approvals |
+| POST | `/beacon/approvals/:id` | Device token; answer a sign-in approval (`approve` with `number`, `deny`, or `report`) |
 | DELETE | `/beacon/session` | Device token; revoke the device and expire its addresses |
 | GET | `/profile/beacon-devices` | Browser session; list the user's devices |
 | DELETE | `/profile/beacon-devices/:id` | Browser session; revoke the user's device |
@@ -87,6 +88,35 @@ administrator-only.
 | POST | `/profile/ssh-access/own-addresses` | Browser session; admit your current address for `minutes` (5–480) |
 | DELETE | `/profile/ssh-access/own-addresses/:id` | Browser session; remove an admitted address |
 | PATCH | `/fleet/agents/:agentId` | Admin; replace the agent's `labels` |
+
+### Sign-in approvals
+
+An app with an API key can ask a Robin Admin user to approve a sign-in in
+[Robin Beacon](beacon.md#sign-in-approvals). The key needs the
+`approvals:request` scope; `*` and other wildcards don't include it.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/approvals` | Ask `user` (email or uid) to approve a sign-in from `ip`, with an optional `context` label (up to 120 characters) |
+| GET | `/approvals/:id` | Read the status, waiting up to `wait` seconds (at most 25) while it is `pending` |
+
+`POST /approvals` returns `id`, `status`, `number` and `expiresAt`. Show
+`number` on your sign-in page; Beacon asks the user to pick it from three. The
+status is `pending`, then `approved`, `denied` (including a wrong number),
+`reported` ("This wasn't me") or `expired` after 2 minutes. Beacon shows the
+API key's name as the app's name.
+
+Unknown, disabled and out-of-scope users, and users without a recently seen
+Beacon that can show approvals, all get the same `422` error; fall back to your
+own second factor. Each user has at most 3 pending requests, and after 3
+denials or reports in 15 minutes the key's requests to that user are paused
+(`429`). A report raises the **Sign-in approval reported** alert.
+
+Two options are set when the key is created: `approvalSkipKnownAddress`
+approves at once when `ip` is in one of the user's current Beacon addresses
+(an IPv6 address covers its whole prefix; off by default, because it lets the
+key test where the user is), and
+`approvalUsers` limits the key to the listed user emails.
 
 ### Automation authentication
 
@@ -121,6 +151,9 @@ Example create request:
 }
 ```
 
+Keys with the `approvals:request` scope also accept `approvalSkipKnownAddress`
+and `approvalUsers` (see [Sign-in approvals](#sign-in-approvals)).
+
 Example response includes `data.plainText` once. Store it immediately; it cannot be recovered later.
 
 Common scopes:
@@ -137,6 +170,7 @@ Common scopes:
 | `reports:read`, `reports:ingest` | Raw report reads and ingestion |
 | `telemetry:read`, `telemetry:write`, `telemetry:manage` | Telemetry reads, metric ingestion, and dashboard, alert rule and alert issue changes ([Telemetry](telemetry.md)) |
 | `audit:read` | Audit log reads |
+| `approvals:request` | [Sign-in approvals](#sign-in-approvals); never granted by wildcards |
 | `admin:*` | Admin-only settings, admins, config, domain/sender policy writes, and API-key management |
 
 ## Response shape

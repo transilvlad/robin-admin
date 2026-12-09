@@ -10,6 +10,7 @@
  * - admin_password_recovery_tokens: One-time password recovery tokens
  * - admin_login_attempts, admin_api_keys, admin_ip_jail, admin_config: Security and app settings
  * - ssh_access_grants: Who Robin Agent's SSH gate admits on each host
+ * - approval_requests: Sign-in approvals answered in Robin Beacon
  * - *_config_store: Managed config row stores for every fleet service type
  * - fleet_services, fleet_service_secrets, fleet_service_sync_status: Fleet registry, secrets, and sync status
  * - modules_catalog, modules_installed, module_licenses: External module catalog, local installs, and license cache
@@ -3931,6 +3932,33 @@ export async function initializeSchema(): Promise<void> {
       );
       CREATE INDEX IF NOT EXISTS ssh_access_grants_admin ON ssh_access_grants (admin_id) WHERE admin_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS ssh_access_grants_owner ON ssh_access_grants (owner_admin_id) WHERE owner_admin_id IS NOT NULL;
+    `);
+
+    await client.query(`
+      ALTER TABLE beacon_devices ADD COLUMN IF NOT EXISTS capabilities TEXT[] NOT NULL DEFAULT '{}';
+      ALTER TABLE admin_api_keys
+        ADD COLUMN IF NOT EXISTS approval_skip_known BOOLEAN NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS approval_users UUID[] NOT NULL DEFAULT '{}';
+      -- A request to approve a sign-in in Robin Beacon. api_key_id is null for
+      -- Robin Admin's own sign-ins. choices holds the three numbers Beacon shows.
+      CREATE TABLE IF NOT EXISTS approval_requests (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        api_key_id INTEGER REFERENCES admin_api_keys(id) ON DELETE CASCADE,
+        app_name VARCHAR(120) NOT NULL,
+        admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        ip INET NOT NULL,
+        context VARCHAR(120) NOT NULL DEFAULT '',
+        number SMALLINT NOT NULL,
+        choices SMALLINT[] NOT NULL,
+        status VARCHAR(16) NOT NULL DEFAULT 'pending',
+        decided_device_id UUID REFERENCES beacon_devices(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at TIMESTAMPTZ NOT NULL,
+        decided_at TIMESTAMPTZ,
+        CONSTRAINT approval_request_status CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'reported'))
+      );
+      CREATE INDEX IF NOT EXISTS approval_requests_admin ON approval_requests (admin_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS approval_requests_pending ON approval_requests (expires_at) WHERE status = 'pending';
     `);
 
     await client.query('COMMIT');

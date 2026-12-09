@@ -28,3 +28,16 @@ it('opens the existing key manager with a write-only telemetry preset', async ()
   expect(await screen.findByText('synthetic-test-key')).toBeInTheDocument();
   expect(screen.getByLabelText('telemetry:write')).toBeChecked();
 });
+it('sends approval options only with the approvals scope', async () => {
+  render(<MemoryRouter initialEntries={['/administration/access?tab=apiKeys']}><AdminsPage /></MemoryRouter>);
+  fireEvent.change(await screen.findByLabelText('Key name'), { target: { value: 'Example app' } });
+  expect(screen.queryByPlaceholderText('Leave empty to allow every user')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText('reports:read'));
+  fireEvent.click(screen.getByLabelText('approvals:request'));
+  fireEvent.click(screen.getByLabelText("Approve at once from the user's current Robin Beacon address"));
+  fireEvent.change(screen.getByPlaceholderText('Leave empty to allow every user'), { target: { value: 'a@example.test, b@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create key' }));
+  await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({
+    scopes: ['approvals:request'], approvalSkipKnownAddress: true, approvalUsers: ['a@example.test', 'b@example.test'],
+  })));
+});

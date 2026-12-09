@@ -12,6 +12,8 @@ import { requireAdmin } from '../middleware/rbac.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
 import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
 import { MAX_EVENT_WAIT_SECONDS, pollBeaconEvents } from '../services/beacon-events.js';
+import { ApprovalError, type ApprovalDecision } from '../db/queries/approvals.js';
+import { answerApproval } from '../services/approvals.js';
 import { beaconReleaseVersion } from '../services/beacon-release.js';
 
 export const beaconRoutes = Router();
@@ -111,6 +113,11 @@ const heartbeatLimiter = rateLimit({
   keyGenerator: (_req, res) => `beacon:${authenticatedDevice(res).id}`,
   handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon heartbeats' }),
 });
+const approvalLimiter = rateLimit({
+  windowMs: 60_000, limit: 30, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (_req, res) => `beacon-approvals:${authenticatedDevice(res).id}`,
+  handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many approval answers' }),
+});
 const eventsLimiter = rateLimit({
   windowMs: 60_000, limit: 60, standardHeaders: true, legacyHeaders: false,
   keyGenerator: (_req, res) => `beacon-events:${authenticatedDevice(res).id}`,
@@ -118,6 +125,29 @@ const eventsLimiter = rateLimit({
 });
 
 const alertsAvailable = (device: BeaconDevice) => device.adminRole === 'admin';
+const BEACON_CAPABILITIES = ['approvals'];
+
+function capabilities(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 8 || value.some(item => typeof item !== 'string')) return fail(400, 'Invalid capabilities');
+  return [...new Set(value as string[])].filter(item => BEACON_CAPABILITIES.includes(item)).sort();
+}
+
+function approvalIds(value: unknown): string[] {
+  if (value === undefined || value === '') return [];
+  if (typeof value !== 'string') return fail(400, 'Invalid approvals');
+  const ids = value.split(',');
+  if (ids.length > 10 || ids.some(id => !isUuid(id))) return fail(400, 'Invalid approvals');
+  return ids.map(id => id.toLowerCase());
+}
+
+function approvalDecision(input: Record<string, unknown>): ApprovalDecision {
+  if (input.decision === 'deny' || input.decision === 'report') return { decision: input.decision };
+  if (input.decision === 'approve' && Number.isInteger(input.number) && (input.number as number) >= 10 && (input.number as number) <= 99) {
+    return { decision: 'approve', number: input.number as number };
+  }
+  return fail(400, 'Invalid approval answer');
+}
 
 function waitSeconds(value: unknown): number {
   if (value === undefined) return 0;
@@ -175,6 +205,7 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
   const input = bodyRecord(req.body ?? {});
   const appVersion = input.appVersion === undefined ? undefined : text(input.appVersion, 'app version', 40);
   if (appVersion !== undefined && !/^[A-Za-z0-9.+_-]+$/.test(appVersion)) return fail(400, 'Invalid app version');
+  const declared = capabilities(input.capabilities);
   const ip = await getTrustedClientIp(req);
   const proxies = parseList(settings.trustedProxyCidrs);
   if (proxies.length && ipMatchesCidrs(ip, proxies)) {
@@ -183,7 +214,7 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
   const observed = beaconObservedIp(ip);
   const result = await registerBeaconAddress({
     device, ip: observed.ip, family: observed.family, prefix: observed.family === 4 ? 32 : settings.beaconIpv6Prefix,
-    leaseMinutes: settings.beaconLeaseMinutes, appVersion,
+    leaseMinutes: settings.beaconLeaseMinutes, appVersion, capabilities: declared,
   });
   if (result.changed) {
     await logAudit(req, AuditActions.BEACON_ADDRESS_CHANGE, {
@@ -203,16 +234,40 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
   });
 }));
 
-// Long-poll: waits up to `wait` seconds (at most 25) for new events.
+// Long-poll: waits up to `wait` seconds (at most 25) for new events. `alerts=0`
+// leaves out the alert feed; `approvals` lists the approvals the device shows.
 beaconRoutes.get('/events', requireDevice(), eventsLimiter, route(async (req, res) => {
   const device = authenticatedDevice(res);
   const after = feedCursor(req.query.alertsAfter);
-  const poll = pollBeaconEvents({ id: device.id, alerts: alertsAvailable(device) }, after, waitSeconds(req.query.wait) * 1000);
+  const shown = approvalIds(req.query.approvals);
+  const poll = pollBeaconEvents({
+    id: device.id, adminId: device.adminId,
+    alerts: alertsAvailable(device) && req.query.alerts !== '0',
+    approvals: device.capabilities.includes('approvals'),
+  }, after, shown, waitSeconds(req.query.wait) * 1000);
   res.on('close', poll.cancel);
   const events = await poll.events;
   if (res.writableEnded || res.destroyed) return;
   res.setHeader('Cache-Control', 'no-store');
   res.json({ success: true, data: events });
+}));
+
+beaconRoutes.post('/approvals/:id', requireDevice(), approvalLimiter, route(async (req, res) => {
+  const device = authenticatedDevice(res);
+  const id = String(req.params.id);
+  if (!isUuid(id)) return fail(404, 'Approval request not found');
+  const decision = approvalDecision(bodyRecord(req.body));
+  let status;
+  try {
+    status = await answerApproval(id, device, decision);
+  } catch (error) {
+    if (error instanceof ApprovalError) return fail(error.status, error.message);
+    throw error;
+  }
+  await logAudit(req, AuditActions.APPROVAL_DECIDE, {
+    entityType: 'approval_request', entityId: id, newValues: { status, deviceId: device.id },
+  }, device.adminId);
+  res.json({ success: true, data: { status } });
 }));
 
 beaconRoutes.get('/status', requireDevice(), route(async (_req, res) => {

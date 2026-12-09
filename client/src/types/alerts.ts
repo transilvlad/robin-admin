@@ -30,6 +30,7 @@ export type AlertType =
   | 'host_patching'
   | 'host_security_stale'
   | 'host_ssh_gate_open'
+  | 'approval_reported'
   | 'module_alert';
 
 export type AlertServiceType = FleetServiceType | 'monitoring';

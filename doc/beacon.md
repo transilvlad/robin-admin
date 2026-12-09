@@ -58,6 +58,17 @@ setting starts from current alerts rather than replaying older ones. The item
 is hidden for users without the admin role, and the server sends their
 devices no alerts.
 
+### Sign-in approvals
+
+Apps connected to Robin Admin with an API key can ask you to approve a sign-in
+(see [Sign-in approvals](api.md#sign-in-approvals)). Beacon opens a dialog with
+the app's name, your account, the address and time of the sign-in, and three
+numbers. Pick the number the sign-in page shows and choose **Approve**. A wrong
+number, **Deny** or closing the dialog denies the sign-in; **This wasn't me**
+denies it and alerts administrators. The first answer from any of your devices
+counts, and the dialog closes on your other devices. Requests expire after 2
+minutes. Only the tray app answers approvals, not `--headless`.
+
 **Quit** does not revoke the device or invalidate its address; the existing
 lease expires normally. **Sign out** first revokes the device and immediately
 expires its addresses. If revocation cannot reach the server, Beacon remains

@@ -69,7 +69,8 @@
     "heartbeatRequest": {
       "type": "object",
       "properties": {
-        "appVersion": { "type": "string", "maxLength": 40, "pattern": "^[A-Za-z0-9.+_-]+$" }
+        "appVersion": { "type": "string", "maxLength": 40, "pattern": "^[A-Za-z0-9.+_-]+$" },
+        "capabilities": { "type": "array", "maxItems": 8, "items": { "type": "string" } }
       }
     },
     "heartbeatResponse": {
@@ -112,8 +113,29 @@
         "success": { "const": true },
         "data": {
           "type": "object",
-          "required": ["alerts"],
+          "required": ["alerts", "approvals"],
           "properties": {
+            "approvals": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "appName", "context", "ip", "choices", "createdAt", "expiresAt"],
+                    "properties": {
+                      "id": { "type": "string", "format": "uuid" },
+                      "appName": { "type": "string" },
+                      "context": { "type": "string" },
+                      "ip": { "type": "string" },
+                      "choices": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "integer", "minimum": 10, "maximum": 99 } },
+                      "createdAt": { "type": "string", "format": "date-time" },
+                      "expiresAt": { "type": "string", "format": "date-time" }
+                    }
+                  }
+                }
+              ]
+            },
             "alerts": {
               "oneOf": [
                 { "type": "null" },
@@ -146,6 +168,12 @@
           }
         }
       }
+    },
+    "approvalAnswerRequest": {
+      "oneOf": [
+        { "type": "object", "required": ["decision", "number"], "properties": { "decision": { "const": "approve" }, "number": { "type": "integer", "minimum": 10, "maximum": 99 } } },
+        { "type": "object", "required": ["decision"], "properties": { "decision": { "enum": ["deny", "report"] } } }
+      ]
     }
   }
 }

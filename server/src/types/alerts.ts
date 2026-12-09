@@ -33,6 +33,7 @@ export const ALERT_TYPES = [
   'host_patching',
   'host_security_stale',
   'host_ssh_gate_open',
+  'approval_reported',
   'module_alert',
 ] as const;
 

@@ -27,6 +27,7 @@ export interface BeaconDevice {
   platform: string;
   arch: string;
   appVersion: string;
+  capabilities: string[];
   createdAt: Date;
   lastSeenAt: Date | null;
   revokedAt: Date | null;
@@ -108,7 +109,7 @@ export async function exchangeBeaconAuthorization(input: {
 
 const deviceColumns = `d.id::text, d.admin_id AS "adminId", d.admin_uid::text AS "adminUid",
   a.name AS "adminName", a.email AS "adminEmail", a.role AS "adminRole", COALESCE(a.allowed_cidrs, '') AS "allowedCidrs",
-  d.name, d.platform, d.arch, d.app_version AS "appVersion",
+  d.name, d.platform, d.arch, d.app_version AS "appVersion", d.capabilities,
   d.created_at AS "createdAt", d.last_seen_at AS "lastSeenAt", d.revoked_at AS "revokedAt"`;
 
 export async function authenticateBeaconToken(token: string): Promise<BeaconDevice | null> {
@@ -145,6 +146,7 @@ export async function registerBeaconAddress(input: {
   family: 4 | 6;
   leaseMinutes: number;
   appVersion?: string;
+  capabilities?: string[];
 }): Promise<{ address: BeaconAddress; changed: boolean }> {
   const client = await getClient();
   try {
@@ -189,8 +191,9 @@ export async function registerBeaconAddress(input: {
       [`${input.ip}/${input.prefix}`, `Robin Beacon: ${device.rows[0].name}`, input.leaseMinutes, input.device.id, input.family]);
     }
     await client.query(`
-      UPDATE beacon_devices SET last_seen_at = CURRENT_TIMESTAMP, app_version = COALESCE($2, app_version)
-      WHERE id = $1`, [input.device.id, input.appVersion ?? null]);
+      UPDATE beacon_devices SET last_seen_at = CURRENT_TIMESTAMP, app_version = COALESCE($2, app_version),
+        capabilities = COALESCE($3, capabilities)
+      WHERE id = $1`, [input.device.id, input.appVersion ?? null, input.capabilities ?? null]);
     await client.query('COMMIT');
     return { address: result.rows[0], changed };
   } catch (error) {

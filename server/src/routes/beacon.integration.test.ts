@@ -12,6 +12,8 @@ import { getConfig, updateConfig } from '../db/queries/config.js';
 import { provisionFleetAgent } from '../db/queries/fleet-agents.js';
 import { MAX_BEACON_DEVICES } from '../db/queries/beacon.js';
 import { createAlertDelivery, createAlertWebhook } from '../db/queries/alerts.js';
+import { createApiKey } from '../db/queries/security.js';
+import { approvalRoutes } from './approvals.js';
 import { attachApiKey, csrfProtection, enforceIpRestrictions, getCsrfToken } from '../middleware/security.js';
 import { beaconRoutes, beaconProfileRoutes, beaconAdminRoutes } from './beacon.js';
 import { hostSecurityAgentRoutes, hostSecurityRoutes } from './host-security.js';
@@ -22,6 +24,7 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
   let owner: Awaited<ReturnType<typeof createAdmin>>;
   let other: Awaited<ReturnType<typeof createAdmin>>;
   let operator: Awaited<ReturnType<typeof createAdmin>>;
+  let approver: Awaited<ReturnType<typeof createAdmin>>;
   const callback = 'http://127.0.0.1:49152/callback';
   const agentId = 'beacon-test-agent';
   const agentToken = 'beacon-test-agent-credential';
@@ -40,17 +43,19 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     owner = await createAdmin('Owner', 'beacon-owner@example.test', 'fixture', 'viewer');
     other = await createAdmin('Other', 'beacon-other@example.test', 'fixture', 'viewer');
     operator = await createAdmin('Operator', 'beacon-admin@example.test', 'fixture', 'admin');
+    approver = await createAdmin('Approver', 'beacon-approver@example.test', 'fixture', 'viewer');
     await provisionFleetAgent({ agentId, name: 'Beacon test host', credential: agentToken });
     const app = express();
     app.use(express.json(), session({ secret: 'beacon-integration-only-secret', resave: false, saveUninitialized: false }));
     app.post('/test/session/:id', async (req, res) => {
-      const user = [owner, other, operator].find(item => String(item.id) === req.params.id);
+      const user = [owner, other, operator, approver].find(item => String(item.id) === req.params.id);
       if (!user) { res.sendStatus(404); return; }
       req.session.admin = { id: user.id, uid: user.uid, name: user.name, email: user.email, role: user.role };
       res.json({ csrfToken: getCsrfToken(req) });
     });
     app.use('/api', attachApiKey, enforceIpRestrictions, csrfProtection);
     app.use('/api/beacon', beaconRoutes);
+    app.use('/api/approvals', approvalRoutes);
     app.use('/api/profile/beacon-devices', beaconProfileRoutes);
     app.use('/api/security/beacon-devices', beaconAdminRoutes);
     app.use('/api/security', hostSecurityRoutes);
@@ -255,7 +260,7 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     };
     expect((await send('/api/beacon/heartbeat', 'POST', {}, as(viewer.token))).body.data.alertsAvailable).toBe(false);
     expect((await send('/api/beacon/heartbeat', 'POST', {}, as(admin.token))).body.data.alertsAvailable).toBe(true);
-    expect((await events(viewer.token)).body.data).toEqual({ alerts: null });
+    expect((await events(viewer.token)).body.data).toEqual({ alerts: null, approvals: null });
     expect((await feed('-1')).status).toBe(400);
     expect((await events(admin.token, undefined, 'x')).status).toBe(400);
 
@@ -340,4 +345,86 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     expect(remaining.rows[0]).toEqual({ active: true, beacon_device_id: null });
     expect((await send('/api/beacon/heartbeat', 'POST', {}, { Authorization: `Bearer ${kept.token}` })).status).toBe(401);
   });
+
+  it('asks a user to approve a sign-in in Robin Beacon', async () => {
+    const newKey = async (name: string, options: { scopes?: string[]; skip?: boolean; users?: string[] } = {}) => {
+      const created = await createApiKey({
+        name, role: 'viewer', scopes: options.scopes ?? ['approvals:request'], allowedCidrs: [], createdBy: operator.id,
+        expiresAt: new Date(Date.now() + 86_400_000), approvalSkipKnownAddress: options.skip, approvalUsers: options.users,
+      });
+      return { Authorization: `Bearer ${created.plainText}` };
+    };
+    const app = await newKey('Example app');
+    const ask = (key: Record<string, string>, user = approver.email, ip = '203.0.113.5') =>
+      send('/api/approvals', 'POST', { user, ip, context: 'Sign-in' }, key);
+
+    expect((await ask(await newKey('Wildcard', { scopes: ['*'] }))).status).toBe(403);
+    const unknown = await ask(app, 'nobody@example.test');
+    expect(unknown).toMatchObject({ status: 422 });
+    expect((await ask(app)).body.error).toBe(unknown.body.error);
+    expect((await send('/api/approvals', 'POST', { user: approver.email, ip: 'nope' }, app)).status).toBe(400);
+
+    const device = await enroll(approver.id, 'Approver laptop');
+    const as = { Authorization: `Bearer ${device.token}` };
+    expect((await send('/api/beacon/heartbeat', 'POST', { capabilities: ['approvals', 'ignored'] }, as)).status).toBe(200);
+    const events = (shown = '', wait = 0) => send(`/api/beacon/events?alerts=0&wait=${wait}&approvals=${shown}`, 'GET', undefined, as);
+    const answer = (id: string, body: unknown) => send(`/api/beacon/approvals/${id}`, 'POST', body, as);
+
+    const first = await ask(app);
+    expect(first.status).toBe(201);
+    expect(first.body.data).toMatchObject({ status: 'pending' });
+    const prompt = (await events()).body.data.approvals[0];
+    expect(prompt).toMatchObject({ id: first.body.data.id, appName: 'Example app', context: 'Sign-in', ip: '203.0.113.5' });
+    expect(prompt.choices).toContain(first.body.data.number);
+    expect(prompt.choices).toHaveLength(3);
+    expect(prompt).not.toHaveProperty('number');
+    expect((await send(`/api/approvals/${first.body.data.id}`, 'GET', undefined, await newKey('Other app'))).status).toBe(404);
+
+    // The app's long-poll returns as soon as the user answers.
+    const started = Date.now();
+    const waiting = send(`/api/approvals/${first.body.data.id}?wait=20`, 'GET', undefined, app);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect((await answer(first.body.data.id, { decision: 'approve', number: first.body.data.number })).body.data.status).toBe('approved');
+    expect((await waiting).body.data.status).toBe('approved');
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect((await answer(first.body.data.id, { decision: 'deny' })).status).toBe(409);
+    expect((await events()).body.data.approvals).toEqual([]);
+
+    const wrong = await ask(app);
+    const decoy = prompt.choices.find((n: number) => n !== first.body.data.number);
+    const wrongNumber = wrong.body.data.number === decoy ? (decoy === 99 ? 98 : decoy + 1) : decoy;
+    expect((await answer(wrong.body.data.id, { decision: 'approve', number: wrongNumber })).body.data.status).toBe('denied');
+
+    await updateConfig({ alertsEnabled: true });
+    await createAlertWebhook({
+      name: 'Approval reports', adapter: 'generic', webhookUrl: 'https://alerts.example.test/approvals', enabled: true,
+      subscriptions: [{ alertType: 'approval_reported', enabled: true, threshold: null }],
+    });
+    const reported = await ask(app);
+    expect((await answer(reported.body.data.id, { decision: 'report' })).body.data.status).toBe('reported');
+    const alerts = await query('SELECT 1 FROM alert_deliveries WHERE alert_type = $1 AND service_id = $2',
+      ['approval_reported', `approval:${reported.body.data.id}`]);
+    expect(alerts.rowCount).toBe(1);
+
+    // Three refusals pause this app's requests to the user; another app is unaffected.
+    const denied = await ask(app);
+    await answer(denied.body.data.id, { decision: 'deny' });
+    expect((await ask(app)).status).toBe(429);
+    const second = await newKey('Second app');
+    const pending = [await ask(second), await ask(second), await ask(second)];
+    expect(pending.map(item => item.status)).toEqual([201, 201, 201]);
+    expect((await ask(second)).status).toBe(429);
+    expect((await events(pending.slice(0, 2).map(item => item.body.data.id).join(','), 5)).body.data.approvals).toHaveLength(3);
+    await query("UPDATE approval_requests SET expires_at = CURRENT_TIMESTAMP - interval '1 second' WHERE id = $1", [pending[0].body.data.id]);
+    expect((await send(`/api/approvals/${pending[0].body.data.id}`, 'GET', undefined, second)).body.data.status).toBe('expired');
+    expect((await answer(pending[0].body.data.id, { decision: 'deny' })).status).toBe(409);
+
+    expect((await ask(await newKey('Owner only', { users: [owner.uid] }))).body.error).toBe(unknown.body.error);
+    const lease = await query<{ ip: string }>(`SELECT host(network) AS ip FROM host_security_known_addresses
+      WHERE beacon_device_id = $1 AND is_current`, [device.deviceId]);
+    await query("UPDATE approval_requests SET status = 'expired' WHERE status = 'pending'");
+    const known = await newKey('Trusts Beacon addresses', { skip: true });
+    expect((await ask(known, approver.email, lease.rows[0].ip)).body.data.status).toBe('approved');
+    expect((await ask(known)).body.data.status).toBe('pending');
+  }, 60_000);
 });

@@ -79,6 +79,8 @@ import mariadbRoutes from './routes/mariadb.js';
 import logsRoutes from './routes/logs.js';
 import { hostSecurityAgentRoutes, hostSecurityRoutes } from './routes/host-security.js';
 import { beaconRoutes, beaconProfileRoutes, beaconAdminRoutes } from './routes/beacon.js';
+import { approvalRoutes } from './routes/approvals.js';
+import { stopApprovalPolls } from './services/approvals.js';
 import { sshAccessProfileRoutes, sshAccessRoutes } from './routes/ssh-access.js';
 import modulesRoutes from './routes/modules.js';
 import moduleIdentityRoutes from './routes/module-identity.js';
@@ -429,6 +431,7 @@ app.use('/api/fleet/capabilities', fleetCapabilitiesRoutes);
 app.use('/api/reporting', reportingRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/beacon', beaconRoutes);
+app.use('/api/approvals', approvalRoutes);
 app.use('/api/security/beacon-devices', beaconAdminRoutes);
 app.use('/api/security/ip-jail', ipJailRoutes);
 app.use('/api/security/ssh-access', sshAccessRoutes);
@@ -531,6 +534,7 @@ const shutdown = createShutdownHandler({
     });
     stopAgentCommandPolls();
     stopBeaconEventPolls();
+    stopApprovalPolls();
     return closed;
   },
   stopJobs: async () => {

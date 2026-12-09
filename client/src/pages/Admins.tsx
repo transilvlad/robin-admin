@@ -77,6 +77,8 @@ export function AdminsPage() {
     scopes: ['reports:read'],
     allowedCidrs: '',
     expiresAt: '',
+    approvalSkipKnownAddress: false,
+    approvalUsers: '',
   });
   const [createdApiKey, setCreatedApiKey] = useState('');
   useEffect(() => {
@@ -215,9 +217,12 @@ export function AdminsPage() {
 
   const handleCreateApiKey = async () => {
     try {
+      const approvals = newApiKey.scopes.includes('approvals:request');
       const response = await apiKeysApi.create({
         ...newApiKey,
         expiresAt: newApiKey.expiresAt || undefined,
+        approvalSkipKnownAddress: approvals && newApiKey.approvalSkipKnownAddress,
+        approvalUsers: approvals ? newApiKey.approvalUsers.split(/[\s,]+/).filter(Boolean) : [],
       });
       setCreatedApiKey(response.data?.plainText ?? '');
       setNewApiKey({
@@ -226,6 +231,8 @@ export function AdminsPage() {
         scopes: searchParams.get('preset') === 'telemetry' ? ['telemetry:write'] : searchParams.get('preset') === 'logs' ? ['logs:write'] : ['reports:read'],
         allowedCidrs: '',
         expiresAt: '',
+        approvalSkipKnownAddress: false,
+        approvalUsers: '',
       });
       await fetchApiKeys();
     } catch (err) {
@@ -247,7 +254,7 @@ export function AdminsPage() {
     'users:read', 'users:write', 'aliases:read', 'aliases:write', 'queue:read', 'queue:write',
     'mail:send', 'fleet:read', 'fleet:write', 'metrics:read', 'reporting:read',
     'reporting:write', 'reports:read', 'reports:ingest', 'telemetry:read', 'telemetry:write', 'telemetry:manage',
-    'logs:read', 'logs:write', 'logs:manage', 'security:read', 'security:manage', 'audit:read', 'module-alerts:publish', 'admin:*',
+    'logs:read', 'logs:write', 'logs:manage', 'security:read', 'security:manage', 'audit:read', 'module-alerts:publish', 'approvals:request', 'admin:*',
   ];
 
   const columns = [
@@ -393,6 +400,18 @@ export function AdminsPage() {
                 ))}
               </div>
             </div>
+            {newApiKey.scopes.includes('approvals:request') && (
+              <div className="space-y-3 rounded-lg bg-gray-50 p-3 dark:bg-robin-gray-800">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={newApiKey.approvalSkipKnownAddress} onChange={(e) => setNewApiKey({ ...newApiKey, approvalSkipKnownAddress: e.target.checked })} className="h-4 w-4 rounded-sm border-gray-300 accent-robin-orange focus:ring-robin-orange" />
+                  Approve at once from the user's current Robin Beacon address
+                </label>
+                <div>
+                  <label className="block text-sm font-medium mb-1">Users this key may ask</label>
+                  <textarea className="input min-h-16 w-full" value={newApiKey.approvalUsers} onChange={(e) => setNewApiKey({ ...newApiKey, approvalUsers: e.target.value })} placeholder="Leave empty to allow every user" />
+                </div>
+              </div>
+            )}
             <div>
               <label className="block text-sm font-medium mb-1">Key IP allowlist</label>
               <textarea className="input min-h-20 w-full" value={newApiKey.allowedCidrs} onChange={(e) => setNewApiKey({ ...newApiKey, allowedCidrs: e.target.value })} placeholder="198.51.100.10/32" />

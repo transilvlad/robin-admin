@@ -1,8 +1,9 @@
 # Robin Beacon protocol v1
 
 `protocol.schema.json` defines the browser approval and device exchange requests
-and their responses, the heartbeat request and response, and the event
-long-poll response (`GET /api/beacon/events?alertsAfter=<cursor>&wait=<seconds>`). Validate the appropriate
+and their responses, the heartbeat request and response, the event
+long-poll response (`GET /api/beacon/events?alertsAfter=<cursor>&approvals=<ids>&wait=<seconds>`),
+and the approval answer (`POST /api/beacon/approvals/:id`). Validate the appropriate
 definition, such as `protocol.schema.json#/$defs/heartbeatResponse`; the root
 schema is a container for the individual message schemas.
 

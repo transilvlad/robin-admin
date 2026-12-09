@@ -215,6 +215,9 @@ export function requiredScopeForRequest(req: Request): string {
   if (base.startsWith('/api/api-keys')) {
     return 'admin:*';
   }
+  if (base.startsWith('/api/approvals')) {
+    return 'approvals:request';
+  }
   if (base.startsWith('/api/mail-policy')) {
     return write ? 'admin:*' : 'users:read';
   }

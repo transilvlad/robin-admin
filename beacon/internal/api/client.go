@@ -18,10 +18,14 @@ import (
 
 var pathPart = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
+var approvalID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 type Client struct {
 	base    *url.URL
 	token   string
 	clients map[int]*http.Client
+	// Capabilities are declared at every heartbeat, such as "approvals".
+	Capabilities []string
 }
 
 type Error struct {
@@ -85,10 +89,29 @@ type AlertFeed struct {
 	Alerts []Alert `json:"items"`
 }
 
+// Approval is a pending sign-in approval. Choices holds three numbers, one
+// of which the app shows on its sign-in page.
+type Approval struct {
+	ID        string    `json:"id"`
+	AppName   string    `json:"appName"`
+	Context   string    `json:"context"`
+	IP        string    `json:"ip"`
+	Choices   []int     `json:"choices"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// ApprovalAnswer is "approve" with the chosen number, "deny", or "report".
+type ApprovalAnswer struct {
+	Decision string `json:"decision"`
+	Number   int    `json:"number,omitempty"`
+}
+
 // Events is one answer from the event long-poll. Alerts is nil when the
-// signed-in user can't receive Robin Admin alerts.
+// signed-in user can't receive Robin Admin alerts or none were requested.
 type Events struct {
-	Alerts *AlertFeed `json:"alerts"`
+	Alerts    *AlertFeed `json:"alerts"`
+	Approvals []Approval `json:"approvals"`
 }
 
 // EventsWaitSeconds keeps each long-poll inside the client's 30-second timeout.
@@ -173,7 +196,11 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, redirectURI strin
 
 func (c *Client) Heartbeat(ctx context.Context, family int, version string) (Heartbeat, error) {
 	var result Heartbeat
-	err := c.request(ctx, family, http.MethodPost, "/api/beacon/heartbeat", map[string]string{"appVersion": version}, &result)
+	body := map[string]any{"appVersion": version}
+	if c.Capabilities != nil {
+		body["capabilities"] = c.Capabilities
+	}
+	err := c.request(ctx, family, http.MethodPost, "/api/beacon/heartbeat", body, &result)
 	if err == nil && (net.ParseIP(result.IP) == nil || (result.Family != 4 && result.Family != 6) ||
 		result.Network == "" || result.ExpiresAt.IsZero() || result.HeartbeatSeconds < 1 || result.DeviceID == "") {
 		err = errors.New("server returned an invalid heartbeat")
@@ -191,19 +218,42 @@ func (c *Client) Revoke(ctx context.Context) error {
 	return c.request(ctx, 0, http.MethodDelete, "/api/beacon/session", nil, nil)
 }
 
-// Events waits up to EventsWaitSeconds for new events. The alert feed starts
-// at the server's current position when alertsAfter is nil.
-func (c *Client) Events(ctx context.Context, alertsAfter *int64) (Events, error) {
+// Events waits up to EventsWaitSeconds for new events. Without alerts the
+// feed is left out; otherwise it starts at the server's current position when
+// alertsAfter is nil. shown lists the approvals already on screen.
+func (c *Client) Events(ctx context.Context, alerts bool, alertsAfter *int64, shown []string) (Events, error) {
 	var result Events
 	params := url.Values{"wait": {strconv.Itoa(EventsWaitSeconds)}}
-	if alertsAfter != nil {
+	if !alerts {
+		params.Set("alerts", "0")
+	} else if alertsAfter != nil {
 		params.Set("alertsAfter", strconv.FormatInt(*alertsAfter, 10))
+	}
+	if len(shown) > 0 {
+		params.Set("approvals", strings.Join(shown, ","))
 	}
 	err := c.requestURL(ctx, 0, http.MethodGet, c.WebURL("/api/beacon/events", params), nil, &result)
 	if err == nil && result.Alerts != nil && (result.Alerts.Cursor < 0 || result.Alerts.Total < len(result.Alerts.Alerts)) {
 		err = errors.New("server returned an invalid alert feed")
 	}
+	for _, approval := range result.Approvals {
+		if err == nil && (!approvalID.MatchString(approval.ID) || len(approval.Choices) != 3 || !approval.ExpiresAt.After(approval.CreatedAt)) {
+			err = errors.New("server returned an invalid approval")
+		}
+	}
 	return result, err
+}
+
+// AnswerApproval records this device's answer and returns the request's status.
+func (c *Client) AnswerApproval(ctx context.Context, id string, answer ApprovalAnswer) (string, error) {
+	if !approvalID.MatchString(id) {
+		return "", errors.New("invalid approval")
+	}
+	var result struct {
+		Status string `json:"status"`
+	}
+	err := c.request(ctx, 0, http.MethodPost, "/api/beacon/approvals/"+id, answer, &result)
+	return result.Status, err
 }
 
 func (c *Client) request(ctx context.Context, family int, method, path string, body any, result any) error {

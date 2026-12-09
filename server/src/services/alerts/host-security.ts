@@ -103,10 +103,29 @@ export function unusualHostAuthRate(recent: number, historical: number, historic
   return recent / 5 >= 5 * ((historical + 1) / historicalMinutes);
 }
 
-function applicableWebhooks(webhooks: AlertWebhook[], type: SecurityType, recovery: boolean, now: Date) {
+export function applicableWebhooks(webhooks: AlertWebhook[], type: AlertType, recovery: boolean, now: Date) {
   return webhooks.filter(webhook => webhook.enabled && webhook.hasSecret && (!recovery || webhook.notifyRecovery)
     && (!webhook.pausedAt || Boolean(webhook.pausedUntil && webhook.pausedUntil <= now))
     && webhook.subscriptions.some(sub => sub.enabled && sub.alertType === type));
+}
+
+/** The payload a destination receives for a security event. */
+export function securityAlertPayload(webhook: AlertWebhook, event: {
+  alertKey: string; alertType: AlertType; eventKind: 'failure' | 'recovery'; title: string; name: string; summary: string;
+  detail: JsonRecord; tags: Record<string, string>; linkPath: string; now: Date;
+}): JsonRecord | null {
+  if (webhook.adapter === 'sentry') {
+    return buildSentryAlertPayload({
+      alertKey: event.alertKey, alertType: event.alertType, eventKind: event.eventKind,
+      title: event.title, message: event.summary, severity: 'warning',
+      tags: event.tags, context: event.detail, linkPath: event.linkPath, occurredAt: event.now,
+    });
+  }
+  if (webhook.adapter === 'slack') {
+    const text = `${event.name}: ${event.summary}`.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
+    return { text, robin_alert: event.detail };
+  }
+  return event.detail;
 }
 
 function policyDays(name: string, fallback: number) {
@@ -233,11 +252,10 @@ export async function evaluateHostSecurity(hostId: string, webhooks: AlertWebhoo
         summary, snapshotId: snapshot.id, baselineRevision: diff.baselineRevision, observedAt: now.toISOString(), linkPath,
       };
       for (const webhook of applicableWebhooks(webhooks, signal.type, signal.kind === 'recovery', now)) {
-        const payload = webhook.adapter === 'sentry' ? buildSentryAlertPayload({
-          alertKey: `host-security:${hostId}:${signal.type}:${signal.id}`,
-          alertType: signal.type, eventKind: signal.kind, title: 'Host security', message: summary, severity: 'warning',
-          tags: { hostId }, context: detail, linkPath, occurredAt: now,
-        }) : webhook.adapter === 'slack' ? { text: `${row.name}: ${summary}`.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!), robin_alert: detail } : detail;
+        const payload = securityAlertPayload(webhook, {
+          alertKey: `host-security:${hostId}:${signal.type}:${signal.id}`, alertType: signal.type, eventKind: signal.kind, title: 'Host security',
+          name: row.name, summary, detail, tags: { hostId }, linkPath, now,
+        });
         if (!payload) continue;
         await createAlertDelivery({
           dedupeKey: `host-security:${hostId}:${signal.type}:${signal.id}:${generation}:${webhook.id}`,

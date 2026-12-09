@@ -3,7 +3,7 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { createApiKey, deleteApiKey, listApiKeys, revokeApiKey } from '../db/queries/security.js';
+import { adminUidsByEmail, createApiKey, deleteApiKey, listApiKeys, revokeApiKey } from '../db/queries/security.js';
 import { getConfig } from '../db/queries/config.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
@@ -46,6 +46,7 @@ const VALID_SCOPES = new Set([
   'rspamd:scan',
   'audit:read',
   'module-alerts:publish',
+  'approvals:request',
   'api:read',
   'api:write',
 ]);
@@ -64,7 +65,7 @@ router.get('/', async (_req: Request, res: Response) => {
 
 router.post('/', async (req: Request, res: Response) => {
   try {
-    const { name, role, scopes, allowedCidrs, expiresAt } = req.body;
+    const { name, role, scopes, allowedCidrs, expiresAt, approvalSkipKnownAddress, approvalUsers } = req.body;
     if (!name || typeof name !== 'string') {
       res.status(400).json({ success: false, error: 'API key name is required' });
       return;
@@ -77,6 +78,27 @@ router.post('/', async (req: Request, res: Response) => {
     const requestedScopes = Array.isArray(scopes) ? scopes : [];
     if (requestedScopes.length === 0 || requestedScopes.some((scope) => typeof scope !== 'string' || !VALID_SCOPES.has(scope))) {
       res.status(400).json({ success: false, error: 'One or more API key scopes are invalid' });
+      return;
+    }
+
+    const approvals = requestedScopes.includes('approvals:request');
+    if (approvalSkipKnownAddress !== undefined && typeof approvalSkipKnownAddress !== 'boolean') {
+      res.status(400).json({ success: false, error: 'Invalid approval setting' });
+      return;
+    }
+    const userEmails = approvalUsers === undefined ? [] : approvalUsers;
+    if (!Array.isArray(userEmails) || userEmails.length > 100 || userEmails.some((email) => typeof email !== 'string')) {
+      res.status(400).json({ success: false, error: 'Invalid approval users' });
+      return;
+    }
+    if (!approvals && (approvalSkipKnownAddress || userEmails.length)) {
+      res.status(400).json({ success: false, error: 'Approval settings need the approvals:request scope' });
+      return;
+    }
+    const users = userEmails.length ? await adminUidsByEmail(userEmails.map((email: string) => email.trim().toLowerCase())) : [];
+    const missing = userEmails.filter((email: string) => !users.some((user) => user.email === email.trim().toLowerCase()));
+    if (missing.length) {
+      res.status(400).json({ success: false, error: `Unknown users: ${missing.join(', ')}` });
       return;
     }
 
@@ -110,12 +132,17 @@ router.post('/', async (req: Request, res: Response) => {
       allowedCidrs: parseList(allowedCidrs),
       createdBy: req.session.admin?.id ?? null,
       expiresAt: expiry,
+      approvalSkipKnownAddress: approvals && approvalSkipKnownAddress === true,
+      approvalUsers: users.map((user) => user.uid),
     });
 
     await logAudit(req, AuditActions.API_KEY_CREATE, {
       entityType: 'api-key',
       entityId: String(result.key.id),
-      newValues: { name: result.key.name, role: result.key.role, scopes: result.key.scopes },
+      newValues: {
+        name: result.key.name, role: result.key.role, scopes: result.key.scopes,
+        ...(approvals && { approvalSkipKnownAddress: result.key.approvalSkipKnownAddress, approvalUsers: result.key.approvalUsers }),
+      },
     });
 
     res.status(201).json({

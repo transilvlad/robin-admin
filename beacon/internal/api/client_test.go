@@ -89,11 +89,11 @@ func TestEventsSendsCursorUnderBasePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Events(context.Background(), nil); err != nil {
+	if _, err := client.Events(context.Background(), true, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	after := int64(7)
-	events, err := client.Events(context.Background(), &after)
+	events, err := client.Events(context.Background(), true, &after, nil)
 	if err != nil || events.Alerts == nil || events.Alerts.Cursor != 12 || len(events.Alerts.Alerts) != 1 || events.Alerts.Alerts[0].Body != "Mail down" {
 		t.Fatalf("unexpected events %+v: %v", events, err)
 	}

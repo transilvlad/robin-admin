@@ -47,7 +47,11 @@ type trayUI struct {
 	alertsEnabled     bool
 	alertsContext     context.Context
 	alertsCancel      context.CancelFunc
-	alertsWake        chan struct{}
+	eventsWake        chan struct{}
+	eventsCancel      context.CancelFunc
+	prompts           map[string]*approvalPrompt
+	askApproval       func(context.Context, api.Approval, string) (api.ApprovalAnswer, error)
+	answerApproval    func(context.Context, string, string, api.ApprovalAnswer) (string, error)
 	alertError        string
 	staged            *selfupdate.Staged
 	stageURL          string
@@ -74,8 +78,9 @@ type trayUI struct {
 func runTray(ctx context.Context, store *storage.Store, onReady func()) {
 	updateCtx, cancel := context.WithCancel(ctx)
 	ui := &trayUI{ctx: updateCtx, cancel: cancel, onReady: onReady, store: store, notifySend: notifications.Send,
-		alertsWake: make(chan struct{}, 1)}
-	ui.client = app.New(ctx, store, version, ui.refresh)
+		eventsWake: make(chan struct{}, 1), prompts: map[string]*approvalPrompt{}, askApproval: askApproval}
+	ui.client = app.New(ctx, store, version, []string{"approvals"}, ui.refresh)
+	ui.answerApproval = ui.client.AnswerApproval
 	systray.Run(func() { ui.ready(ctx) }, ui.close)
 }
 
@@ -127,7 +132,7 @@ func (ui *trayUI) ready(ctx context.Context) {
 	}
 	ui.refresh(ui.client.State())
 	ui.wg.Add(1)
-	go ui.pollAlerts()
+	go ui.pollEvents()
 	go func() {
 		fallback, err := ui.client.Restore()
 		ui.signIn.Enable()
@@ -194,10 +199,16 @@ func (ui *trayUI) refresh(state app.State) {
 	if state.SignedIn && state.Sync.AlertsAvailable {
 		ui.alertsMenu.Show()
 		if !previous.Sync.AlertsAvailable || previous.DeviceID != state.DeviceID {
-			ui.wakeAlertsLocked()
+			ui.wakeEventsLocked()
 		}
 	} else {
 		ui.alertsMenu.Hide()
+	}
+	if !state.SignedIn || previous.DeviceID != state.DeviceID {
+		ui.closePromptsLocked()
+	}
+	if state.SignedIn && (!previous.SignedIn || previous.DeviceID != state.DeviceID) {
+		ui.wakeEventsLocked()
 	}
 	iconState := "signed-out"
 	if state.SignedIn {
@@ -363,7 +374,7 @@ func (ui *trayUI) statusAction() {
 		message += "\nNotifications: " + notificationError
 	}
 	if alertError != "" {
-		message += "\nRobin Admin alerts: " + alertError
+		message += "\nAlerts and approvals: " + alertError
 	}
 	showInfo(message)
 }
@@ -564,7 +575,7 @@ func (ui *trayUI) alertsAction() {
 		if enabled {
 			ui.alertsMenu.Check()
 			ui.deliverLocked(ui.alertsContext, notifications.AlertsEnabledMessage, true)
-			ui.wakeAlertsLocked()
+			ui.wakeEventsLocked()
 		} else {
 			ui.alertsMenu.Uncheck()
 		}
@@ -587,21 +598,25 @@ func (ui *trayUI) setAlertsStateLocked(enabled bool) {
 	}
 }
 
-func (ui *trayUI) wakeAlertsLocked() {
+// wakeEventsLocked restarts the event long-poll with current settings.
+func (ui *trayUI) wakeEventsLocked() {
+	if ui.eventsCancel != nil {
+		ui.eventsCancel()
+	}
 	select {
-	case ui.alertsWake <- struct{}{}:
+	case ui.eventsWake <- struct{}{}:
 	default:
 	}
 }
 
-// pollAlerts keeps one event long-poll open while alerts are on. Failures
-// back off up to a minute.
-func (ui *trayUI) pollAlerts() {
+// pollEvents keeps one event long-poll open while signed in. Failures back
+// off up to a minute.
+func (ui *trayUI) pollEvents() {
 	defer ui.wg.Done()
 	var backoff time.Duration
 	for {
 		started := time.Now()
-		ran, err := ui.checkAlerts()
+		ran, err := ui.checkEvents()
 		pause := time.Duration(-1) // until woken
 		switch {
 		case ran && err != nil:
@@ -620,7 +635,7 @@ func (ui *trayUI) pollAlerts() {
 		}
 		select {
 		case <-ui.ctx.Done():
-		case <-ui.alertsWake:
+		case <-ui.eventsWake:
 		case <-fired:
 		}
 		if timer != nil {
@@ -632,39 +647,55 @@ func (ui *trayUI) pollAlerts() {
 	}
 }
 
-// checkAlerts runs one long-poll; ran is false when alerts are off.
-func (ui *trayUI) checkAlerts() (ran bool, err error) {
+// checkEvents runs one long-poll; ran is false when signed out.
+func (ui *trayUI) checkEvents() (ran bool, err error) {
 	ui.mu.Lock()
-	state, parent := ui.latest, ui.alertsContext
-	ready := ui.alertsEnabled && !ui.closing && state.SignedIn && state.Sync.AlertsAvailable
+	state, alertsParent := ui.latest, ui.alertsContext
+	ready := !ui.closing && state.SignedIn
+	alerts := ui.alertsEnabled && state.Sync.AlertsAvailable
+	shown := make([]string, 0, len(ui.prompts))
+	for id := range ui.prompts {
+		shown = append(shown, id)
+	}
+	ctx, cancel := context.WithTimeout(ui.ctx, 35*time.Second)
+	ui.eventsCancel = cancel
 	ui.mu.Unlock()
+	defer cancel()
 	if !ready {
 		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
-	defer cancel()
-	cursor, err := ui.store.AlertCursor(state.DeviceID)
+	var cursor *int64
+	if alerts {
+		cursor, err = ui.store.AlertCursor(state.DeviceID)
+	}
 	var events api.Events
 	if err == nil {
-		events, err = ui.client.Events(ctx, state.DeviceID, cursor)
+		events, err = ui.client.Events(ctx, state.DeviceID, alerts, cursor, shown)
 	}
-	if err == nil && events.Alerts != nil {
+	if err != nil && ctx.Err() != nil && ui.ctx.Err() == nil {
+		// Restarted by wakeEventsLocked.
+		return true, nil
+	}
+	if err == nil {
+		ui.showApprovals(state, events.Approvals)
+	}
+	if err == nil && alerts && events.Alerts != nil {
 		ui.mu.Lock()
-		current := parent.Err() == nil && !ui.closing && ui.latest.SignedIn && ui.latest.DeviceID == state.DeviceID
+		current := alertsParent.Err() == nil && !ui.closing && ui.latest.SignedIn && ui.latest.DeviceID == state.DeviceID
 		ui.mu.Unlock()
 		if !current {
 			return true, nil
 		}
-		err = ui.deliverAlertFeed(parent, state.DeviceID, *events.Alerts)
+		err = ui.deliverAlertFeed(alertsParent, state.DeviceID, *events.Alerts)
 	}
 	ui.mu.Lock()
 	defer ui.mu.Unlock()
-	if parent.Err() != nil || ui.closing || ui.latest.DeviceID != state.DeviceID {
+	if ui.closing || ui.latest.DeviceID != state.DeviceID {
 		return true, nil
 	}
 	if err != nil {
 		ui.alertError = err.Error()
-		log.Printf("Robin Admin alerts: %v", err)
+		log.Printf("Robin Admin events: %v", err)
 		return true, err
 	}
 	ui.alertError = ""

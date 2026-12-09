@@ -23,11 +23,12 @@ type State struct {
 }
 
 type App struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	store    *storage.Store
-	version  string
-	onChange func(State)
+	ctx          context.Context
+	cancel       context.CancelFunc
+	store        *storage.Store
+	version      string
+	capabilities []string
+	onChange     func(State)
 
 	opMu    sync.Mutex
 	mu      sync.RWMutex
@@ -36,9 +37,10 @@ type App struct {
 	tracker *tracker.Tracker
 }
 
-func New(parent context.Context, store *storage.Store, version string, onChange func(State)) *App {
+// New creates the app; capabilities are what this build can do, such as "approvals".
+func New(parent context.Context, store *storage.Store, version string, capabilities []string, onChange func(State)) *App {
 	ctx, cancel := context.WithCancel(parent)
-	return &App{ctx: ctx, cancel: cancel, store: store, version: version, onChange: onChange}
+	return &App{ctx: ctx, cancel: cancel, store: store, version: version, capabilities: capabilities, onChange: onChange}
 }
 
 func (a *App) State() State {
@@ -78,6 +80,7 @@ func (a *App) Restore() (bool, error) {
 }
 
 func (a *App) start(client *api.Client, credentials storage.Credentials, fallback bool) {
+	client.Capabilities = a.capabilities
 	a.mu.Lock()
 	a.client = client
 	a.state = State{SignedIn: true, Server: credentials.ServerURL, DeviceID: credentials.DeviceID, Fallback: fallback}
@@ -154,14 +157,31 @@ func (a *App) UpdateNow(ctx context.Context) error {
 }
 
 // Events waits for new events for the signed-in device.
-func (a *App) Events(ctx context.Context, deviceID string, alertsAfter *int64) (api.Events, error) {
+func (a *App) Events(ctx context.Context, deviceID string, alerts bool, alertsAfter *int64, shown []string) (api.Events, error) {
+	client, err := a.deviceClient(deviceID)
+	if err != nil {
+		return api.Events{}, err
+	}
+	return client.Events(ctx, alerts, alertsAfter, shown)
+}
+
+// AnswerApproval sends this device's answer to a sign-in approval.
+func (a *App) AnswerApproval(ctx context.Context, deviceID, id string, answer api.ApprovalAnswer) (string, error) {
+	client, err := a.deviceClient(deviceID)
+	if err != nil {
+		return "", err
+	}
+	return client.AnswerApproval(ctx, id, answer)
+}
+
+func (a *App) deviceClient(deviceID string) (*api.Client, error) {
 	a.mu.RLock()
 	client, current := a.client, a.state.DeviceID
 	a.mu.RUnlock()
 	if client == nil || current != deviceID {
-		return api.Events{}, errors.New("sign in before reading events")
+		return nil, errors.New("sign in first")
 	}
-	return client.Events(ctx, alertsAfter)
+	return client, nil
 }
 
 func (a *App) SignOut(ctx context.Context) error {

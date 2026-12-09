@@ -20,6 +20,10 @@ export interface ApiKeyRecord {
   revokedAt: Date | null;
   lastUsedAt: Date | null;
   lastUsedIp: string | null;
+  /** Approval requests may be approved at once from the user's current Beacon address. */
+  approvalSkipKnownAddress: boolean;
+  /** Admin uids the key may send approval requests to; empty means any active user. */
+  approvalUsers: string[];
 }
 
 export interface ApiKeyWithHash extends ApiKeyRecord {
@@ -51,6 +55,8 @@ interface ApiKeyRow {
   revoked_at: Date | null;
   last_used_at: Date | null;
   last_used_ip: string | null;
+  approval_skip_known: boolean;
+  approval_users: string[];
 }
 
 interface IpJailRow {
@@ -79,6 +85,8 @@ function mapApiKey(row: ApiKeyRow): ApiKeyWithHash {
     revokedAt: row.revoked_at,
     lastUsedAt: row.last_used_at,
     lastUsedIp: row.last_used_ip,
+    approvalSkipKnownAddress: row.approval_skip_known,
+    approvalUsers: row.approval_users ?? [],
   };
 }
 
@@ -112,7 +120,8 @@ export function generateApiKey(): { plainText: string; prefix: string; hash: str
 export async function listApiKeys(): Promise<ApiKeyRecord[]> {
   const result = await query<ApiKeyRow>(`
     SELECT id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
-           created_at, expires_at, revoked_at, last_used_at, last_used_ip
+           created_at, expires_at, revoked_at, last_used_at, last_used_ip,
+           approval_skip_known, approval_users::text[]
     FROM admin_api_keys
     ORDER BY created_at DESC
   `);
@@ -129,14 +138,17 @@ export async function createApiKey(data: {
   allowedCidrs: string[];
   createdBy: number | null;
   expiresAt: Date | null;
+  approvalSkipKnownAddress?: boolean;
+  approvalUsers?: string[];
 }): Promise<{ key: ApiKeyRecord; plainText: string }> {
   const generated = generateApiKey();
   const result = await query<ApiKeyRow>(
     `INSERT INTO admin_api_keys
-       (name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       (name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by, expires_at, approval_skip_known, approval_users)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
-               created_at, expires_at, revoked_at, last_used_at, last_used_ip`,
+               created_at, expires_at, revoked_at, last_used_at, last_used_ip,
+               approval_skip_known, approval_users::text[]`,
     [
       data.name,
       generated.prefix,
@@ -146,16 +158,26 @@ export async function createApiKey(data: {
       data.allowedCidrs,
       data.createdBy,
       data.expiresAt,
+      data.approvalSkipKnownAddress ?? false,
+      data.approvalUsers ?? [],
     ]
   );
   const { keyHash: _keyHash, ...safe } = mapApiKey(result.rows[0]);
   return { key: safe, plainText: generated.plainText };
 }
 
+export async function adminUidsByEmail(emails: string[]): Promise<Array<{ uid: string; email: string }>> {
+  if (!emails.length) return [];
+  const result = await query<{ uid: string; email: string }>(
+    'SELECT uid::text, lower(email) AS email FROM admins WHERE lower(email) = ANY($1::text[])', [emails]);
+  return result.rows;
+}
+
 export async function getApiKeyByToken(token: string): Promise<ApiKeyWithHash | null> {
   const result = await query<ApiKeyRow>(
     `SELECT id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
-            created_at, expires_at, revoked_at, last_used_at, last_used_ip
+            created_at, expires_at, revoked_at, last_used_at, last_used_ip,
+           approval_skip_known, approval_users::text[]
      FROM admin_api_keys
      WHERE key_hash = $1`,
     [hashSecret(token)]

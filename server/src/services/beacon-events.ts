@@ -4,6 +4,7 @@
  */
 
 import { listBeaconAlertFeed } from '../db/queries/alerts.js';
+import { listPendingApprovals, type ApprovalPrompt } from '../db/queries/approvals.js';
 import { buildBeaconAlert } from './alerts/channels.js';
 import { LongPoll } from './long-poll.js';
 
@@ -22,12 +23,14 @@ export interface BeaconAlertEvent {
 export interface BeaconEvents {
   /** Null when the device's user can't receive Robin Admin alerts. */
   alerts: { cursor: number; total: number; items: BeaconAlertEvent[] } | null;
+  /** Pending sign-in approvals; null when the device can't show them. */
+  approvals: ApprovalPrompt[] | null;
 }
 
 const openPolls = new Map<string, LongPoll>();
 let stopping = false;
 
-/** Re-checks every open poll now, after this process accepted a Beacon alert. */
+/** Re-checks every open poll now, after this process accepted an alert or changed an approval. */
 export function wakeBeaconEventPolls(): void {
   for (const poll of openPolls.values()) poll.wake();
 }
@@ -51,24 +54,31 @@ async function alertEvents(after: number | null): Promise<NonNullable<BeaconEven
 /**
  * Waits up to waitMs for new events. A device has one open poll; a new one
  * replaces it. Without a cursor, the alert feed starts at the current position.
+ * approvalsShown lists the approvals the device already shows; the poll returns
+ * when the pending set differs from it.
  */
 export function pollBeaconEvents(
-  device: { id: string; alerts: boolean },
+  device: { id: string; adminId: number; alerts: boolean; approvals: boolean },
   alertsAfter: number | null,
+  approvalsShown: string[],
   waitMs: number,
 ): { events: Promise<BeaconEvents>; cancel: () => void } {
   openPolls.get(device.id)?.cancel();
   const poll = new LongPoll(CHECK_INTERVAL_MS);
   if (stopping) poll.cancel();
   openPolls.set(device.id, poll);
-  let latest: BeaconEvents = { alerts: null };
+  const shown = [...new Set(approvalsShown)].sort().join(',');
+  let latest: BeaconEvents = { alerts: null, approvals: null };
   const events = poll.wait(waitMs, async () => {
-    if (!device.alerts) return null;
-    const alerts = await alertEvents(alertsAfter);
-    latest = { alerts };
+    const [alerts, approvals] = await Promise.all([
+      device.alerts ? alertEvents(alertsAfter) : null,
+      device.approvals ? listPendingApprovals(device.adminId) : null,
+    ]);
+    latest = { alerts, approvals };
     // A reset feed (cursor behind ours) is returned too, so the device resynchronizes.
-    const ready = alertsAfter === null || alerts.items.length > 0 || alerts.cursor < alertsAfter;
-    return ready ? latest : null;
+    const newAlerts = alerts !== null && (alertsAfter === null || alerts.items.length > 0 || alerts.cursor < alertsAfter);
+    const changedApprovals = approvals !== null && approvals.map(item => item.id).sort().join(',') !== shown;
+    return newAlerts || changedApprovals ? latest : null;
   }).then(result => result ?? latest).finally(() => {
     if (openPolls.get(device.id) === poll) openPolls.delete(device.id);
   });

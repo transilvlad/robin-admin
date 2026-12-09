@@ -460,6 +460,8 @@ export interface ApiKey {
   revokedAt: string | null;
   lastUsedAt: string | null;
   lastUsedIp: string | null;
+  approvalSkipKnownAddress: boolean;
+  approvalUsers: string[];
 }
 
 export interface CreatedApiKey extends ApiKey {
@@ -487,6 +489,8 @@ export const apiKeysApi = {
     scopes: string[];
     allowedCidrs?: string;
     expiresAt?: string;
+    approvalSkipKnownAddress?: boolean;
+    approvalUsers?: string[];
   }) =>
     request<ApiResponse<CreatedApiKey>>('/api-keys', {
       method: 'POST',

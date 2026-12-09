@@ -50,7 +50,7 @@ func TestQuitKeepsLeaseAndSignOutRevokes(t *testing.T) {
 	defer server.Close()
 	keyring := &memoryKeyring{}
 	store := storage.New(t.TempDir(), keyring, false)
-	first := New(context.Background(), store, "1.0.0", nil)
+	first := New(context.Background(), store, "1.0.0", nil, nil)
 	open := func(raw string) error {
 		page, _ := url.Parse(raw)
 		resp, err := http.Get(page.Query().Get("redirect_uri") + "?state=" + page.Query().Get("state") + "&code=" + strings.Repeat("c", 43))
@@ -74,7 +74,7 @@ func TestQuitKeepsLeaseAndSignOutRevokes(t *testing.T) {
 	if revoked.Load() != 0 || keyring.value == "" {
 		t.Fatal("quit revoked or removed the device")
 	}
-	second := New(context.Background(), store, "1.0.0", nil)
+	second := New(context.Background(), store, "1.0.0", nil, nil)
 	if _, err := second.Restore(); err != nil {
 		t.Fatal(err)
 	}
