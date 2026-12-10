@@ -12,7 +12,9 @@ import { requireAdmin } from '../middleware/rbac.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
 import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
 import { MAX_EVENT_WAIT_SECONDS, pollBeaconEvents } from '../services/beacon-events.js';
-import { ApprovalError, consumeApproval, endApprovalBypass, type ApprovalDecision } from '../db/queries/approvals.js';
+import {
+  APPROVAL_NUMBER_MAX, APPROVAL_NUMBER_MIN, ApprovalError, consumeApproval, endApprovalBypass, type ApprovalDecision,
+} from '../db/queries/approvals.js';
 import { answerApproval, MAX_APPROVAL_WAIT_SECONDS, waitForApproval } from '../services/approvals.js';
 import { enrollmentContext, startEnrollmentApproval } from '../services/login-approval.js';
 import { beaconReleaseVersion } from '../services/beacon-release.js';
@@ -144,7 +146,8 @@ function approvalIds(value: unknown): string[] {
 
 function approvalDecision(input: Record<string, unknown>): ApprovalDecision {
   if (input.decision === 'deny' || input.decision === 'report') return { decision: input.decision };
-  if (input.decision === 'approve' && Number.isInteger(input.number) && (input.number as number) >= 10 && (input.number as number) <= 99) {
+  if (input.decision === 'approve' && Number.isInteger(input.number)
+    && (input.number as number) >= APPROVAL_NUMBER_MIN && (input.number as number) <= APPROVAL_NUMBER_MAX) {
     return { decision: 'approve', number: input.number as number };
   }
   return fail(400, 'Invalid approval answer');

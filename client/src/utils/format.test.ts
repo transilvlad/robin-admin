@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatMetricNumber, formatMetricPercent } from './format';
+import { formatApprovalNumber, formatMetricNumber, formatMetricPercent } from './format';
 
 describe('metric number formatting', () => {
   it.each([
@@ -16,5 +16,11 @@ describe('metric number formatting', () => {
   it('preserves percentage meaning while appending the unit', () => {
     expect(formatMetricPercent(0.9981860054911877)).toBe('1%');
     expect(formatMetricPercent(99.125)).toBe('99.13%');
+  });
+});
+
+describe('approval number formatting', () => {
+  it('groups six digits as Beacon asks for them', () => {
+    expect(formatApprovalNumber(482913)).toBe('482 913');
   });
 });

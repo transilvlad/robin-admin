@@ -25,3 +25,8 @@ export function formatBytes(bytes: number | null | undefined): string {
   if (value >= 1024) return `${formatMetricNumber(value / 1024)} KB`;
   return `${formatMetricNumber(value)} B`;
 }
+
+/** A Beacon approval number in two groups of three digits, as Beacon asks for it. */
+export function formatApprovalNumber(value: number): string {
+  return String(value).replace(/^(\d{3})(\d{3})$/, '$1 $2');
+}

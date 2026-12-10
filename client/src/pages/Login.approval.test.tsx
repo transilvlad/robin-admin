@@ -26,11 +26,11 @@ describe('Sign-in approval', () => {
   it('shows the number to choose in Robin Beacon until the sign-in is decided', async () => {
     let finish: (error?: Error) => void = () => undefined;
     login.mockImplementation((_email, _password, onApproval: (approval: unknown) => void) => {
-      onApproval({ number: 37, expiresAt: new Date().toISOString() });
+      onApproval({ number: 370142, expiresAt: new Date().toISOString() });
       return new Promise<void>((resolve, reject) => { finish = error => error ? reject(error) : resolve(); });
     });
     await submit();
-    expect(await screen.findByLabelText('Approval number')).toHaveTextContent('37');
+    expect(await screen.findByLabelText('Approval number')).toHaveTextContent('370 142');
     finish(new Error('The sign-in was not approved'));
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Approval number')).not.toBeInTheDocument();
@@ -40,7 +40,7 @@ describe('Sign-in approval', () => {
     let signal: AbortSignal | undefined;
     login.mockImplementation((_email, _password, onApproval: (approval: unknown) => void, abort: AbortSignal) => {
       signal = abort;
-      onApproval({ number: 12, expiresAt: new Date().toISOString() });
+      onApproval({ number: 120034, expiresAt: new Date().toISOString() });
       return new Promise<void>(() => undefined);
     });
     await submit();

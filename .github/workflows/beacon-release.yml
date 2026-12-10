@@ -90,7 +90,7 @@ jobs:
           New-Item -ItemType Directory -Force dist, package | Out-Null
           go run ./cmd/beacon-icon -output dist\robin.ico
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go run github.com/akavel/rsrc -ico dist\robin.ico -arch $env:ARCH -o "robin_windows_$env:ARCH.syso"
+          go run github.com/akavel/rsrc -ico dist\robin.ico -manifest beacon.manifest -arch $env:ARCH -o "robin_windows_$env:ARCH.syso"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go run ./cmd/beacon-licenses -goos windows -goarch $env:ARCH -output package\third-party-licenses
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

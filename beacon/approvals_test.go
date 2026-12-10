@@ -2,42 +2,51 @@ package main
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/ncruces/zenity"
 	"github.com/transilvlad/robin-admin/beacon/internal/api"
 	"github.com/transilvlad/robin-admin/beacon/internal/app"
 )
 
 func TestApprovalAnswer(t *testing.T) {
-	failure := errors.New("no display")
 	tests := []struct {
-		choice string
-		err    error
+		result promptResult
 		want   api.ApprovalAnswer
-		fails  bool
 	}{
-		{choice: "42", want: api.ApprovalAnswer{Decision: "approve", Number: 42}},
-		{err: zenity.ErrCanceled, want: api.ApprovalAnswer{Decision: "deny"}},
-		{err: zenity.ErrExtraButton, want: api.ApprovalAnswer{Decision: "report"}},
-		{choice: "", want: api.ApprovalAnswer{Decision: "deny"}},
-		{err: failure, fails: true},
+		{promptResult{action: promptApprove, number: 482913}, api.ApprovalAnswer{Decision: "approve", Number: 482913}},
+		{promptResult{action: promptDeny}, api.ApprovalAnswer{Decision: "deny"}},
+		{promptResult{action: promptReport}, api.ApprovalAnswer{Decision: "report"}},
 	}
 	for _, tc := range tests {
-		got, err := approvalAnswer(tc.choice, tc.err)
-		if got != tc.want || (err != nil) != tc.fails {
-			t.Errorf("approvalAnswer(%q, %v) = %+v, %v", tc.choice, tc.err, got, err)
+		if got := approvalAnswer(tc.result); got != tc.want {
+			t.Errorf("approvalAnswer(%+v) = %+v", tc.result, got)
+		}
+	}
+}
+
+func TestParseApprovalNumber(t *testing.T) {
+	for text, want := range map[string]int{"482913": 482913, "482 913": 482913, " 100000 ": 100000} {
+		if got, ok := parseApprovalNumber(text); !ok || got != want {
+			t.Errorf("parseApprovalNumber(%q) = %d, %v", text, got, ok)
+		}
+	}
+	for _, text := range []string{"", "48291", "4829134", "048291", "48291a", "4829-13", "\uff14\uff18\uff12\uff19\uff11\uff13"} {
+		if _, ok := parseApprovalNumber(text); ok {
+			t.Errorf("parseApprovalNumber(%q) accepted", text)
 		}
 	}
 }
 
 func TestApprovalText(t *testing.T) {
-	text := approvalText(api.Approval{AppName: "Example app", IP: "203.0.113.5", Context: "Web sign-in", CreatedAt: time.Now()}, "user@example.test")
-	for _, part := range []string{"Example app is asking", "user@example.test", "203.0.113.5", "Web sign-in", "number shown"} {
+	details := describeApproval(api.Approval{AppName: "Example app", IP: "203.0.113.5", Context: "Web sign-in", CreatedAt: time.Now()}, "user@example.test")
+	if details.title != "Approve sign-in" {
+		t.Errorf("title %q", details.title)
+	}
+	text := approvalText(details)
+	for _, part := range []string{"Example app is asking", "user@example.test", "203.0.113.5", "Web sign-in", "six-digit number shown"} {
 		if !strings.Contains(text, part) {
 			t.Errorf("prompt text lacks %q:\n%s", part, text)
 		}
@@ -60,7 +69,7 @@ func approvalUI(ask func(context.Context, api.Approval, string) (api.ApprovalAns
 
 func pendingApproval(id string) api.Approval {
 	now := time.Now()
-	return api.Approval{ID: id, AppName: "Example app", Choices: []int{12, 47, 83}, CreatedAt: now, ExpiresAt: now.Add(2 * time.Minute)}
+	return api.Approval{ID: id, AppName: "Example app", CreatedAt: now, ExpiresAt: now.Add(2 * time.Minute)}
 }
 
 func TestApprovalPromptSendsAnswerOnce(t *testing.T) {

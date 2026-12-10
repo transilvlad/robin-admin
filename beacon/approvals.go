@@ -90,44 +90,99 @@ func (ui *trayUI) runPrompt(ctx context.Context, prompt *approvalPrompt, state a
 	}
 }
 
-func approvalText(approval api.Approval, account string) string {
-	lines := []string{
-		fmt.Sprintf("%s is asking you to approve a sign-in.", approval.AppName),
-		"",
-		"Account: " + account,
-		"From: " + approval.IP,
-		"Time: " + approval.CreatedAt.Local().Format("15:04"),
-	}
-	if approval.Context != "" {
-		lines = append(lines, "Details: "+approval.Context)
-	}
-	return strings.Join(append(lines, "", "Choose the number shown on the sign-in page."), "\n")
+// approvalDetails is what a prompt shows about an approval request.
+type approvalDetails struct {
+	title   string
+	summary string
+	lines   []string
 }
 
-// approvalAnswer maps a dialog result to an answer; closing the dialog denies.
-func approvalAnswer(choice string, err error) (api.ApprovalAnswer, error) {
-	switch {
-	case errors.Is(err, zenity.ErrExtraButton):
-		return api.ApprovalAnswer{Decision: "report"}, nil
-	case errors.Is(err, zenity.ErrCanceled):
-		return api.ApprovalAnswer{Decision: "deny"}, nil
-	case err != nil:
-		return api.ApprovalAnswer{}, err
+func describeApproval(approval api.Approval, account string) approvalDetails {
+	lines := []string{
+		"Account: " + account,
+		fmt.Sprintf("From %s at %s", approval.IP, approval.CreatedAt.Local().Format("15:04")),
 	}
-	number, err := strconv.Atoi(choice)
-	if err != nil {
-		return api.ApprovalAnswer{Decision: "deny"}, nil
+	// "Sign-in" is what Robin Admin sends for its own sign-ins: the summary says that already.
+	if approval.Context != "" && approval.Context != "Sign-in" {
+		lines = append(lines, "Details: "+approval.Context)
 	}
-	return api.ApprovalAnswer{Decision: "approve", Number: number}, nil
+	return approvalDetails{
+		title:   "Approve sign-in",
+		summary: fmt.Sprintf("%s is asking you to approve a sign-in.", approval.AppName),
+		lines:   lines,
+	}
+}
+
+const approvalInstruction = "Type the six-digit number shown on the sign-in page."
+
+// approvalText is the plain-text form of a prompt, for system dialogs.
+func approvalText(details approvalDetails) string {
+	return strings.Join(append(append([]string{details.summary, ""}, details.lines...), "", approvalInstruction), "\n")
+}
+
+type promptAction int
+
+const (
+	promptApprove promptAction = iota
+	promptDeny
+	promptReport
+)
+
+type promptResult struct {
+	action promptAction
+	number int
+}
+
+// parseApprovalNumber accepts six digits, with optional spaces, as the sign-in page shows them.
+func parseApprovalNumber(text string) (int, bool) {
+	digits := strings.Join(strings.Fields(text), "")
+	if len(digits) != 6 || digits[0] == '0' {
+		return 0, false
+	}
+	number, err := strconv.Atoi(digits)
+	if err != nil || number < 100000 {
+		return 0, false
+	}
+	return number, true
+}
+
+func approvalAnswer(result promptResult) api.ApprovalAnswer {
+	switch result.action {
+	case promptApprove:
+		return api.ApprovalAnswer{Decision: "approve", Number: result.number}
+	case promptReport:
+		return api.ApprovalAnswer{Decision: "report"}
+	default:
+		return api.ApprovalAnswer{Decision: "deny"}
+	}
 }
 
 func askApproval(ctx context.Context, approval api.Approval, account string) (api.ApprovalAnswer, error) {
-	items := make([]string, len(approval.Choices))
-	for i, choice := range approval.Choices {
-		items[i] = strconv.Itoa(choice)
+	result, err := promptApproval(ctx, describeApproval(approval, account))
+	if err != nil {
+		return api.ApprovalAnswer{}, err
 	}
-	choice, err := zenity.List(dialogText(approvalText(approval, account)), items,
-		zenity.Title("Approve sign-in"), zenity.OKLabel("Approve"), zenity.CancelLabel(denyLabel),
-		zenity.ExtraButton(reportLabel), zenity.DisallowEmpty(), zenity.Context(ctx))
-	return approvalAnswer(choice, err)
+	return approvalAnswer(result), nil
+}
+
+// promptApprovalEntry asks in a system text-entry dialog, again until six digits
+// are typed. Closing the dialog denies.
+func promptApprovalEntry(ctx context.Context, details approvalDetails) (promptResult, error) {
+	notice := ""
+	for {
+		text, err := zenity.Entry(dialogText(approvalText(details)+notice), zenity.Title(details.title),
+			zenity.OKLabel("Approve"), zenity.CancelLabel(denyLabel), zenity.ExtraButton(reportLabel), zenity.Context(ctx))
+		switch {
+		case errors.Is(err, zenity.ErrExtraButton):
+			return promptResult{action: promptReport}, nil
+		case errors.Is(err, zenity.ErrCanceled):
+			return promptResult{action: promptDeny}, nil
+		case err != nil:
+			return promptResult{}, err
+		}
+		if number, ok := parseApprovalNumber(text); ok {
+			return promptResult{action: promptApprove, number: number}, nil
+		}
+		notice = "\n\nEnter all six digits."
+	}
 }

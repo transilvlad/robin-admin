@@ -62,8 +62,8 @@ devices no alerts.
 
 Apps connected to Robin Admin with an API key can ask you to approve a sign-in
 (see [Sign-in approvals](api.md#sign-in-approvals)). Beacon opens a dialog with
-the app's name, your account, the address and time of the sign-in, and three
-numbers. Pick the number the sign-in page shows and choose **Approve**. A wrong
+the app's name, your account and the address and time of the sign-in. Type the
+six-digit number the sign-in page shows and choose **Approve**. A wrong
 number, **Deny** or closing the dialog denies the sign-in; **This wasn't me**
 denies it and alerts administrators. The first answer from any of your devices
 counts, and the dialog closes on your other devices. Requests expire after 2

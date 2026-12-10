@@ -69,7 +69,7 @@ Under **Administration → Security → Robin Beacon**, **Approve Robin Admin si
 - **From unknown addresses**: sign-ins from a manual known address or one of the user's own current Beacon addresses need only the password.
 - **Always**.
 
-After a correct password the sign-in page shows a number, and the user picks it in the Robin Beacon dialog within 2 minutes. Until then the session can only wait for the approval; every other route refuses it. An approved sign-in starts a new session. A denial, a report or an expired request counts as a failed login for login protection, and three refusals pause further prompts for 15 minutes.
+After a correct password the sign-in page shows a number, and the user types it in the Robin Beacon dialog within 2 minutes. Until then the session can only wait for the approval; every other route refuses it. An approved sign-in starts a new session. A denial, a report or an expired request counts as a failed login for login protection, and three refusals pause further prompts for 15 minutes.
 
 Users without a Beacon that answers approvals sign in with the password alone, unless **Require Robin Beacon to sign in** is on. A user whose Beacon is only offline (seen in the last 30 days) still has to approve, so a stolen password doesn't work while their devices sleep. Disabling a user or resetting their password also ends a sign-in waiting for approval.
 

@@ -3943,7 +3943,7 @@ export async function initializeSchema(): Promise<void> {
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS approval_bypass_until TIMESTAMPTZ;
       -- A request to approve something in Robin Beacon: an app's sign-in
       -- (purpose 'app', with its API key), a Robin Admin sign-in ('login') or a
-      -- new Beacon device ('enroll'). choices holds the three numbers Beacon shows.
+      -- new Beacon device ('enroll'). The user types number in Beacon.
       CREATE TABLE IF NOT EXISTS approval_requests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         purpose VARCHAR(8) NOT NULL DEFAULT 'app',
@@ -3952,8 +3952,7 @@ export async function initializeSchema(): Promise<void> {
         admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
         ip INET NOT NULL,
         context VARCHAR(120) NOT NULL DEFAULT '',
-        number SMALLINT NOT NULL,
-        choices SMALLINT[] NOT NULL,
+        number INTEGER NOT NULL,
         status VARCHAR(16) NOT NULL DEFAULT 'pending',
         decided_device_id UUID REFERENCES beacon_devices(id) ON DELETE SET NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

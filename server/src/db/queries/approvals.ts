@@ -41,24 +41,16 @@ export interface ApprovalPrompt {
   appName: string;
   context: string;
   ip: string;
-  choices: number[];
   createdAt: Date;
   expiresAt: Date;
 }
 
-/** The correct number and two different decoys, in random order. */
-export function approvalNumbers(): { number: number; choices: number[] } {
-  const choices: number[] = [];
-  while (choices.length < 3) {
-    const candidate = randomInt(10, 100);
-    if (!choices.includes(candidate)) choices.push(candidate);
-  }
-  const number = choices[0];
-  for (let i = choices.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
-    [choices[i], choices[j]] = [choices[j], choices[i]];
-  }
-  return { number, choices };
+export const APPROVAL_NUMBER_MIN = 100000;
+export const APPROVAL_NUMBER_MAX = 999999;
+
+/** The six-digit number the sign-in page shows and the user types in Beacon. */
+export function approvalNumber(): number {
+  return randomInt(APPROVAL_NUMBER_MIN, APPROVAL_NUMBER_MAX + 1);
 }
 
 async function expireDue(client: pg.PoolClient): Promise<void> {
@@ -126,13 +118,13 @@ export async function createApprovalRequest(input: {
           AND k.expires_at > CURRENT_TIMESTAMP AND k.network >>= $2::inet LIMIT 1`, [target.id, input.ip]);
       known = Boolean(lease.rowCount);
     }
-    const { number, choices } = approvalNumbers();
+    const number = approvalNumber();
     const row = await client.query<{ id: string; status: ApprovalStatus; expires_at: Date }>(`
-      INSERT INTO approval_requests (api_key_id, app_name, admin_id, ip, context, number, choices, status, expires_at, decided_at, purpose)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP + make_interval(secs => $9),
-        CASE WHEN $10 THEN CURRENT_TIMESTAMP END, $11)
+      INSERT INTO approval_requests (api_key_id, app_name, admin_id, ip, context, number, status, expires_at, decided_at, purpose)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP + make_interval(secs => $8),
+        CASE WHEN $9 THEN CURRENT_TIMESTAMP END, $10)
       RETURNING id::text, status, expires_at`,
-    [input.key?.id ?? null, input.appName, target.id, input.ip, input.context, number, choices,
+    [input.key?.id ?? null, input.appName, target.id, input.ip, input.context, number,
       known ? 'approved' : 'pending', APPROVAL_TTL_SECONDS, known, input.purpose]);
     return { id: row.rows[0].id, adminId: target.id, status: row.rows[0].status, number, expiresAt: row.rows[0].expires_at };
   });
@@ -151,7 +143,7 @@ export async function getApprovalStatus(id: string, owner: ApprovalOwner): Promi
 
 export async function listPendingApprovals(adminId: number): Promise<ApprovalPrompt[]> {
   const result = await query<ApprovalPrompt>(`
-    SELECT id::text, app_name AS "appName", context, host(ip) AS ip, choices,
+    SELECT id::text, app_name AS "appName", context, host(ip) AS ip,
            created_at AS "createdAt", expires_at AS "expiresAt"
     FROM approval_requests WHERE admin_id = $1 AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP
     ORDER BY created_at, id`, [adminId]);

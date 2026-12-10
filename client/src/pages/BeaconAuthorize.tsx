@@ -6,6 +6,7 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { appIcons } from '../constants/appIcons';
 import { useAuth } from '../context/AuthContext';
 import type { BeaconAuthorization } from '../types/beacon';
+import { formatApprovalNumber } from '../utils/format';
 
 const callbackPattern = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})\/callback$/;
 
@@ -124,8 +125,10 @@ export function BeaconAuthorizePage() {
           </p>
           {approval && (
             <p className="rounded-lg bg-orange-50 p-4 text-sm dark:bg-orange-900/20">
-              Approve this device in Robin Beacon on a device you already use. Choose
-              <span className="mx-1 text-xl font-bold text-robin-orange" aria-label="Approval number">{approval.number}</span>
+              Approve this device in Robin Beacon on a device you already use. Type
+              <span className="mx-1 whitespace-nowrap font-mono text-xl font-bold text-robin-orange" aria-label="Approval number">
+                {formatApprovalNumber(approval.number)}
+              </span>
               before {new Date(approval.expiresAt).toLocaleTimeString()}.
             </p>
           )}

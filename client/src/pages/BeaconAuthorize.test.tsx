@@ -58,14 +58,14 @@ describe('Beacon authorization', () => {
   it('waits for an existing device to approve the new one', async () => {
     const id = '11111111-1111-4111-8111-111111111111';
     authorize
-      .mockResolvedValueOnce({ data: { approval: { id, number: 42, expiresAt: new Date().toISOString() } } })
+      .mockResolvedValueOnce({ data: { approval: { id, number: 420815, expiresAt: new Date().toISOString() } } })
       .mockResolvedValueOnce({ data: { redirectTo: `https://evil.example/callback?code=${code}&state=${state}` } });
     let decide: (value: unknown) => void = () => undefined;
     authorizeApproval.mockResolvedValueOnce({ data: { status: 'pending' } })
       .mockReturnValueOnce(new Promise(resolve => { decide = resolve; }));
     render(<MemoryRouter initialEntries={[`/beacon/authorize?${parameters()}`]}><BeaconAuthorizePage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));
-    expect(await screen.findByLabelText('Approval number')).toHaveTextContent('42');
+    expect(await screen.findByLabelText('Approval number')).toHaveTextContent('420 815');
     decide({ data: { status: 'approved' } });
     expect(await screen.findByRole('alert')).toHaveTextContent('invalid device callback');
     expect(authorizeApproval).toHaveBeenCalledTimes(2);
@@ -73,7 +73,7 @@ describe('Beacon authorization', () => {
   });
 
   it('stops when the new device is not approved', async () => {
-    authorize.mockResolvedValueOnce({ data: { approval: { id: 'x', number: 7, expiresAt: new Date().toISOString() } } });
+    authorize.mockResolvedValueOnce({ data: { approval: { id: 'x', number: 700001, expiresAt: new Date().toISOString() } } });
     authorizeApproval.mockResolvedValueOnce({ data: { status: 'denied' } });
     render(<MemoryRouter initialEntries={[`/beacon/authorize?${parameters()}`]}><BeaconAuthorizePage /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));

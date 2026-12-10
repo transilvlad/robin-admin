@@ -103,7 +103,8 @@ An app with an API key can ask a Robin Admin user to approve a sign-in in
 | GET | `/approvals/:id` | Read the status, waiting up to `wait` seconds (at most 25) while it is `pending` |
 
 `POST /approvals` returns `id`, `status`, `number` and `expiresAt`. Show
-`number` on your sign-in page; Beacon asks the user to pick it from three. The
+`number`, a six-digit number, on your sign-in page (for example as `482 913`);
+the user types it in Beacon, which is never told the number. The
 status is `pending`, then `approved`, `denied` (including a wrong number),
 `reported` ("This wasn't me") or `expired` after 2 minutes. Beacon shows the
 API key's name as the app's name.

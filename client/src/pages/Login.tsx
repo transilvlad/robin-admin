@@ -9,6 +9,7 @@ import { Input } from '../components/ui/Input';
 import { Button } from '../components/ui/Button';
 import { Spinner } from '../components/ui/Spinner';
 import { ApiError, authApi, type PendingApproval } from '../api/client';
+import { formatApprovalNumber } from '../utils/format';
 
 export function LoginPage() {
   const { login, isAuthenticated, isLoading: authLoading } = useAuth();
@@ -115,8 +116,10 @@ export function LoginPage() {
 
           {approval ? (
             <div className="space-y-4 text-center">
-              <p className="text-gray-700 dark:text-gray-300">Approve this sign-in in Robin Beacon. Choose this number:</p>
-              <p className="text-5xl font-bold tracking-widest text-robin-orange" aria-label="Approval number">{approval.number}</p>
+              <p className="text-gray-700 dark:text-gray-300">Approve this sign-in in Robin Beacon. Type this number:</p>
+              <p className="whitespace-nowrap font-mono text-5xl font-bold tracking-wider text-robin-orange" aria-label="Approval number">
+                {formatApprovalNumber(approval.number)}
+              </p>
               <p className="text-sm text-gray-500 dark:text-gray-400">
                 The request expires at {new Date(approval.expiresAt).toLocaleTimeString()}.
               </p>

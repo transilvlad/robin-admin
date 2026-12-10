@@ -379,9 +379,11 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     expect(first.body.data).toMatchObject({ status: 'pending' });
     const prompt = (await events()).body.data.approvals[0];
     expect(prompt).toMatchObject({ id: first.body.data.id, appName: 'Example app', context: 'Sign-in', ip: '203.0.113.5' });
-    expect(prompt.choices).toContain(first.body.data.number);
-    expect(prompt.choices).toHaveLength(3);
+    expect(first.body.data.number).toBeGreaterThanOrEqual(100000);
+    expect(first.body.data.number).toBeLessThanOrEqual(999999);
+    // Beacon never learns the number: the user types what the sign-in page shows.
     expect(prompt).not.toHaveProperty('number');
+    expect(prompt).not.toHaveProperty('choices');
     expect((await send(`/api/approvals/${first.body.data.id}`, 'GET', undefined, await newKey('Other app'))).status).toBe(404);
 
     // The app's long-poll returns as soon as the user answers.
@@ -395,8 +397,8 @@ describe.skipIf(process.env.BEACON_IT_DB !== '1')('Robin Beacon with disposable 
     expect((await events()).body.data.approvals).toEqual([]);
 
     const wrong = await ask(app);
-    const decoy = prompt.choices.find((n: number) => n !== first.body.data.number);
-    const wrongNumber = wrong.body.data.number === decoy ? (decoy === 99 ? 98 : decoy + 1) : decoy;
+    const wrongNumber = wrong.body.data.number === 999999 ? 100000 : wrong.body.data.number + 1;
+    expect((await answer(wrong.body.data.id, { decision: 'approve', number: 42 })).status).toBe(400);
     expect((await answer(wrong.body.data.id, { decision: 'approve', number: wrongNumber })).body.data.status).toBe('denied');
 
     await updateConfig({ alertsEnabled: true });

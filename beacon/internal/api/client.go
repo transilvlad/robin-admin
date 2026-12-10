@@ -89,14 +89,13 @@ type AlertFeed struct {
 	Alerts []Alert `json:"items"`
 }
 
-// Approval is a pending sign-in approval. Choices holds three numbers, one
-// of which the app shows on its sign-in page.
+// Approval is a pending sign-in approval. The user types the number the
+// app's sign-in page shows; the server never sends it here.
 type Approval struct {
 	ID        string    `json:"id"`
 	AppName   string    `json:"appName"`
 	Context   string    `json:"context"`
 	IP        string    `json:"ip"`
-	Choices   []int     `json:"choices"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
@@ -237,7 +236,7 @@ func (c *Client) Events(ctx context.Context, alerts bool, alertsAfter *int64, sh
 		err = errors.New("server returned an invalid alert feed")
 	}
 	for _, approval := range result.Approvals {
-		if err == nil && (!approvalID.MatchString(approval.ID) || len(approval.Choices) != 3 || !approval.ExpiresAt.After(approval.CreatedAt)) {
+		if err == nil && (!approvalID.MatchString(approval.ID) || !approval.ExpiresAt.After(approval.CreatedAt)) {
 			err = errors.New("server returned an invalid approval")
 		}
 	}
