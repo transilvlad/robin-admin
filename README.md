@@ -150,8 +150,8 @@ services:
       - /host/path/to/rspamd/store:/mnt/rspamd/store
 ```
 
-The suite overlay (`docker-compose.suite.yaml`) defaults these host paths to
-the sibling Robin suite.
+The suite overlay (`docker-compose.suite.yaml`) defaults the configuration path to
+the sibling Robin suite and the store to the suite's `suite-rspamd-store` volume.
 Override them with `RSPAMD_CONFIG_MOUNT` and `RSPAMD_STORE_MOUNT`. Rspamd remains
 an independent fleet service; it does not depend on Robin being enabled.
 

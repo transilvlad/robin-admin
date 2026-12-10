@@ -37,7 +37,7 @@ services:
       - 'FLEET_SERVICES_BOOTSTRAP_JSON=${FLEET_SERVICES_BOOTSTRAP_JSON:-[{"serviceId":"suite-redis","serviceType":"redis","name":"Suite Redis","description":"Redis — direct via REDIS_ADMIN_DSN; logs via the suite agent.","logAgentId":"suite-admin-agent"},{"serviceId":"suite-postgres","serviceType":"postgres","name":"Suite PostgreSQL","description":"PostgreSQL — direct via POSTGRES_ADMIN_DSN; logs via the suite agent.","logAgentId":"suite-admin-agent"},{"serviceId":"suite-clamav","serviceType":"clamav","name":"Suite ClamAV","description":"ClamAV — direct via clamd; config and logs via the suite agent.","apiUrl":"http://antivirus-backend:3310","logAgentId":"suite-admin-agent","configAgentId":"suite-admin-agent"},{"serviceId":"rspamd","configAgentId":"suite-admin-agent"},{"serviceId":"suite-${MAILBOX_BACKEND:-dovecot}","serviceType":"${MAILBOX_BACKEND:-dovecot}","name":"Suite Mailbox","description":"Mailbox server — metrics, sessions, users, and logs via the suite agent (docker exec suite-${MAILBOX_BACKEND:-dovecot}).","agentId":"suite-admin-agent"}]}'
     volumes:
       - ${RSPAMD_CONFIG_MOUNT:-../robin/.suite/etc/rspamd/local.d}:/mnt/rspamd/local.d
-      - ${RSPAMD_STORE_MOUNT:-../robin/store/rspamd}:/mnt/rspamd/store
+      - ${RSPAMD_STORE_MOUNT:-suite-rspamd-store}:/mnt/rspamd/store
       - type: bind
         source: ${ROBIN_LOG_MOUNT:-${SUITE_LOG_MOUNT:?Set SUITE_LOG_MOUNT to the absolute path of the suite log directory}/robin}
         target: /mnt/logs/robin
@@ -119,5 +119,7 @@ networks:
     name: suite
 
 volumes:
+  suite-rspamd-store:
+    name: suite-rspamd-store
   suite-admin-agent-state:
     name: suite-admin-agent-state

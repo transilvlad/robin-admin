@@ -31,7 +31,7 @@ services:
       - 'FLEET_SERVICES_BOOTSTRAP_JSON=${FLEET_SERVICES_BOOTSTRAP_JSON:-[{"serviceId":"suite-redis","serviceType":"redis","name":"Suite Redis"},{"serviceId":"suite-postgres","serviceType":"postgres","name":"Suite PostgreSQL"},{"serviceId":"suite-clamav","serviceType":"clamav","name":"Suite ClamAV","apiUrl":"http://antivirus-backend:3310"}]}'
     volumes:
       - ${RSPAMD_CONFIG_MOUNT:-../robin/.suite/etc/rspamd/local.d}:/mnt/rspamd/local.d
-      - ${RSPAMD_STORE_MOUNT:-../robin/store/rspamd}:/mnt/rspamd/store
+      - ${RSPAMD_STORE_MOUNT:-suite-rspamd-store}:/mnt/rspamd/store
       - type: bind
         source: ${ROBIN_LOG_MOUNT:-${SUITE_LOG_MOUNT:?Set SUITE_LOG_MOUNT to the absolute path of the suite log directory}/robin}
         target: /mnt/logs/robin
@@ -59,3 +59,7 @@ networks:
   suite:
     external: true
     name: suite
+
+volumes:
+  suite-rspamd-store:
+    name: suite-rspamd-store
