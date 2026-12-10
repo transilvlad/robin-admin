@@ -181,6 +181,11 @@ Layouts are Compose files combined with the base `docker-compose.yaml`:
 | Robin suite | `docker compose -f docker-compose.yaml -f docker-compose.suite.yaml up -d` | Joins the Robin suite (`suite` network): suite database, Robin MTA, modules and the co-located agent |
 | Host-networked | `docker compose -f docker-compose.yaml -f docker-compose.host.yaml up -d` | A mail host whose services listen on loopback, behind the host's own reverse proxy |
 | Development | add `-f docker-compose.dev.yaml` to any layout | Builds from source; optional `telemetry-dev`, `agent-dev` and `postfix-dev` profiles |
+| Local-source suite | `docker compose -f docker-compose.yaml -f docker-compose.suite-source.yaml up -d --build` | Development only: the suite layout built from this checkout; see [co-located agents](doc/agent-co-location.md) |
+
+The base file and the suite and host overlays are the production layouts: they run
+the published images of the pinned `ROBIN_ADMIN_VERSION`. The development and
+local-source files build from source and are not for production.
 
 ```bash
 cp .env.example .env

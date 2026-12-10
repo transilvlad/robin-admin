@@ -60,7 +60,7 @@ services:
 
   suite-admin:
     <<: *hardened
-    image: ghcr.io/transilvlad/robin-admin-server:${ROBIN_ADMIN_VERSION:-latest}
+    image: ghcr.io/transilvlad/robin-admin-server:${ROBIN_ADMIN_VERSION:?Set ROBIN_ADMIN_VERSION to a reviewed release}
     container_name: suite-admin
     init: true
     pids_limit: 256
@@ -124,7 +124,7 @@ services:
 
   suite-admin-ui:
     <<: *hardened
-    image: ghcr.io/transilvlad/robin-admin-client:${ROBIN_ADMIN_VERSION:-latest}
+    image: ghcr.io/transilvlad/robin-admin-client:${ROBIN_ADMIN_VERSION:?Set ROBIN_ADMIN_VERSION to a reviewed release}
     container_name: suite-admin-ui
     environment:
       - BASE_PATH=${BASE_PATH:-/}
@@ -227,7 +227,7 @@ services:
   suite-admin-installer:
     <<: *hardened
     profiles: [installer]
-    image: ghcr.io/transilvlad/robin-admin-installer:${ROBIN_ADMIN_VERSION:-latest}
+    image: ghcr.io/transilvlad/robin-admin-installer:${ROBIN_ADMIN_VERSION:?Set ROBIN_ADMIN_VERSION to a reviewed release}
     container_name: suite-admin-installer
     pids_limit: 128
     mem_limit: 256m

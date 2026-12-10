@@ -226,7 +226,7 @@ These are read by the Compose files rather than the server; see
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `ROBIN_ADMIN_VERSION` | `latest` | Image tag to run. |
+| `ROBIN_ADMIN_VERSION` | required | Reviewed release of the published images, for example `1.7.1`. |
 | `ADMIN_HTTPS_PORT` | `3443` | Port the bundled gateway listens on. |
 | `BASE_PATH` | `/` | Path the UI is served under. |
 | `CONTENT_SECURITY_POLICY` | see below | The UI's Content-Security-Policy. |
