@@ -11,7 +11,7 @@ COPY go.mod ./
 COPY *.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.agentVersion=${AGENT_VERSION}" -o /out/robin-agent .
 
-FROM alpine:3.24 AS base
+FROM alpine:3.25 AS base
 # postgresql-client (psql) and mariadb-client (mariadb) are the clients the
 # Postgres and MariaDB metrics collectors shell out to (the agent bundles no
 # database driver — it stays a thin executor). Small, and only used when a
