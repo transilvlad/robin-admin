@@ -7,6 +7,7 @@
 import { Router, Request, Response } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
+import { logAudit, AuditActions } from '../middleware/audit.js';
 import { validateOutboundUrl } from '../middleware/security.js';
 import { isDsnFor, restoreDsnPassword, toPublicFleetService } from '../services/service-dsn.js';
 import { getConfig } from '../db/queries/config.js';
@@ -678,6 +679,11 @@ router.post('/', requireAuth, requireAdmin, async (req: Request, res: Response) 
       message: `Registered ${service.serviceType} service in fleet`,
     });
 
+    await logAudit(req, AuditActions.FLEET_SERVICE_CREATE, {
+      entityType: 'fleet_service',
+      entityId: service.serviceId,
+      newValues: { serviceType: service.serviceType, enabled: service.enabled },
+    });
     logger.info('Fleet service created', { serviceId, serviceType });
     res.status(201).json({
       success: true,
@@ -756,6 +762,16 @@ router.put('/:serviceId', requireAuth, requireAdmin, async (req: Request, res: R
       }
     }
 
+    // Field names only: a metrics URL can be a connection string with a password.
+    const changed = (['serviceId', 'name', 'description', 'apiUrl', 'healthUrl', 'metricsUrl', 'controllerUrl',
+      'normalUrl', 'telemetrySource', 'enabled'] as const)
+      .filter((field) => service[field] !== current[field]);
+    await logAudit(req, AuditActions.FLEET_SERVICE_UPDATE, {
+      entityType: 'fleet_service',
+      entityId: serviceId,
+      oldValues: { enabled: current.enabled },
+      newValues: { serviceId: service.serviceId, enabled: service.enabled, changed },
+    });
     logger.info('Fleet service updated', {
       serviceId,
       nextServiceId: service.serviceId,
@@ -792,6 +808,7 @@ router.delete('/:serviceId', requireAuth, requireAdmin, async (req: Request, res
     }
 
     clearInstanceCache(serviceId);
+    await logAudit(req, AuditActions.FLEET_SERVICE_DELETE, { entityType: 'fleet_service', entityId: serviceId });
     logger.info('Fleet service deleted', { serviceId });
     res.json({
       success: true,

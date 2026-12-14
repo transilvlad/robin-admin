@@ -8,6 +8,7 @@ import * as fleetAgentSyncQueries from '../db/queries/fleet-agent-sync.js';
 import * as configQueries from '../db/queries/config.js';
 import * as robinApi from '../services/robin-api.js';
 import * as metricsPoller from '../services/metrics-poller.js';
+import { logAudit } from '../middleware/audit.js';
 
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -15,6 +16,11 @@ vi.mock('../middleware/auth.js', () => ({
 
 vi.mock('../middleware/rbac.js', () => ({
   requireAdmin: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
+vi.mock('../middleware/audit.js', () => ({
+  AuditActions: new Proxy({}, { get: (_target, name) => String(name) }),
+  logAudit: vi.fn(),
 }));
 
 vi.mock('../middleware/security.js', () => ({
@@ -335,6 +341,26 @@ describe('fleet service routes', () => {
       serviceType: 'rspamd',
     });
     expect(mockClearInstanceCache).not.toHaveBeenCalled();
+  });
+
+  it('audits disabling a service with its state before and after, naming only the fields changed', async () => {
+    mockGetFleetServiceById.mockResolvedValue(buildService({ serviceId: 'rspamd-core', serviceType: 'rspamd' }) as never);
+    mockUpdateFleetService.mockResolvedValue(buildService({ serviceId: 'rspamd-core', serviceType: 'rspamd', enabled: false,
+      metricsUrl: 'https://rspamd.example.test:11334/metrics' }) as never);
+
+    // A form sends every field; only those that changed are named.
+    const { response } = await requestJson('/rspamd-core', {
+      method: 'PUT',
+      body: JSON.stringify({ name: 'Service 1', enabled: false, metricsUrl: 'https://rspamd.example.test:11334/metrics' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'FLEET_SERVICE_UPDATE', {
+      entityType: 'fleet_service',
+      entityId: 'rspamd-core',
+      oldValues: { enabled: true },
+      newValues: { serviceId: 'rspamd-core', enabled: false, changed: ['metricsUrl', 'enabled'] },
+    });
   });
 
   it('returns a validation error for a malformed connection string edit', async () => {

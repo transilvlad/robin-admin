@@ -137,6 +137,11 @@ export const AuditActions = {
   QUEUE_BULK_RETRY: 'queue.bulk_retry',
   QUEUE_BULK_DELETE: 'queue.bulk_delete',
   QUEUE_BULK_BOUNCE: 'queue.bulk_bounce',
+
+  // Fleet service actions
+  FLEET_SERVICE_CREATE: 'fleet_service.create',
+  FLEET_SERVICE_UPDATE: 'fleet_service.update',
+  FLEET_SERVICE_DELETE: 'fleet_service.delete',
   
   // Config actions
   CONFIG_UPDATE: 'config.update',

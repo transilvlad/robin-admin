@@ -94,6 +94,9 @@ View a chronological log of administrative actions.
 | `alias.delete` | Alias deleted |
 | `queue.retry` | Queue item retried |
 | `queue.delete` | Queue item deleted |
+| `fleet_service.create` | Fleet service registered |
+| `fleet_service.update` | Fleet service changed, enabled or disabled |
+| `fleet_service.delete` | Fleet service removed |
 | `config.update` | Security/integration/reporting settings changed |
 
 ### Audit entry fields
