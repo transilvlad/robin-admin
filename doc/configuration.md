@@ -76,6 +76,8 @@ missing or left at a known default.
 | `ROBIN_CONFIG_TABLE` | `robin_config_store` | Table Robin reads its stored configuration from. |
 | `METRICS_POLL_INTERVAL` | `60000` | How often service metrics are collected, in milliseconds. |
 | `METRICS_RETENTION_DAYS` | `14` | Days of collected service metrics kept. |
+| `METRICS_POLL_CONCURRENCY` | `8` | Services polled at once. A larger fleet is polled a few services at a time. |
+| `METRICS_POLL_TIMEOUT_MS` | `10000` | Time given to each metrics request to a service. A service gets three times this; past that, the cycle goes on without it, records it unreachable, and skips it until its poll returns. |
 
 ## Reports (DMARC, TLS-RPT, forensic)
 

@@ -284,3 +284,5 @@ startup defaults when no persisted setting exists.
 | `ROBIN_API_URL` | `http://localhost:8090` | Robin's HTTP endpoint |
 | `METRICS_POLL_INTERVAL` | `60000` | Poll interval in milliseconds |
 | `METRICS_RETENTION_DAYS` | `14` | How long to keep historical data |
+| `METRICS_POLL_CONCURRENCY` | `8` | Services polled at once |
+| `METRICS_POLL_TIMEOUT_MS` | `10000` | Time given to each request to a service |

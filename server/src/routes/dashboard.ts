@@ -40,7 +40,9 @@ import {
   type RobinMetricsSnapshot,
   type RspamdMetricsHistoryRow,
   type RspamdMetricsSnapshot,
+  POLL_CONCURRENCY,
 } from '../services/metrics-poller.js';
+import { mapWithConcurrency } from '../services/concurrency.js';
 import type { ClamavLiveMetrics } from '../services/clamav.js';
 import type { DovecotLiveMetrics } from '../services/dovecot.js';
 import type { CyrusLiveMetrics } from '../services/cyrus.js';
@@ -66,6 +68,7 @@ import { query } from '../db/connection.js';
 import { telemetryStoreConfigured } from '../services/telemetry/store-client.js';
 
 const router = Router();
+const FLEET_LIVE_DEADLINE_MS = 20_000;
 
 interface DashboardMetricsScope {
   serviceType: MetricsServiceType;
@@ -1282,13 +1285,21 @@ router.get('/', async (req: Request, res: Response) => {
  * Each service contributes its type-specific fields plus service-aware totals.
  */
 router.get('/fleet', async (_req: Request, res: Response) => {
+  let liveTimer: NodeJS.Timeout | undefined;
   try {
     const services = await getEnabledMetricsFleetServices();
+    // Past this, services are shown from their history alone, so services that do not
+    // answer cannot keep the dashboard waiting past the browser's 30 seconds.
+    const liveDeadline = new Promise<null>((resolve) => {
+      liveTimer = setTimeout(() => resolve(null), FLEET_LIVE_DEADLINE_MS);
+    });
+    const live = <T>(metrics: Promise<T>): Promise<T | null> => Promise.race([metrics.catch(() => null), liveDeadline]);
 
-    const serviceSummaries = await Promise.all(services.map(async (service) => {
+    // Live metrics reach each service, so ask only as many at once as the poller does.
+    const serviceSummaries = await mapWithConcurrency(services, POLL_CONCURRENCY, async (service) => {
       if (service.serviceType === 'robin') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLiveRobinMetrics(service.serviceId).catch(() => null),
+          live(getLiveRobinMetrics(service.serviceId)),
           getRobinMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1297,7 +1308,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
 
       if (service.serviceType === 'rspamd') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLiveRspamdMetrics(service.serviceId).catch(() => null),
+          live(getLiveRspamdMetrics(service.serviceId)),
           getRspamdMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1306,7 +1317,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
 
       if (service.serviceType === 'dovecot') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLiveDovecotMetrics(service.serviceId).catch(() => null),
+          live(getLiveDovecotMetrics(service.serviceId)),
           getDovecotMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1314,7 +1325,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
       }
       if (service.serviceType === 'cyrus') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLiveCyrusMetrics(service.serviceId).catch(() => null),
+          live(getLiveCyrusMetrics(service.serviceId)),
           getCyrusMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1323,7 +1334,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
 
       if (service.serviceType === 'postfix') {
         const [liveMetrics, metricsHistory, messageCounters] = await Promise.all([
-          getLivePostfixMetrics(service.serviceId).catch(() => null),
+          live(getLivePostfixMetrics(service.serviceId)),
           getPostfixMetricsHistory(24, 500, service.serviceId).catch(() => []),
           agentLogsLive(service.serviceId).catch(() => false),
         ]);
@@ -1333,7 +1344,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
 
       if (service.serviceType === 'redis') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLiveRedisMetrics(service.serviceId).catch(() => null),
+          live(getLiveRedisMetrics(service.serviceId)),
           getRedisMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1342,7 +1353,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
 
       if (service.serviceType === 'postgres') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLivePostgresMetrics(service.serviceId).catch(() => null),
+          live(getLivePostgresMetrics(service.serviceId)),
           getPostgresMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1351,7 +1362,7 @@ router.get('/fleet', async (_req: Request, res: Response) => {
 
       if (service.serviceType === 'mariadb') {
         const [liveMetrics, metricsHistory] = await Promise.all([
-          getLiveMariadbMetrics(service.serviceId).catch(() => null),
+          live(getLiveMariadbMetrics(service.serviceId)),
           getMariadbMetricsHistory(24, 500, service.serviceId).catch(() => []),
         ]);
 
@@ -1359,12 +1370,12 @@ router.get('/fleet', async (_req: Request, res: Response) => {
       }
 
       const [liveMetrics, metricsHistory] = await Promise.all([
-        getLiveClamavMetrics(service.serviceId).catch(() => null),
+        live(getLiveClamavMetrics(service.serviceId)),
         getClamavMetricsHistory(24, 500, service.serviceId).catch(() => []),
       ]);
 
       return buildClamavFleetDashboardService(service, liveMetrics, metricsHistory);
-    }));
+    });
 
     const robinServices = serviceSummaries.filter(isRobinFleetService);
     const rspamdServices = serviceSummaries.filter(
@@ -1905,6 +1916,8 @@ router.get('/fleet', async (_req: Request, res: Response) => {
       success: false,
       error: 'Failed to get fleet dashboard',
     });
+  } finally {
+    clearTimeout(liveTimer);
   }
 });
 

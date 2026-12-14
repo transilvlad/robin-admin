@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
@@ -10,6 +10,8 @@ import * as configQueries from '../db/queries/config.js';
 import * as robinConfigMeta from '../db/queries/robin-config-meta.js';
 import * as instanceQueries from '../db/queries/fleet-services.js';
 import * as authMiddleware from '../middleware/auth.js';
+import * as metricsPoller from '../services/metrics-poller.js';
+import * as serviceMetrics from '../db/queries/service-metrics.js';
 vi.mock('../services/telemetry/store-client.js', () => ({ telemetryStoreConfigured: vi.fn(async () => false) }));
 
 vi.mock('../db/queries/users.js', () => ({
@@ -62,6 +64,7 @@ vi.mock('../services/robin-api.js', () => ({
 }));
 
 vi.mock('../services/metrics-poller.js', () => ({
+  POLL_CONCURRENCY: 8,
   getLiveRobinMetrics: vi.fn(),
   getLiveRspamdMetrics: vi.fn(),
   getRobinMetricsHistory: vi.fn(),
@@ -364,5 +367,30 @@ describe('dashboard setup guide', () => {
 
     expect(response.status).toBe(200);
     expect(mockSetConfigValue).toHaveBeenCalledWith('setup_guide_pending', 'false');
+  });
+});
+
+describe('dashboard fleet route', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('shows services that do not answer from their history, without waiting past the deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const robin = (serviceId: string) => ({ serviceId, serviceType: 'robin', name: serviceId, enabled: true });
+    vi.mocked(serviceMetrics.getEnabledMetricsFleetServices).mockResolvedValue(
+      Array.from({ length: 9 }, (_, index) => robin(`robin-${index}`)) as never);
+    // Eight services hang, taking every slot; the ninth would answer.
+    vi.mocked(metricsPoller.getLiveRobinMetrics).mockImplementation((serviceId) => serviceId === 'robin-8'
+      ? Promise.resolve(null)
+      : new Promise(() => undefined));
+    vi.mocked(metricsPoller.getRobinMetricsHistory).mockResolvedValue([]);
+
+    const response = fetch(`${baseUrl}/fleet`);
+    await vi.waitFor(() => expect(metricsPoller.getLiveRobinMetrics).toHaveBeenCalledTimes(8));
+    expect(metricsPoller.getLiveRobinMetrics).not.toHaveBeenCalledWith('robin-8');
+    await vi.advanceTimersByTimeAsync(20_000);
+    const { data } = await (await response).json();
+
+    expect(data.services).toHaveLength(9);
+    expect(metricsPoller.getLiveRobinMetrics).toHaveBeenCalledWith('robin-8');
   });
 });

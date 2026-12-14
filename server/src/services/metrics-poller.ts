@@ -21,6 +21,7 @@ import {
 import { recordFleetServiceObservation } from '../db/queries/fleet-service-observations.js';
 import { logger } from '../logger.js';
 import { runBackgroundTask, trackBackgroundTask } from './background-tasks.js';
+import { mapWithConcurrency } from './concurrency.js';
 import { robinAuthHeaders } from './robin-api.js';
 import {
   getClamavLiveMetrics,
@@ -73,6 +74,13 @@ import {
 
 const POLL_INTERVAL_MS = parseInt(process.env.METRICS_POLL_INTERVAL || '60000', 10);
 const RETENTION_DAYS = parseInt(process.env.METRICS_RETENTION_DAYS || '14', 10);
+// A large fleet is polled a few services at a time, so a cycle does not open a
+// connection to every service at once.
+export const POLL_CONCURRENCY = Math.max(1, parseInt(process.env.METRICS_POLL_CONCURRENCY || '8', 10) || 8);
+const POLL_REQUEST_TIMEOUT_MS = Math.max(1000, parseInt(process.env.METRICS_POLL_TIMEOUT_MS || '10000', 10) || 10000);
+// A service gets a few requests' time; past that the cycle goes on without it, so
+// one hung service cannot hold back the rest of the fleet.
+const POLL_SERVICE_DEADLINE_MS = POLL_REQUEST_TIMEOUT_MS * 3;
 
 interface RobinMetricsSample {
   timestamp: Date;
@@ -635,7 +643,7 @@ async function fetchText(url: string, headers?: Record<string, string>, redirect
         Accept: 'text/plain',
         ...headers,
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS),
       redirect,
     });
 
@@ -658,7 +666,7 @@ async function fetchJson(url: string, headers?: Record<string, string>): Promise
         Accept: 'application/json',
         ...headers,
       },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS),
     });
 
     let data: Record<string, unknown> | null = null;
@@ -685,7 +693,7 @@ async function probeEndpoint(url: string, headers?: Record<string, string>): Pro
     const response = await fetch(url, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(POLL_REQUEST_TIMEOUT_MS),
     });
 
     return {
@@ -3000,16 +3008,18 @@ export async function getMetricsHistory(
   return getRobinMetricsHistory(hours, maxPoints, serviceId);
 }
 
-async function pollRobinService(service: MetricsFleetService): Promise<void> {
+async function pollRobinService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
     const metricsUrl = service.metricsUrl || service.apiUrl;
     if (!metricsUrl) {
       logger.debug('Skipping Robin metrics poll with no metrics URL', { serviceId: service.serviceId });
+      collected();
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: null, errorCode: 'missing_endpoint' });
       return;
     }
 
     const raw = await fetchRobinMetrics(metricsUrl);
+    collected();
     const previous = await loadPreviousRobinSnapshot(service.id);
     const snapshot = withRobinProcessCpu(withRobinMetadata(service.serviceId, extractRobinSample(raw)), previous);
     const rates = calculateRobinRates(snapshot, previous);
@@ -3032,9 +3042,10 @@ async function pollRobinService(service: MetricsFleetService): Promise<void> {
   }
 }
 
-async function pollRspamdService(service: MetricsFleetService): Promise<void> {
+async function pollRspamdService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
     const snapshot = await collectRspamdSnapshot(service);
+    collected();
     if (!snapshot) {
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_failed' });
       logger.debug('Failed to poll Rspamd metrics', { serviceId: service.serviceId, error: 'service unreachable' });
@@ -3063,9 +3074,10 @@ async function pollRspamdService(service: MetricsFleetService): Promise<void> {
   }
 }
 
-async function pollClamavService(service: MetricsFleetService): Promise<void> {
+async function pollClamavService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
     const snapshot = await getClamavLiveMetrics(service.serviceId);
+    collected();
     if (!snapshot) {
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_failed' });
       logger.debug('Failed to poll ClamAV metrics', { serviceId: service.serviceId, error: 'service unreachable' });
@@ -3090,9 +3102,10 @@ async function pollClamavService(service: MetricsFleetService): Promise<void> {
   }
 }
 
-async function pollDovecotService(service: MetricsFleetService): Promise<void> {
+async function pollDovecotService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
     const snapshot = await getDovecotLiveMetrics(service.serviceId);
+    collected();
     if (!snapshot) {
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_failed' });
       logger.debug('Failed to poll Dovecot metrics', { serviceId: service.serviceId, error: 'service unreachable' });
@@ -3117,9 +3130,11 @@ async function pollDovecotService(service: MetricsFleetService): Promise<void> {
   }
 }
 
-async function pollPostfixService(service: MetricsFleetService): Promise<void> {
+async function pollPostfixService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
-    const snapshot = await withPostfixLogCounters(await getPostfixLiveMetrics(service.serviceId), service.id);
+    const live = await getPostfixLiveMetrics(service.serviceId);
+    collected();
+    const snapshot = await withPostfixLogCounters(live, service.id);
     if (!snapshot) {
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_failed' });
       logger.debug('Failed to poll Postfix metrics', { serviceId: service.serviceId, error: 'service unreachable' });
@@ -3144,9 +3159,10 @@ async function pollPostfixService(service: MetricsFleetService): Promise<void> {
   }
 }
 
-async function pollRedisService(service: MetricsFleetService): Promise<void> {
+async function pollRedisService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
     const snapshot = await getRedisLiveMetrics(service.serviceId);
+    collected();
     if (!snapshot) {
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_failed' });
       logger.debug('Failed to poll Redis metrics', { serviceId: service.serviceId, error: 'service unreachable' });
@@ -3171,9 +3187,10 @@ async function pollRedisService(service: MetricsFleetService): Promise<void> {
   }
 }
 
-async function pollPostgresService(service: MetricsFleetService): Promise<void> {
+async function pollPostgresService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
     const snapshot = await getPostgresLiveMetrics(service.serviceId);
+    collected();
     if (!snapshot) {
       await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_failed' });
       logger.debug('Failed to poll Postgres metrics', { serviceId: service.serviceId, error: 'service unreachable' });
@@ -3198,9 +3215,11 @@ async function pollPostgresService(service: MetricsFleetService): Promise<void> 
   }
 }
 
-async function pollMariadbService(service: MetricsFleetService): Promise<void> {
+async function pollMariadbService(service: MetricsFleetService, collected: () => void): Promise<void> {
   try {
-    const snapshot = await withKnownMariadbSize(await getMariadbLiveMetrics(service.serviceId), service.id);
+    const live = await getMariadbLiveMetrics(service.serviceId);
+    collected();
+    const snapshot = await withKnownMariadbSize(live, service.id);
     await storeMariadbSnapshot(snapshot, service.id);
     await recordFleetServiceObservation({
       fleetServiceId: service.id,
@@ -3220,6 +3239,62 @@ async function pollMariadbService(service: MetricsFleetService): Promise<void> {
       serviceId: service.serviceId,
       error: (error as Error).message,
     });
+  }
+}
+
+// Services whose poll overran its deadline and is still running, with that poll and
+// whether it had collected the service's metrics.
+const overrunPolls = new Map<number, { work: Promise<void>; collected: boolean }>();
+
+/**
+ * Poll one service, but stop waiting for it at the deadline. A service that had not
+ * answered by then is counted unreachable; one that had is not, since only storing its
+ * metrics was slow. The poll is left to finish on its own, and the service is not polled
+ * again until it has, so a service that hangs never has more than one poll running.
+ */
+async function pollWithDeadline(
+  service: MetricsFleetService,
+  poll: (service: MetricsFleetService, collected: () => void) => Promise<void>,
+): Promise<void> {
+  const running = overrunPolls.get(service.id);
+  if (running) {
+    if (running.collected) {
+      logger.warn('Skipping metrics poll of a service whose last metrics are still being stored', { serviceId: service.serviceId });
+      return;
+    }
+    logger.warn('Skipping metrics poll of a service whose last poll is still running', { serviceId: service.serviceId });
+    await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_timeout' })
+      .catch(() => undefined);
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<'overran'>((resolve) => {
+    timer = setTimeout(() => resolve('overran'), POLL_SERVICE_DEADLINE_MS);
+  });
+  const state = { work: Promise.resolve(), collected: false };
+  state.work = poll(service, () => { state.collected = true; }).catch((error) => {
+    logger.error('Metrics poll failed', { serviceId: service.serviceId, error: (error as Error).message });
+  });
+  try {
+    if (await Promise.race([state.work, deadline]) === 'overran') {
+      overrunPolls.set(service.id, state);
+      void state.work.finally(() => overrunPolls.delete(service.id));
+      if (state.collected) {
+        logger.warn('Storing the metrics of a service overran its poll deadline', {
+          serviceId: service.serviceId,
+          deadlineMs: POLL_SERVICE_DEADLINE_MS,
+        });
+        return;
+      }
+      logger.warn('Metrics poll of a service overran its deadline', {
+        serviceId: service.serviceId,
+        deadlineMs: POLL_SERVICE_DEADLINE_MS,
+      });
+      await recordFleetServiceObservation({ fleetServiceId: service.id, reachable: false, errorCode: 'collection_timeout' })
+        .catch(() => undefined);
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -3251,16 +3326,17 @@ async function pollOnce(): Promise<void> {
     const postgresServices = services.filter((service) => service.serviceType === 'postgres');
     const mariadbServices = services.filter((service) => service.serviceType === 'mariadb');
 
-    await Promise.all([
-      ...robinServices.map(pollRobinService),
-      ...rspamdServices.map(pollRspamdService),
-      ...clamavServices.map(pollClamavService),
-      ...dovecotServices.map(pollDovecotService),
-      ...postfixServices.map(pollPostfixService),
-      ...redisServices.map(pollRedisService),
-      ...postgresServices.map(pollPostgresService),
-      ...mariadbServices.map(pollMariadbService),
-    ]);
+    const polls: Array<readonly [MetricsFleetService, (service: MetricsFleetService, collected: () => void) => Promise<void>]> = [
+      ...robinServices.map((service) => [service, pollRobinService] as const),
+      ...rspamdServices.map((service) => [service, pollRspamdService] as const),
+      ...clamavServices.map((service) => [service, pollClamavService] as const),
+      ...dovecotServices.map((service) => [service, pollDovecotService] as const),
+      ...postfixServices.map((service) => [service, pollPostfixService] as const),
+      ...redisServices.map((service) => [service, pollRedisService] as const),
+      ...postgresServices.map((service) => [service, pollPostgresService] as const),
+      ...mariadbServices.map((service) => [service, pollMariadbService] as const),
+    ];
+    await mapWithConcurrency(polls, POLL_CONCURRENCY, ([service, poll]) => pollWithDeadline(service, poll));
 
     logger.debug('Polled fleet metrics', {
       robinServices: robinServices.length,
@@ -3352,11 +3428,13 @@ export async function stopMetricsPoller(): Promise<void> {
     clearInterval(pollInterval);
     pollInterval = null;
   }
-  const running = currentPoll;
-  if (running) {
+  // Polls that overran their deadline are waited for too, so none outlives the pools.
+  const running = [currentPoll, ...[...overrunPolls.values()].map((overrun) => overrun.work)]
+    .filter((poll): poll is Promise<void> => poll !== null);
+  if (running.length > 0) {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
-      running.catch(() => undefined),
+      Promise.allSettled(running),
       new Promise<void>((resolve) => { timer = setTimeout(resolve, STOP_WAIT_MS); }),
     ]);
     clearTimeout(timer);
