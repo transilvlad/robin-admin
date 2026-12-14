@@ -37,20 +37,94 @@ export function sameSecret(expected: string, actual: string): boolean {
   return left.length > 0 && left.length === right.length && timingSafeEqual(left, right);
 }
 
+/** Remembers assertion IDs until they expire, so each assertion is accepted once. */
+export interface ReplayStore {
+  /** Whether IDs outlive a restart. A store that forgets them makes the verifier refuse assertions minted before it started. */
+  readonly durable: boolean;
+  /** Records the ID; false when it is already recorded or the store is full. */
+  consume(jti: string, expiresAtMs: number): Promise<boolean>;
+}
+export class ReplayStoreUnavailableError extends Error {}
+
 /**
- * One verifier per backend process. Atomic consumption has no await between
- * lookup and insert. Restart rejects assertions minted before this process;
- * multi-replica backends must replace this cache with shared atomic storage.
+ * Store for one backend process. Lookup and insert have no await between them.
+ * IDs are kept in arrival order and every assertion lives at most 60 seconds,
+ * so expired IDs are dropped from the front instead of scanning them all.
  */
-export function createIdentityVerifier(trustJson: string, audience: string, startedAt = processStartedAt) {
+export function createMemoryReplayStore(capacity = 200_000): ReplayStore {
+  const expiries = new Map<string, number>();
+  return {
+    durable: false,
+    async consume(jti, expiresAtMs) {
+      const now = Date.now();
+      for (const [id, expiresAt] of expiries) {
+        if (expiresAt > now) break;
+        expiries.delete(id);
+      }
+      if (expiries.has(jti) || expiries.size >= capacity) return false;
+      expiries.set(jti, expiresAtMs);
+      return true;
+    },
+  };
+}
+
+export type ReplayQuery = (text: string, params: unknown[]) => Promise<{ rowCount: number | null }>;
+function replayTable(table: string): string {
+  if (!/^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/i.test(table)) throw new Error('Invalid module identity replay table name');
+  return table;
+}
+/** Statements creating the shared replay table; run them with the backend's own schema setup. */
+export function replayTableStatements(table = 'module_identity_replay'): string[] {
+  replayTable(table);
+  return [
+    `CREATE TABLE IF NOT EXISTS ${table} (jti TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS ${table.split('.').pop()}_expires_at_idx ON ${table} (expires_at)`,
+  ];
+}
+/**
+ * Store shared by every replica of a backend through its PostgreSQL database,
+ * so a replica or a restarted process still refuses an assertion used elsewhere.
+ * Expired IDs are deleted a minute late, by the host's clock as expiry is checked,
+ * at most once a minute, which tolerates small clock differences between replicas.
+ * A failed deletion is tried again a minute later.
+ */
+export function createPostgresReplayStore(query: ReplayQuery, table = 'module_identity_replay'): ReplayStore {
+  replayTable(table);
+  let sweptAt = 0;
+  return {
+    durable: true,
+    async consume(jti, expiresAtMs) {
+      const now = Date.now();
+      if (now - sweptAt >= 60_000) {
+        sweptAt = now;
+        void query(`DELETE FROM ${table} WHERE expires_at < to_timestamp($1::double precision / 1000)`, [now - 60_000])
+          .catch(() => undefined);
+      }
+      try {
+        const result = await query(
+          `INSERT INTO ${table} (jti, expires_at) VALUES ($1, to_timestamp($2::double precision / 1000)) ON CONFLICT (jti) DO NOTHING`,
+          [jti, expiresAtMs],
+        );
+        return result.rowCount === 1;
+      } catch (error) {
+        throw new ReplayStoreUnavailableError(`Module identity replay store is unavailable: ${(error as Error).message}`);
+      }
+    },
+  };
+}
+
+/**
+ * One verifier per backend process. With the default in-process store a
+ * restart rejects assertions minted before this process, and replicas would
+ * not see each other's assertions: multi-replica backends pass a shared store.
+ */
+export function createIdentityVerifier(trustJson: string, audience: string, startedAt = processStartedAt, replay: ReplayStore = createMemoryReplayStore()) {
   const trust: IdentityTrust = JSON.parse(trustJson);
   if (!trust.issuer || !Array.isArray(trust.keys) || trust.keys.length < 1 || trust.keys.length > 3
       || trust.keys.some(key => key.kty !== 'OKP' || key.crv !== 'Ed25519' || !key.kid || !key.x || key.d)) {
     throw new Error('Invalid pinned module identity trust');
   }
   const verification = import('jose').then(jose => ({ jwtVerify: jose.jwtVerify, keySet: jose.createLocalJWKSet({ keys: trust.keys }) }));
-  const consumed = new Map<string, number>();
-  let sweptAt = 0;
   return async (token: string, method: string, target: string, body: Uint8Array, getHeader?: (name: string) => string | null | undefined): Promise<ModuleIdentity> => {
     if (!token || token.length > 8192) throw new Error('Missing module identity assertion');
     const { jwtVerify, keySet } = await verification;
@@ -64,19 +138,14 @@ export function createIdentityVerifier(trustJson: string, audience: string, star
     if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp) || payload.exp! - payload.iat! > 60
         || payload.exp! <= payload.iat! || payload.iat! > Math.floor(now / 1000)
         || typeof payload.issuedAtMs !== 'number' || !Number.isInteger(payload.issuedAtMs)
-        || payload.issuedAtMs < startedAt || payload.issuedAtMs > now
+        || (!replay.durable && payload.issuedAtMs < startedAt) || payload.issuedAtMs > now
         || Math.floor(payload.issuedAtMs / 1000) !== payload.iat
         || typeof payload.jti !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.jti)
         || payload.aud !== audience || payload.method !== method.toUpperCase() || payload.target !== target
         || payload.digest !== bodyDigest(body) || payload.headersDigest !== identityHeadersDigest(getHeader)) {
       throw new Error('Invalid module identity binding');
     }
-    if (now - sweptAt >= 1000) {
-      for (const [id, expiresAt] of consumed) if (expiresAt <= now) consumed.delete(id);
-      sweptAt = now;
-    }
-    if (consumed.has(payload.jti) || consumed.size >= 50_000) throw new Error('Module identity replay or capacity exceeded');
-    consumed.set(payload.jti, payload.exp! * 1000);
+    if (!(await replay.consume(payload.jti, payload.exp! * 1000))) throw new Error('Module identity replay or capacity exceeded');
     return {
       principal: payload.principal as ModuleIdentity['principal'], sub: payload.sub!,
       adminId: payload.adminId as number,

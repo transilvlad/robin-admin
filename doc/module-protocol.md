@@ -197,15 +197,24 @@ to `/app/module-identity/trust.json`) is atomically written at startup and after
 each rotation transition. Backends using the reference verifier cache the pinned JWK set when
 their verifier is first initialized in each process. A trust-file update alone
 does not refresh these caches: restart each affected backend after both the
-overlapping and active-only trust document changes. The process restart also
-resets its bounded replay cache; assertions minted before startup remain rejected.
+overlapping and active-only trust document changes.
 
-The reference replay cache supports one backend process per module/deployment,
-up to 50,000 unexpired assertions. It rejects tokens issued before process startup,
-so restart does not reopen the replay window. Clocks must be synchronized; no
-expiry leeway is granted. Multi-replica backends must use shared atomic replay
-storage instead of independent caches. Retries need a fresh assertion; signatures
-do not provide business-operation idempotency.
+The reference verifier accepts each assertion once, through a replay store:
+
+- `createMemoryReplayStore()` keeps assertion IDs in the process, up to
+  200,000 unexpired ones (about 6,600 requests a second at Admin's 30-second
+  assertions). It supports one backend process: a restart forgets the IDs, so
+  the verifier rejects assertions issued before the process started.
+- `createPostgresReplayStore(query, table)` keeps them in the backend's
+  PostgreSQL database, so every replica and a restarted process refuse an
+  assertion already used. Create its table with `replayTableStatements(table)`
+  in the backend's schema setup. While the database cannot be reached the
+  verifier throws `ReplayStoreUnavailableError`; answer it with 503, not 401.
+
+Robin QA and Robin Tools use the PostgreSQL store; Robin Sheriff, which has no
+database, uses the memory store and runs as one process. Clocks must be
+synchronized; no expiry leeway is granted. Retries need a fresh assertion;
+signatures do not provide business-operation idempotency.
 
 Signing prevents a leaked proxy secret from forging user identities. It does not
 protect against a compromised Admin signer, malicious same-origin module frontend,
