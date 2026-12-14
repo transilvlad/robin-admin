@@ -202,7 +202,7 @@ Errors:
 | Users | `GET /users`, `POST /users`, `PUT /users/:id`, `DELETE /users/:id` |
 | Aliases | `GET /aliases`, `POST /aliases`, `PUT /aliases/:id`, `DELETE /aliases/:id` |
 | Auto aliases | `GET /auto-aliases`, `POST /auto-aliases`, `PUT /auto-aliases/:id`, `DELETE /auto-aliases/:id` |
-| Queue | `GET /queue`, `GET /queue/stats`, `POST /queue/retry/:uid`, `POST /queue/delete/:uid`, `POST /queue/bounce/:uid` |
+| Queue | `GET /queue?page=&limit=&state=&protocol=&search=`, `GET /queue/stats`, `GET /queue/nodes`, `GET /queue/:uid`, `POST /queue/:uid/retry`, `POST /queue/:uid/bounce`, `DELETE /queue/:uid`, `POST /queue/bulk/{retry,bounce,delete}` `{uids}`, `POST /queue/adopt` `{fromNode \| unowned: true, dryRun}` (admin); each takes `?serviceId=` for the Robin service to ask |
 | Robin metrics | `GET /metrics/live`, `GET /metrics/history`, `GET /metrics/raw`, `GET /metrics/stats` |
 | Robin config | `GET /robin-config/files`, `GET /robin-config/server-ids`, `GET /robin-config/file/:fileName?serverId=`, `PUT /robin-config/:serverId/:fileName`, `DELETE /robin-config/:serverId/:fileName`, `POST /robin-config/reload` |
 | Dashboard | `GET /dashboard`, `GET /dashboard/fleet` |

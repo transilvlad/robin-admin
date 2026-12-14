@@ -9,8 +9,12 @@ import {
   retryQueueItems,
   deleteQueueItem,
   deleteQueueItems,
-  bounceQueueItem,
   bounceQueueItems,
+  listQueue,
+  getQueueInfo,
+  adoptQueue,
+  RobinApiRejectedError,
+  RobinApiUnavailableError,
   checkRobinHealth,
   reloadRobinConfig,
   getRobinConfigStatus,
@@ -213,23 +217,66 @@ describe('robin-api service', () => {
     });
   });
 
-  describe('bounceQueueItem', () => {
-    it('should call bounce endpoint', async () => {
+  describe('request limits', () => {
+    it('gives every request a timeout and refuses redirects', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('{"bouncedCount":1}') });
+
+      await bounceQueueItems(['test-uid']);
+
+      const [, init] = mockFetch.mock.calls[0];
+      expect(init.redirect).toBe('error');
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('counts a request that times out as Robin being unavailable', async () => {
+      mockFetch.mockRejectedValueOnce(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+
+      await expect(bounceQueueItems(['test-uid'])).rejects.toBeInstanceOf(RobinApiUnavailableError);
+    });
+  });
+
+  describe('queue listing', () => {
+    it("asks Robin's JSON queue list with the filters given", async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        text: () => Promise.resolve('{"success":true}'),
+        text: () => Promise.resolve('{"total":1,"page":2,"limit":10,"items":[{"uid":"a","ownerNode":"mta-1"}]}'),
       });
 
-      const result = await bounceQueueItem('test-uid');
+      const page = await listQueue({ page: 2, limit: 10, state: 'READY,DEAD', search: 'ab c', unowned: false });
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'http://localhost:8090/client/queue/bounce',
-        expect.objectContaining({
-          method: 'POST',
-          body: JSON.stringify({ uid: 'test-uid' }),
-        })
+        'http://localhost:8090/client/queue/list?page=2&limit=10&state=READY%2CDEAD&search=ab+c',
+        expect.objectContaining({ headers: expect.objectContaining({ Accept: 'application/json' }) })
       );
-      expect(result.success).toBe(true);
+      expect(page.items[0].ownerNode).toBe('mta-1');
+    });
+
+    it('refuses an answer that is not a JSON queue list, such as an older Robin\'s HTML table', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('<table></table>') });
+
+      await expect(listQueue({})).rejects.toBeInstanceOf(RobinApiRejectedError);
+    });
+
+    it("reads the instance's queue node and refuses an answer without one", async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        text: () => Promise.resolve('{"nodeId":"mta-1","backend":"PostgreSQL","counts":{"ready":1,"claimed":0,"dead":0,"active":1}}'),
+      });
+      await expect(getQueueInfo()).resolves.toMatchObject({ nodeId: 'mta-1', backend: 'PostgreSQL' });
+
+      mockFetch.mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('not found') });
+      await expect(getQueueInfo()).rejects.toBeInstanceOf(RobinApiRejectedError);
+    });
+
+    it('posts an adoption as given', async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('{"adoptedCount":2}') });
+
+      await adoptQueue({ fromNode: 'mta-1', dryRun: true });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8090/client/queue/adopt',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ fromNode: 'mta-1', dryRun: true }) })
+      );
     });
   });
 

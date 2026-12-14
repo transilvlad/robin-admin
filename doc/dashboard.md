@@ -53,8 +53,8 @@ When Telemetry is on, a card counts the hosts that sent metrics in the last seve
 
 ## Intentional product choices
 
-- The dashboard **does not use queue composition** because that detail is service-local and can be misread as fleet-wide health.
-- Queue detail still belongs on the **Queue** page.
+- The Robin card counts the queue by state, from Robin's queue information, and the rows each node owns, from the `robin_queue_rows` metric. Every node sharing a queue reports the whole queue, so the card shows one report rather than a sum: one that names the counted Robin's node, as Robins on separate queues report only their own.
+- Queue items and actions belong on the **Queue** page.
 - The page stays focused on current fleet health rather than duplicating queue detail.
 
 ## Refresh behavior

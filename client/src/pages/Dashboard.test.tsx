@@ -102,7 +102,6 @@ function buildStats() {
     queue: {
       total: 0,
       byState: {},
-      byProtocol: {},
     },
     robinConnected: true,
     dmarc: {
@@ -795,6 +794,62 @@ describe('DashboardPage', () => {
     expect(getFleet).not.toHaveBeenCalled();
   });
 
+  it("shows the Robin queue by state and by owner node, from any node's report of the shared queue", async () => {
+    const fleet = buildFleet();
+    (fleet.byType.robin[1].metrics as Record<string, unknown>).queueRows = {
+      'mta-2': { ready: 1, claimed: 0, dead: 0 },
+      none: { ready: 1, claimed: 0, dead: 0 },
+      'mta-1': { ready: 2, claimed: 1, dead: 2 },
+    };
+    getFleet.mockResolvedValue({ data: fleet });
+    getStats.mockResolvedValue({ data: { ...buildStats(), queue: { total: 7, byState: { READY: 4, CLAIMED: 1, DEAD: 2 } } } });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    const card = (await screen.findByRole('heading', { name: 'Robin flow & queue pressure' })).closest('.card') as HTMLElement;
+    expect(within(within(card).getByText('Waiting or delivering').parentElement as HTMLElement).getByText('5')).toBeInTheDocument();
+    expect(within(within(card).getByText('Dead').parentElement as HTMLElement).getByText('2')).toBeInTheDocument();
+    expect(within(card).getByLabelText('Queued rows by node')).toHaveTextContent('mta-1 3 · 2 deadmta-2 1No owner 1');
+  });
+
+  it("shows the rows by node of the counted Robin's queue, where Robins run separate queues", async () => {
+    const fleet = buildFleet();
+    (fleet.byType.robin[0].metrics as Record<string, unknown>).queueRows = { 'mta-1': { ready: 2, claimed: 0, dead: 0 } };
+    (fleet.byType.robin[1].metrics as Record<string, unknown>).queueRows = { 'mta-9': { ready: 6, claimed: 0, dead: 0 } };
+    getFleet.mockResolvedValue({ data: fleet });
+    getStats.mockResolvedValue({ data: { ...buildStats(), queue: { total: 6, byState: { READY: 6 }, nodeId: 'mta-9' } } });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    const card = (await screen.findByRole('heading', { name: 'Robin flow & queue pressure' })).closest('.card') as HTMLElement;
+    expect(within(card).getByLabelText('Queued rows by node')).toHaveTextContent('mta-9 6');
+  });
+
+  it('shows the Robin queue as unknown, not empty, when Robin did not answer', async () => {
+    getStats.mockResolvedValue({ data: { ...buildStats(), queue: null } });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    const card = (await screen.findByRole('heading', { name: 'Robin flow & queue pressure' })).closest('.card') as HTMLElement;
+    for (const label of ['Queued now', 'Waiting or delivering', 'Dead']) {
+      const panel = within(card).getByText(label).parentElement as HTMLElement;
+      expect(within(panel).getByText('–')).toBeInTheDocument();
+      expect(within(panel).queryByText('0')).not.toBeInTheDocument();
+    }
+  });
+
   it('prioritizes Robin queue pressure over Postfix when Robin is present, and links Admins to the real route', async () => {
     Object.assign(features, { postfix: true });
     const fleet = buildFleet();
@@ -817,7 +872,7 @@ describe('DashboardPage', () => {
       },
     };
     getFleet.mockResolvedValue({ data: fleet });
-    getStats.mockResolvedValue({ data: { ...buildStats(), queue: { total: 7, byState: {}, byProtocol: {} } } });
+    getStats.mockResolvedValue({ data: { ...buildStats(), queue: { total: 7, byState: {} } } });
 
     render(
       <MemoryRouter>

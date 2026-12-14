@@ -82,6 +82,20 @@ const POLL_REQUEST_TIMEOUT_MS = Math.max(1000, parseInt(process.env.METRICS_POLL
 // one hung service cannot hold back the rest of the fleet.
 const POLL_SERVICE_DEADLINE_MS = POLL_REQUEST_TIMEOUT_MS * 3;
 
+/** Queue rows by state, for one owner node. */
+export interface RobinQueueNodeRows {
+  ready: number;
+  claimed: number;
+  dead: number;
+}
+
+/**
+ * Queue rows by owner node, from Robin's robin_queue_rows gauge. Rows no node owns are
+ * under "none". A MariaDB or PostgreSQL queue is shared, so every node reports the
+ * whole queue.
+ */
+export type RobinQueueRows = Record<string, RobinQueueNodeRows>;
+
 interface RobinMetricsSample {
   timestamp: Date;
   emailReceiptStart: number;
@@ -124,6 +138,8 @@ interface RobinMetricsSample {
   processCpuTimeNs: number;
   systemCpuCount: number;
   systemLoadAverage: number;
+  /** Null when Robin reports no queue rows: an older Robin, or one that has not counted them yet. */
+  queueRows: RobinQueueRows | null;
 }
 
 export interface RobinMetricsSnapshot extends RobinMetricsSample {
@@ -258,6 +274,7 @@ interface RobinHistoryRowDb {
   cpu_usage: number | string;
   process_cpu_usage: number | string | null;
   process_cpu_time_ns: number | string | null;
+  queue_rows: RobinQueueRows | null;
   system_cpu_count: number | string | null;
   system_load_average: number | string | null;
   rate_email_start: number | string;
@@ -794,7 +811,34 @@ function extractRobinSample(metrics: Map<string, number>): RobinMetricsSample {
     processCpuTimeNs: getMetric(metrics, 'process_cpu_time_ns_total'),
     systemCpuCount: getMetric(metrics, 'system_cpu_count'),
     systemLoadAverage: getMetric(metrics, 'system_load_average_1m'),
+    queueRows: extractRobinQueueRows(metrics),
   };
+}
+
+const QUEUE_ROW_STATES = ['ready', 'claimed', 'dead'] as const;
+
+function prometheusLabels(key: string): Record<string, string> {
+  const labels: Record<string, string> = {};
+  const start = key.indexOf('{');
+  if (start === -1) return labels;
+  for (const match of key.slice(start + 1).matchAll(/(\w+)="((?:[^"\\]|\\.)*)"/g)) {
+    labels[match[1]] = match[2].replace(/\\(.)/g, (_escape, char: string) => (char === 'n' ? '\n' : char));
+  }
+  return labels;
+}
+
+function extractRobinQueueRows(metrics: Map<string, number>): RobinQueueRows | null {
+  let rows: RobinQueueRows | null = null;
+  for (const [key, value] of metrics) {
+    if (!key.startsWith('robin_queue_rows{')) continue;
+    const { node, state } = prometheusLabels(key);
+    const known = QUEUE_ROW_STATES.find((candidate) => candidate === state);
+    if (!node || !known) continue;
+    rows ??= {};
+    rows[node] ??= { ready: 0, claimed: 0, dead: 0 };
+    rows[node][known] += value;
+  }
+  return rows;
 }
 
 function withRobinMetadata(serviceId: string | null, sample: RobinMetricsSample): RobinMetricsSnapshot {
@@ -879,12 +923,12 @@ async function storeRobinSnapshot(
        jvm_gc_memory_allocated, jvm_gc_memory_promoted, jvm_gc_live_data_size, jvm_gc_max_data_size,
        jvm_buffer_count, jvm_buffer_memory_used, jvm_buffer_total_capacity,
        cpu_usage, process_cpu_usage, process_cpu_time_ns, system_cpu_count, system_load_average,
-       rate_email_start, rate_email_success, rate_rejections
+       rate_email_start, rate_email_success, rate_rejections, queue_rows
       ) VALUES (
        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
        $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
        $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-       $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44
+       $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45
       )`,
     [
       fleetServiceId,
@@ -904,6 +948,7 @@ async function storeRobinSnapshot(
       snapshot.jvmBufferCount, snapshot.jvmBufferMemoryUsed, snapshot.jvmBufferTotalCapacity,
       snapshot.cpuUsage, snapshot.processCpuUsage, Math.round(snapshot.processCpuTimeNs), snapshot.systemCpuCount, snapshot.systemLoadAverage,
       rates.rateEmailStart, rates.rateEmailSuccess, rates.rateRejections,
+      snapshot.queueRows ? JSON.stringify(snapshot.queueRows) : null,
     ]
   );
 }
@@ -2413,6 +2458,37 @@ function buildHistoryWhereClause(hours: number, fleetServiceId?: number | null):
   };
 }
 
+// Robin counts its queue during housekeeping; older counts may name rows long gone.
+export const QUEUE_ROWS_FRESH_MS = 10 * 60_000;
+
+/** One Robin service's queue rows by owner node. */
+export interface RobinQueueRowsReport {
+  rows: RobinQueueRows;
+  observedAt: Date;
+  serviceId: string;
+}
+
+/**
+ * The newest queue rows by owner node of each enabled Robin service that reported them in
+ * the last ten minutes, newest first. Every node sharing a queue reports the whole queue,
+ * but Robins on separate queues report only their own, so no one report covers them all.
+ */
+export async function getLatestRobinQueueRows(): Promise<RobinQueueRowsReport[]> {
+  const result = await query<{ queue_rows: RobinQueueRows; timestamp: Date; service_id: string }>(
+    `SELECT DISTINCT ON (history.fleet_service_id) history.queue_rows, history.timestamp, services.service_id
+     FROM robin_metrics_history history
+     JOIN fleet_services services ON services.id = history.fleet_service_id
+     WHERE history.queue_rows IS NOT NULL
+       AND services.enabled = true
+       AND history.timestamp > $1
+     ORDER BY history.fleet_service_id, history.timestamp DESC`,
+    [new Date(Date.now() - QUEUE_ROWS_FRESH_MS)]
+  );
+  return result.rows
+    .map((row) => ({ rows: row.queue_rows, observedAt: row.timestamp, serviceId: row.service_id }))
+    .sort((a, b) => b.observedAt.getTime() - a.observedAt.getTime());
+}
+
 // The newest sample within the last 24h: agent-collected "live" values. One
 // indexed row read, rather than loading and reducing the whole day's history.
 async function loadLatestHistoryRow<T extends object, R>(
@@ -2551,6 +2627,7 @@ function mapRobinHistoryRow(row: RobinHistoryRowDb): RobinMetricsHistoryRow {
     cpuUsage: toNumber(row.cpu_usage),
     processCpuUsage: toNumber(row.process_cpu_usage),
     processCpuTimeNs: toNumber(row.process_cpu_time_ns),
+    queueRows: row.queue_rows ?? null,
     systemCpuCount: toNumber(row.system_cpu_count),
     systemLoadAverage: toNumber(row.system_load_average),
     rateEmailStart: toNumber(row.rate_email_start),

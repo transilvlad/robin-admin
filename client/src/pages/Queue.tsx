@@ -21,7 +21,8 @@ import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
 import { getProtocolBadgeClass } from '../constants/protocols';
 import { appIcons } from '../constants/appIcons';
 import { useConfirm } from '../context/ConfirmContext';
-import type { QueueItem } from '../types';
+import { QueueNodes } from '../components/queue/QueueNodes';
+import type { QueueBounceResult, QueueDeleteResult, QueueItem } from '../types';
 
 // State colors for queue items (Robin uses READY/CLAIMED/DEAD)
 function getStateStyle(state: string): string {
@@ -43,6 +44,39 @@ type StateFilter = typeof STATE_FILTERS[number]['value'];
 // The search runs on the server, so wait for typing to pause before querying.
 const SEARCH_DEBOUNCE_MS = 300;
 
+const plural = (n: number) => `${n} item${n === 1 ? '' : 's'}`;
+
+/** What a delete did. Robin leaves items a worker is delivering. */
+function describeDelete(result: QueueDeleteResult | undefined): { done: string; problems: string } {
+  if (!result) return { done: 'Delete requested', problems: '' };
+  const notReady = result.notReady ?? [];
+  return {
+    done: `Deleted ${plural(Number(result.deletedCount) || 0)}`,
+    problems: notReady.length ? `${plural(notReady.length)} not deleted: being delivered` : '',
+  };
+}
+
+/**
+ * What a bounce did. Items another node owns are bounced by the service running that
+ * node; those Robin Admin could not send there are named with the reason.
+ */
+function describeBounce(result: QueueBounceResult | undefined): { done: string; problems: string } {
+  if (!result) return { done: 'Bounce requested', problems: '' };
+  const forwarded = Object.entries(result.forwarded)
+    .map(([serviceId, count]) => `${count} through ${serviceId}`);
+  const done = `Bounced ${plural(result.bouncedCount)}${forwarded.length ? ` (${forwarded.join(', ')})` : ''}`;
+  const problems: string[] = [];
+  const reasons = new Map<string, number>();
+  for (const { nodeId, reason } of result.notForwarded) {
+    const key = `owned by ${nodeId}: ${reason}`;
+    reasons.set(key, (reasons.get(key) ?? 0) + 1);
+  }
+  for (const [reason, count] of reasons) problems.push(`${plural(count)} not bounced, ${reason}`);
+  if (result.notReady.length) problems.push(`${plural(result.notReady.length)} not bounced: being delivered, dead or gone`);
+  if (result.notNotified.length) problems.push(`${plural(result.notNotified.length)} still queued: the bounce message could not be made`);
+  return { done, problems: problems.join('. ') };
+}
+
 export function QueuePage() {
   const confirm = useConfirm();
   const canEdit = useCanEdit();
@@ -59,6 +93,10 @@ export function QueuePage() {
   const [stateCounts, setStateCounts] = useState<Record<string, number>>({});
   const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
   const [success, setSuccess] = useState('');
+  // What the last action left undone; kept until the next action, unlike read errors.
+  const [problems, setProblems] = useState('');
+  const [readCount, setReadCount] = useState(0);
+  const serviceId = selectedRobinService?.serviceId;
 
   const [refreshSeconds, setRefreshSeconds] = useRefreshPreference('queue', 0);
   const readQueue = useCallback(async (signal: AbortSignal) => {
@@ -68,10 +106,11 @@ export function QueuePage() {
         queueApi.list(page, 50, {
           state: stateFilter || undefined,
           search: search || undefined,
-        }),
-        queueApi.getStats().catch(() => null),
+        }, serviceId),
+        queueApi.getStats(serviceId).catch(() => null),
       ]);
       if (signal.aborted) return false;
+      setReadCount((count) => count + 1);
       setItems(response.data ?? []);
       if (stats) setStateCounts(stats.data?.byState ?? {});
       setTotalPages(response.pagination?.totalPages ?? 1);
@@ -83,14 +122,21 @@ export function QueuePage() {
       }
     } catch (err) {
       if (signal.aborted) return false;
-      setError('Failed to load queue');
+      // The server says why, for example that Robin does not answer or predates the queue API.
+      setError(err instanceof ApiError ? err.message : 'Failed to load queue');
       return false;
     } finally {
       if (!signal.aborted) setIsLoading(false);
     }
-  }, [page, search, stateFilter]);
+  }, [page, search, stateFilter, serviceId]);
 
-  useEffect(() => { setIsLoading(true); }, [page, search, stateFilter]);
+  useEffect(() => { setIsLoading(true); }, [page, search, stateFilter, serviceId]);
+  // Another service's queue: its items must not show under this one if it cannot be read.
+  useEffect(() => {
+    setItems([]);
+    setStateCounts({});
+    setTotal(0);
+  }, [serviceId]);
   const { refresh: fetchQueue, ...refreshState } = useRefresh(readQueue, { intervalSeconds: refreshSeconds, paused: selectedItems.size > 0 });
 
   useEffect(() => {
@@ -105,12 +151,14 @@ export function QueuePage() {
   }, [searchInput]);
 
   // Runs a queue action, reports its outcome in the banners, and re-lists.
-  const runAction = async (label: string, work: () => Promise<unknown>) => {
+  const runAction = async (label: string, work: () => Promise<{ done: string; problems: string } | void>) => {
     setError('');
     setSuccess('');
+    setProblems('');
     try {
-      await work();
-      setSuccess(`${label} requested`);
+      const outcome = await work();
+      setSuccess(outcome ? outcome.done : `${label} requested`);
+      setProblems(outcome?.problems ?? '');
       await fetchQueue({ afterPending: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : `${label} failed`);
@@ -133,41 +181,42 @@ export function QueuePage() {
     if (selectedItems.size === items.length) {
       setSelectedItems(new Set());
     } else {
-      setSelectedItems(new Set(items.map((i) => i.queueUid)));
+      setSelectedItems(new Set(items.map((i) => i.uid)));
     }
   };
 
-  const serviceId = selectedRobinService?.serviceId;
   const selectedUids = Array.from(selectedItems);
-  const plural = (n: number) => `${n} item${n === 1 ? '' : 's'}`;
 
-  const handleRetry = (uid: string) => runAction('Retry', () => queueApi.retry(uid, serviceId));
+  const handleRetry = (uid: string) => runAction('Retry', async () => { await queueApi.retry(uid, serviceId); });
 
   const handleDelete = async (uid: string) => {
     if (!(await confirm('Delete this queue item?'))) return;
-    await runAction('Delete', () => queueApi.delete(uid, serviceId));
+    await runAction('Delete', async () => describeDelete((await queueApi.delete(uid, serviceId)).data));
   };
 
   const handleBounce = async (uid: string) => {
     if (!(await confirm('Bounce this queue item?'))) return;
-    await runAction('Bounce', () => queueApi.bounce(uid, serviceId));
+    await runAction('Bounce', async () => describeBounce((await queueApi.bounce(uid, serviceId)).data));
   };
 
-  const handleBulkRetry = () => runAction(`Retry of ${plural(selectedUids.length)}`, () => queueApi.bulkRetry(selectedUids, serviceId));
+  const handleBulkRetry = () => runAction(`Retry of ${plural(selectedUids.length)}`, async () => {
+    await queueApi.bulkRetry(selectedUids, serviceId);
+  });
 
   const handleBulkDelete = async () => {
     if (!(await confirm(`Delete ${plural(selectedUids.length)}?`))) return;
-    await runAction(`Delete of ${plural(selectedUids.length)}`, () => queueApi.bulkDelete(selectedUids, serviceId));
+    await runAction(`Delete of ${plural(selectedUids.length)}`,
+      async () => describeDelete((await queueApi.bulkDelete(selectedUids, serviceId)).data));
   };
 
   const handleBulkBounce = async () => {
     if (!(await confirm(`Bounce ${plural(selectedUids.length)}?`))) return;
-    await runAction(`Bounce of ${plural(selectedUids.length)}`, () => queueApi.bulkBounce(selectedUids, serviceId));
+    await runAction(`Bounce of ${plural(selectedUids.length)}`,
+      async () => describeBounce((await queueApi.bulkBounce(selectedUids, serviceId)).data));
   };
 
-  const formatDate = (epoch: number) => {
-    return new Date(epoch).toLocaleString();
-  };
+  // Robin keeps queue times in seconds.
+  const formatDate = (epochSeconds: number) => new Date(epochSeconds * 1000).toLocaleString();
 
   const columns = [
     {
@@ -184,13 +233,13 @@ export function QueuePage() {
       render: (item: QueueItem) => (
         <input
           type="checkbox"
-          checked={selectedItems.has(item.queueUid)}
-          onChange={() => toggleSelect(item.queueUid)}
+          checked={selectedItems.has(item.uid)}
+          onChange={() => toggleSelect(item.uid)}
           className="h-4 w-4 accent-robin-orange"
         />
       ),
     },
-    { key: 'queueUid', header: 'UID', className: 'font-mono text-xs' },
+    { key: 'uid', header: 'UID', className: 'font-mono text-xs' },
     { 
       key: 'state', 
       header: 'State',
@@ -209,11 +258,17 @@ export function QueuePage() {
         </span>
       ),
     },
+    {
+      key: 'ownerNode',
+      header: 'Owner node',
+      className: 'font-mono text-xs',
+      render: (item: QueueItem) => item.ownerNode ?? <span className="font-sans text-gray-500">–</span>,
+    },
     { key: 'retryCount', header: 'Retries' },
     {
-      key: 'createdEpoch',
+      key: 'createdAtEpochSeconds',
       header: 'Created',
-      render: (item: QueueItem) => formatDate(item.createdEpoch),
+      render: (item: QueueItem) => formatDate(item.createdAtEpochSeconds),
     },
     {
       key: 'lastError',
@@ -233,21 +288,21 @@ export function QueuePage() {
         canEdit ? (
           <div className="flex gap-1">
             <button
-              onClick={() => handleRetry(item.queueUid)}
+              onClick={() => handleRetry(item.uid)}
               className="p-1.5 hover:bg-green-100 dark:hover:bg-green-900/20 rounded-sm text-green-600"
               title="Retry"
             >
               <Play className="w-4 h-4" />
             </button>
             <button
-              onClick={() => handleBounce(item.queueUid)}
+              onClick={() => handleBounce(item.uid)}
               className="p-1.5 hover:bg-yellow-100 dark:hover:bg-yellow-900/20 rounded-sm text-yellow-600"
               title="Bounce"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
             <button
-              onClick={() => handleDelete(item.queueUid)}
+              onClick={() => handleDelete(item.uid)}
               className="p-1.5 hover:bg-red-100 dark:hover:bg-red-900/20 rounded-sm text-red-600"
               title="Delete"
             >
@@ -300,13 +355,16 @@ export function QueuePage() {
         )}
 
         {error && <div className="rounded-sm border border-red-200 bg-red-50 p-3 text-red-600 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">{error}</div>}
+        {problems && <div className="rounded-sm border border-red-200 bg-red-50 p-3 text-red-600 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">{problems}</div>}
         {success && <div className="rounded-sm border border-green-200 bg-green-50 p-3 text-sm text-green-700 dark:border-green-800 dark:bg-green-900/20 dark:text-green-300">{success}</div>}
+
+        <QueueNodes refreshKey={readCount} onChanged={() => void fetchQueue()} />
 
         <div className="card">
           <Table
             columns={columns}
             data={items}
-            keyField="queueUid"
+            keyField="uid"
             isLoading={isLoading}
             emptyMessage={search || stateFilter ? 'No queued messages match the filter' : 'The Robin queue is empty'}
             pagination={{

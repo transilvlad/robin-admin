@@ -34,7 +34,6 @@
  * - aliases: Email aliases
  * - auto_aliases: Automatic alias rules
  * - webmail_user_prefs: Webmail preferences
- * - robin_queue: Robin relay queue
  *
  * The setup session ID is held in memory, so setup must complete in one
  * uninterrupted server session.
@@ -1908,6 +1907,8 @@ export async function initializeSchema(): Promise<void> {
     `);
     // The next sample's process CPU usage is measured against this counter.
     await client.query(`ALTER TABLE robin_metrics_history ADD COLUMN IF NOT EXISTS process_cpu_time_ns BIGINT DEFAULT 0`);
+    // Queue rows by owner node and state, from Robin's robin_queue_rows gauge.
+    await client.query(`ALTER TABLE robin_metrics_history ADD COLUMN IF NOT EXISTS queue_rows JSONB`);
     // Running Postfix message counters, fed by agent log pushes. Kept here,
     // not in server memory, so every replica adds to the same totals.
     await client.query(`

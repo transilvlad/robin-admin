@@ -6,7 +6,6 @@
 import { config } from '../config.js';
 import { listFleetAgents, type FleetAgent } from '../db/queries/fleet-agents.js';
 import { getAllFleetServices, type FleetService } from '../db/queries/fleet-services.js';
-import { queueTableExists } from '../db/queries/queue.js';
 import { robinConfigTableHasSchema } from '../db/queries/robin-config-meta.js';
 import { getRspamdSettings } from '../db/queries/rspamd.js';
 import { logger } from '../logger.js';
@@ -69,7 +68,6 @@ function directEndpoint(service: FleetService): boolean {
 
 interface SharedFacts {
   agents: Map<string, FleetAgent>;
-  robinQueueTable: boolean;
   robinConfigStore: boolean;
 }
 
@@ -92,7 +90,6 @@ export async function serviceFacts(service: FleetService, shared: SharedFacts): 
     endpoint,
     adminDsn: Boolean(DSN_PROTOCOLS[service.serviceType]) && endpoint,
     robinApi: config.robin.enabled !== false,
-    robinQueueTable: shared.robinQueueTable,
     robinConfigStore: shared.robinConfigStore,
     rspamdController: Boolean(service.controllerUrl),
     rspamdNormal: Boolean(service.normalUrl || service.apiUrl),
@@ -102,15 +99,13 @@ export async function serviceFacts(service: FleetService, shared: SharedFacts): 
 }
 
 async function computeFleetCapabilities(): Promise<FleetCapabilities> {
-  const [services, agents, robinQueueTable, robinConfigStore] = await Promise.all([
+  const [services, agents, robinConfigStore] = await Promise.all([
     getAllFleetServices(),
     listFleetAgents(),
-    queueTableExists().catch(() => false),
     robinConfigTableHasSchema().catch(() => false),
   ]);
   const shared: SharedFacts = {
     agents: new Map(agents.map((agent) => [agent.agentId, agent])),
-    robinQueueTable,
     robinConfigStore,
   };
 

@@ -4,52 +4,79 @@ Management interfaces for the Robin Mail Transfer Agent.
 
 ## Queue management
 
-The Queue page displays emails currently in Robin's delivery queue.
+The Queue page lists the messages in Robin's relay queue and acts on them. It reads
+everything through Robin's client API (`/client/queue/*`), so it works with every
+queue backend, and the service selector picks the Robin service it asks. A MariaDB
+or PostgreSQL queue is shared, so any service lists every node's items. Robin Admin
+needs no access to Robin's queue table.
+
+> **Gotcha**: Robin must be running for the Queue page to work. Robin Admin gives a
+> read from Robin 25 seconds, and a change such as a bulk bounce five minutes, including
+> the bounces it sends on to the nodes that own the items.
 
 ### Queue item fields
 
 | Field | Description |
 |-------|-------------|
-| **UID** | Unique identifier for the queue item |
-| **From** | Envelope sender address |
-| **To** | Envelope recipient address |
-| **State** | Current delivery state |
-| **Retries** | Number of delivery attempts |
-| **Created** | When the email entered the queue |
-| **Next Retry** | Scheduled time for next delivery attempt |
+| **UID** | Robin's queue UID |
+| **State** | `READY`, `CLAIMED` or `DEAD` |
+| **Owner node** | The node holding the message files; `–` when no node owns the row |
+| **Protocol** | Delivery protocol, such as `esmtp` |
+| **Retries** | Delivery attempts so far |
+| **Created** | When the message entered the queue |
+| **Last error** | The last delivery attempt's error |
 
 ### Queue states
 
 | State | Description |
 |-------|-------------|
-| `pending` | Awaiting first delivery attempt |
-| `retry` | Previous attempt failed, waiting to retry |
-| `delivering` | Currently being delivered |
-| `delivered` | Successfully delivered (brief) |
-| `bounced` | Permanently failed, bounce sent |
+| `READY` | Waiting for its first or next delivery attempt |
+| `CLAIMED` | Being delivered by a node |
+| `DEAD` | Robin gave up; kept until deleted |
 
-### Queue actions
-
-- **Retry**: Immediately attempt delivery again
-- **Delete**: Remove from queue without delivering
-- **Bounce**: Generate bounce message and remove
-
-> **Gotcha**: Queue data comes from Robin's API, not directly from the database. Robin must be running for queue management to work.
-
-### Hybrid approach
-
-The Queue page uses both:
-1. **Robin API** (`/client/queue/*`): For actions (retry, delete, bounce)
-2. **Database**: For listing and filtering
-
-This provides real-time queue state from Robin while enabling rich filtering.
+The **All** filter includes dead items; Robin's own list leaves them out unless asked.
 
 ### Filtering
 
-Filter queue items by:
-- **State**: pending, retry, etc.
-- **Sender**: Filter by from address
-- **Recipient**: Filter by to address
+- **State**: All, Ready, Claimed or Dead, with each state's count.
+- **Search**: part of a queue UID or session UID.
+
+### Queue actions
+
+- **Retry**: try delivery again now
+- **Delete**: remove from the queue without delivering
+- **Bounce**: send the sender a delivery failure notice and remove the item
+
+Retry and delete act on any item through the chosen service. A bounce reads the
+original message, which only the owner node holds, so Robin bounces only its own
+items and rows no node owns. Robin Admin sends each other item on to the service
+running its owner node, and reports how many went through each service. It names the
+items it could not bounce, with the reason: no enabled service runs the node, the
+node's service does not answer, or the item was being delivered, already dead or gone.
+
+### Queue nodes
+
+When a service runs a node with a `queue.nodeId`, the Queue page shows the queue's
+nodes: the service running each node, and the rows each node owns by state. Row
+counts come from Robin's `robin_queue_rows` metric, so they appear once the metrics
+poller has collected a sample from the last ten minutes. The table also lists rows no
+node owns, and nodes that own rows but no enabled service runs.
+
+Administrators can move rows between nodes, as described in Robin's queue
+documentation. Each move first asks the receiving node what it would take, without
+changing anything, and is recorded in the audit log as `queue.adopt`.
+
+- **Adopt** on **No owner** gives the rows from before node ownership to the chosen
+  node. Do this before a second node joins, choosing the node that holds their files.
+- **Retire** appears on a node whose service does not answer, or that no service runs.
+  Stop the node first and copy its `<storage.path>/queue/` folder to the same path on
+  the receiving node, then adopt its rows. Robin leaves rows whose files are missing,
+  and rows under a live claim, with the retired node; adopt again once they can move.
+  Once nothing is left, the dialog offers to disable the retired service in Robin
+  Admin. It stays registered and can be enabled again.
+
+Robin Admin learns a service's node ID by asking it, and remembers it while the
+server runs, so a stopped service's node is matched to it until Robin Admin restarts.
 
 ---
 

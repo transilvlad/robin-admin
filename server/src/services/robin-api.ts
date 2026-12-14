@@ -66,6 +66,14 @@ export function robinApiFailure(error: unknown, unavailableMessage: string): { s
   return null;
 }
 
+/**
+ * How long a Robin client API read may take before Robin counts as unavailable; under the
+ * 30 seconds the browser waits, so it is told why.
+ */
+const ROBIN_API_TIMEOUT_MS = 25_000;
+/** Changes such as bulk bounces do work per item, so they may take longer. */
+export const ROBIN_API_CHANGE_TIMEOUT_MS = 5 * 60_000;
+
 // Instance config cache (5 minute TTL)
 const instanceCache = new Map<string, { instance: RobinInstance; expires: number }>();
 const CACHE_TTL = 5 * 60 * 1000;
@@ -237,6 +245,10 @@ async function robinFetch(
     response = await fetch(url, {
       ...options,
       headers,
+      redirect: 'error',
+      signal: options.signal ?? AbortSignal.timeout(
+        (options.method ?? 'GET') === 'GET' ? ROBIN_API_TIMEOUT_MS : ROBIN_API_CHANGE_TIMEOUT_MS
+      ),
     });
     text = await response.text();
   } catch (error) {
@@ -310,31 +322,132 @@ export async function deleteQueueItems(uids: string[], instanceId?: string): Pro
 }
 
 /**
- * Bounce a queue item.
- */
-export async function bounceQueueItem(uid: string, instanceId?: string): Promise<RobinApiResponse> {
-  return robinFetch('/client/queue/bounce', {
-    method: 'POST',
-    body: JSON.stringify({ uid }),
-  }, instanceId);
-}
-
-/**
  * Bounce multiple queue items.
  */
-export async function bounceQueueItems(uids: string[], instanceId?: string): Promise<RobinApiResponse> {
+export async function bounceQueueItems(uids: string[], instanceId?: string, signal?: AbortSignal): Promise<RobinApiResponse> {
   return robinFetch('/client/queue/bounce', {
     method: 'POST',
     body: JSON.stringify({ uids }),
+    signal,
   }, instanceId);
+}
+
+/** A queue item as Robin's JSON queue list describes it; times are epoch seconds. */
+export interface RobinQueueItem {
+  uid: string;
+  state: string;
+  ownerNode: string | null;
+  claimOwner: string | null;
+  claimedUntilEpochSeconds: number;
+  nextAttemptAtEpochSeconds: number;
+  createdAtEpochSeconds: number;
+  updatedAtEpochSeconds: number;
+  retryCount: number;
+  protocol: string | null;
+  sessionUid: string | null;
+  lastError: string | null;
+}
+
+export interface RobinQueuePage {
+  total: number;
+  page: number;
+  limit: number;
+  items: RobinQueueItem[];
+}
+
+export interface RobinQueueListFilter {
+  page?: number;
+  limit?: number;
+  /** Comma-separated states; Robin lists READY and CLAIMED when omitted. */
+  state?: string;
+  protocol?: string;
+  /** Part of the queue UID or session UID. */
+  search?: string;
+  /** Only the items this node owns. */
+  node?: string;
+  /** Only the items no node owns. */
+  unowned?: boolean;
+}
+
+/** The queue a Robin instance uses, from GET /client/queue/info. */
+export interface RobinQueueInfo {
+  nodeId: string | null;
+  backend: string;
+  claimTimeoutSeconds: number;
+  counts: { ready: number; claimed: number; dead: number; active: number };
+  oldestReadyAtEpochSeconds: number | null;
+  oldestClaimedUntilEpochSeconds: number | null;
+}
+
+/** Robin's reply to a bounce: items another node owns are left for that node. */
+export interface RobinBounceResult {
+  bouncedCount: number;
+  notReady: string[];
+  notNotified: string[];
+  otherNode: Record<string, string>;
+  queueSize?: number;
+}
+
+export interface RobinAdoptResult {
+  nodeId: string;
+  fromNode: string | null;
+  unowned: boolean;
+  dryRun: boolean;
+  adoptedCount: number;
+  adopted: string[];
+  missingFiles: string[];
+  notReady: string[];
+  queueSize?: number;
+}
+
+/**
+ * List the queue through an instance. A MariaDB or PostgreSQL queue is shared, so any
+ * instance lists every node's items; other backends list only the instance's own.
+ */
+export async function listQueue(filter: RobinQueueListFilter, instanceId?: string): Promise<RobinQueuePage> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filter)) {
+    if (value !== undefined && value !== '' && value !== false) params.set(key, String(value));
+  }
+  const query = params.toString();
+  const page = await robinFetch(`/client/queue/list${query ? `?${query}` : ''}`, {
+    headers: { Accept: 'application/json' },
+  }, instanceId);
+  if (!Array.isArray(page.items) || typeof page.total !== 'number') {
+    throw new RobinApiRejectedError(200, 'Robin did not answer with a JSON queue list; it may predate the JSON queue API');
+  }
+  return page as unknown as RobinQueuePage;
+}
+
+/** Describe the queue an instance uses, with its node ID. */
+export async function getQueueInfo(instanceId?: string, signal?: AbortSignal): Promise<RobinQueueInfo> {
+  const info = await robinFetch('/client/queue/info', { signal }, instanceId);
+  if (typeof info.backend !== 'string' || typeof info.counts !== 'object' || info.counts === null) {
+    throw new RobinApiRejectedError(200, 'Robin did not answer with its queue information; it may predate the queue info API');
+  }
+  return info as unknown as RobinQueueInfo;
+}
+
+/**
+ * Give the instance the rows another node owns, or with unowned the rows no node owns.
+ * A dry run only reports what would be adopted.
+ */
+export async function adoptQueue(
+  request: { fromNode: string; dryRun: boolean } | { unowned: true; dryRun: boolean },
+  instanceId?: string,
+): Promise<RobinAdoptResult> {
+  return robinFetch('/client/queue/adopt', {
+    method: 'POST',
+    body: JSON.stringify(request),
+  }, instanceId) as unknown as Promise<RobinAdoptResult>;
 }
 
 /**
  * Check Robin API health for a specific instance.
  */
-export async function checkRobinHealth(instanceId?: string): Promise<boolean> {
+export async function checkRobinHealth(instanceId?: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    const response = await robinFetch('/health', {}, instanceId);
+    const response = await robinFetch('/health', { signal }, instanceId);
     return response.success !== false;
   } catch {
     return false;

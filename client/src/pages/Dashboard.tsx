@@ -40,6 +40,7 @@ import type {
   FleetDashboard,
   FleetDashboardService,
   PostfixFleetTotals,
+  QueueNodeRows,
   RobinFleetDashboardService,
   RobinFleetTotals,
 } from '../types';
@@ -293,6 +294,11 @@ export function DashboardPage() {
   const robinTotals = fleet?.overview.byType.robin?.totals as RobinFleetTotals | undefined;
   const postfixTotals = fleet?.overview.byType.postfix?.totals as PostfixFleetTotals | undefined;
   const hasRobinFleet = Boolean(features.robin && robinTotals && fleet && fleet.byType.robin.length > 0);
+  // Every node sharing a queue reports the whole queue, so any one report of the counted
+  // node's queue will do; Robins on separate queues report only their own.
+  const queueNode = features.queue ? stats.queue?.nodeId ?? null : null;
+  const reported = (fleet?.byType.robin ?? []).flatMap((service) => service.metrics?.queueRows ? [service.metrics.queueRows] : []);
+  const queueRows = (queueNode ? reported.find((rows) => Object.keys(rows).includes(queueNode)) : undefined) ?? reported[0] ?? null;
   const hasPostfixFallback = Boolean(!hasRobinFleet && features.postfix && postfixTotals && (fleet?.byType.postfix.length ?? 0) > 0);
   const dmarcBreakdown = overview?.totals.breakdown;
   const dmarcPct = dmarcBreakdown && dmarcBreakdown.totalVolume > 0
@@ -449,7 +455,7 @@ export function DashboardPage() {
       available: hasRobinFleet || hasPostfixFallback,
       weight: 2,
       render: () => hasRobinFleet && robinTotals
-        ? <RobinFlowCard totals={robinTotals} queue={features.queue ? stats.queue : null} />
+        ? <RobinFlowCard totals={robinTotals} queue={features.queue ? stats.queue : null} queueRows={queueRows} />
         : postfixTotals ? <PostfixQueueCard totals={postfixTotals} /> : null,
     },
     {
@@ -682,12 +688,18 @@ function MonitoringIssueBanner({
   );
 }
 
-function RobinFlowCard({ totals, queue }: { totals: RobinFleetTotals; queue: DashboardStats['queue'] | null }) {
+function RobinFlowCard({ totals, queue, queueRows }: {
+  totals: RobinFleetTotals;
+  queue: DashboardStats['queue'] | null;
+  queueRows: Record<string, QueueNodeRows> | null;
+}) {
   const totalFlow = totals.delivered24h + totals.rejected24h;
   const deliveredPct = toPct(totals.delivered24h, totalFlow);
   const rejectedPct = toPct(totals.rejected24h, totalFlow);
-  const queueTotal = queue?.total ?? 0;
+  // Null when Robin did not answer: shown as unknown, not as an empty queue.
   const queueStates = queue?.byState ?? {};
+  const waiting = findQueueCount(queueStates, ['ready', 'claimed']);
+  const dead = findQueueCount(queueStates, ['dead']);
   return (
     <section className="card flex h-full flex-col p-5">
       <div className="mb-4 flex items-start justify-between gap-3">
@@ -710,10 +722,11 @@ function RobinFlowCard({ totals, queue }: { totals: RobinFleetTotals; queue: Das
         {totals.rejected24h > 0 && <div className="bg-red-500" style={{ width: `${rejectedPct}%` }} title={`Rejected ${formatExact(totals.rejected24h)}`} />}
       </div>
       <div className="mt-5 grid gap-3 sm:grid-cols-3">
-        <MiniPanel label="Queued now" value={formatNumber(queueTotal)} tone={queueTotal > 0 ? 'warning' : 'success'} />
-        <MiniPanel label="Pending" value={formatNumber(findQueueCount(queueStates, ['pending', 'queued', 'ready']))} />
-        <MiniPanel label="Failed / deferred" value={formatNumber(findQueueCount(queueStates, ['failed', 'deferred', 'retry']))} tone={findQueueCount(queueStates, ['failed', 'deferred', 'retry']) > 0 ? 'danger' : 'neutral'} />
+        <MiniPanel label="Queued now" value={queue ? formatNumber(queue.total) : '–'} tone={!queue ? 'neutral' : queue.total > 0 ? 'warning' : 'success'} />
+        <MiniPanel label="Waiting or delivering" value={queue ? formatNumber(waiting) : '–'} />
+        <MiniPanel label="Dead" value={queue ? formatNumber(dead) : '–'} tone={queue && dead > 0 ? 'danger' : 'neutral'} />
       </div>
+      <QueueRowsByNode rows={queueRows} />
       <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-4 text-xs text-gray-500 dark:border-gray-700 dark:text-gray-400">
         <span>Avg CPU {formatNumber(totals.avgCpuPct)}% · Avg memory {formatNumber(totals.avgMemoryPct)}%</span>
         <Link to="/robin/queue" className="inline-flex items-center gap-1 font-medium text-robin-orange hover:underline">
@@ -1141,6 +1154,25 @@ function getLatestMonitoringRun(issues: MonitoringIssue[]): string | null {
     .map((issue) => issue.updatedAt || issue.openedAt)
     .filter((value): value is string => Boolean(value))
     .sort((left, right) => new Date(right).getTime() - new Date(left).getTime())[0] ?? null;
+}
+
+/** Queued rows by owner node; shown only once a node has an ID. */
+function QueueRowsByNode({ rows }: { rows: Record<string, QueueNodeRows> | null }) {
+  if (!rows || !Object.keys(rows).some((node) => node !== 'none')) return null;
+  const nodes = Object.entries(rows)
+    .map(([node, counts]) => ({ node, queued: counts.ready + counts.claimed, dead: counts.dead }))
+    .sort((left, right) => (left.node === 'none' ? 1 : right.node === 'none' ? -1 : left.node.localeCompare(right.node)));
+  return (
+    <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400" aria-label="Queued rows by node">
+      {nodes.map(({ node, queued, dead }) => (
+        <span key={node}>
+          <span className={node === 'none' ? 'italic' : 'font-mono'}>{node === 'none' ? 'No owner' : node}</span>{' '}
+          <strong className="font-semibold tabular-nums text-gray-700 dark:text-gray-200">{formatNumber(queued)}</strong>
+          {dead > 0 && <span className="text-red-600 dark:text-red-400"> · {formatNumber(dead)} dead</span>}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 function queueStateSummary(byState: Record<string, number>): string {

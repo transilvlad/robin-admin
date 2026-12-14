@@ -36,7 +36,6 @@ export interface CapabilityFacts {
   /** Redis/PostgreSQL/MariaDB: robin-admin holds an admin connection string. */
   adminDsn: boolean;
   robinApi: boolean;
-  robinQueueTable: boolean;
   robinConfigStore: boolean;
   rspamdController: boolean;
   rspamdNormal: boolean;
@@ -164,7 +163,7 @@ export const CAPABILITY_RULES: readonly CapabilityRule[] = [
     label: 'Queue',
     surface: 'Robin → Queue',
     types: ['robin'],
-    check: (f) => (!f.robinApi ? 'Needs the Robin API (ROBIN_API_ENABLED)' : f.robinQueueTable ? null : "Needs Robin's queue table in the database"),
+    check: (f) => (f.robinApi ? null : 'Needs the Robin API (ROBIN_API_ENABLED)'),
   },
   {
     id: 'deliveryTest',
@@ -348,7 +347,6 @@ export function setupFacts(serviceType: FleetServiceType, setup: SetupChoice): C
     endpoint: reachable,
     adminDsn: reachable,
     robinApi: reachable,
-    robinQueueTable: true,
     robinConfigStore: true,
     rspamdController: reachable,
     rspamdNormal: reachable,

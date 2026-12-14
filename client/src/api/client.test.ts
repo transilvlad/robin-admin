@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, authApi, clientErrorsApi, logsApi } from './client';
+import { ApiError, authApi, clientErrorsApi, logsApi, queueApi } from './client';
 
 describe('API client response handling', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -56,5 +56,31 @@ describe('API client response handling', () => {
     const url = new URL(String(fetchMock.mock.calls[0][0]), 'https://admin.example.test');
     expect(url.searchParams.getAll('serviceIds')).toEqual(['checkout, europe', 'worker']);
     expect(url.searchParams.getAll('sourceNames')).toEqual(['collector, production', 'other']);
+  });
+
+  it('waits for a queue change as long as the server gives it, and for a read 30 seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => (String(input).endsWith('/auth/csrf')
+        ? Promise.resolve(Response.json({ success: true, data: { csrfToken: 'test-csrf' } }))
+        : new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        })));
+      const read = queueApi.list();
+      const readFails = expect(read).rejects.toMatchObject({ message: 'Request timed out or was cancelled' });
+      let changeSettled = false;
+      const change = queueApi.bulkBounce(['a']);
+      change.catch(() => undefined).finally(() => { changeSettled = true; });
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      await readFails;
+      // The server gives a bounce five minutes.
+      await vi.advanceTimersByTimeAsync(4.5 * 60_000);
+      expect(changeSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(change).rejects.toMatchObject({ status: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

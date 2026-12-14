@@ -1,16 +1,20 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import router from './dashboard.js';
 import * as usersQueries from '../db/queries/users.js';
 import * as aliasesQueries from '../db/queries/aliases.js';
-import * as queueQueries from '../db/queries/queue.js';
+import { config as appConfig } from '../config.js';
 import * as configQueries from '../db/queries/config.js';
 import * as robinConfigMeta from '../db/queries/robin-config-meta.js';
 import * as instanceQueries from '../db/queries/fleet-services.js';
 import * as authMiddleware from '../middleware/auth.js';
 import * as metricsPoller from '../services/metrics-poller.js';
+import * as robinApi from '../services/robin-api.js';
+import * as dmarcQueries from '../db/queries/dmarc.js';
+import * as tlsrptQueries from '../db/queries/tlsrpt.js';
+import * as forensicQueries from '../db/queries/forensic.js';
 import * as serviceMetrics from '../db/queries/service-metrics.js';
 vi.mock('../services/telemetry/store-client.js', () => ({ telemetryStoreConfigured: vi.fn(async () => false) }));
 
@@ -26,10 +30,6 @@ vi.mock('../db/queries/aliases.js', () => ({
   autoAliasesTableExists: vi.fn(),
 }));
 
-vi.mock('../db/queries/queue.js', () => ({
-  getQueueStats: vi.fn(),
-  queueTableExists: vi.fn(),
-}));
 
 vi.mock('../db/queries/admins.js', () => ({
   countActiveAdmins: vi.fn(),
@@ -61,6 +61,7 @@ vi.mock('../db/queries/forensic.js', () => ({
 
 vi.mock('../services/robin-api.js', () => ({
   checkRobinHealth: vi.fn(),
+  getQueueInfo: vi.fn(),
 }));
 
 vi.mock('../services/metrics-poller.js', () => ({
@@ -110,7 +111,6 @@ vi.mock('../logger.js', () => ({
 const mockUsersTableExists = vi.mocked(usersQueries.tableExists);
 const mockAliasesTableExists = vi.mocked(aliasesQueries.aliasesTableExists);
 const mockAutoAliasesTableExists = vi.mocked(aliasesQueries.autoAliasesTableExists);
-const mockQueueTableExists = vi.mocked(queueQueries.queueTableExists);
 const mockGetConfig = vi.mocked(configQueries.getConfig);
 const mockGetConfigValue = vi.mocked(configQueries.getConfigValue);
 const mockSetConfigValue = vi.mocked(configQueries.setConfigValue);
@@ -151,7 +151,6 @@ beforeEach(() => {
   mockUsersTableExists.mockResolvedValue(true as never);
   mockAliasesTableExists.mockResolvedValue(true as never);
   mockAutoAliasesTableExists.mockResolvedValue(true as never);
-  mockQueueTableExists.mockResolvedValue(true as never);
   mockRobinConfigTableHasSchema.mockResolvedValue(true as never);
   mockGetConfig.mockResolvedValue({
     mailboxesEnabled: true,
@@ -227,7 +226,9 @@ describe('dashboard features route', () => {
   });
 
   it('gates Robin from service presence while leaving queue and config as separate flags', async () => {
-    mockQueueTableExists.mockResolvedValue(false as never);
+    // The queue needs only the Robin API, which this deployment turned off.
+    appConfig.robin.enabled = false;
+    onTestFinished(() => { appConfig.robin.enabled = true; });
     mockRobinConfigTableHasSchema.mockResolvedValue(false as never);
     mockGetFleetServiceCount.mockResolvedValue({
       total: 1,
@@ -345,6 +346,27 @@ describe('dashboard features route', () => {
       telemetryStoreConfigured: false,
     });
     expect(mockGetFleetServiceCount).not.toHaveBeenCalled();
+  });
+});
+
+describe('dashboard stats route', () => {
+  it("counts the Robin queue by state and names the counted Robin's queue node", async () => {
+    for (const read of [dmarcQueries.getDmarcStats, tlsrptQueries.getTlsrptStats, forensicQueries.getForensicStats]) {
+      vi.mocked(read).mockResolvedValue({} as never);
+    }
+    vi.mocked(metricsPoller.getLiveRobinMetrics).mockResolvedValue(null);
+    vi.mocked(metricsPoller.getRobinMetricsHistory).mockResolvedValue([]);
+    vi.mocked(robinApi.getQueueInfo).mockResolvedValue({
+      nodeId: 'mta-9', backend: 'PostgreSQL', claimTimeoutSeconds: 300,
+      counts: { ready: 4, claimed: 1, dead: 2, active: 5 }, oldestReadyAtEpochSeconds: null, oldestClaimedUntilEpochSeconds: null,
+    });
+
+    const response = await fetch(baseUrl);
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.queue).toEqual({
+      total: 7, byState: { READY: 4, CLAIMED: 1, DEAD: 2 }, nodeId: 'mta-9',
+    });
   });
 });
 

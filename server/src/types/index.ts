@@ -43,22 +43,6 @@ export interface Alias {
   destination: string;
 }
 
-// Queue item
-export interface QueueItem {
-  id: number;
-  queueUid: string;
-  state: string;
-  nextAttemptAt: number;
-  claimedUntil: number;
-  claimOwner: string | null;
-  createdEpoch: number;
-  updatedEpoch: number;
-  retryCount: number;
-  protocol: string | null;
-  sessionUid: string | null;
-  lastError: string | null;
-}
-
 // Audit log entry
 export interface AuditLogEntry {
   id: number;

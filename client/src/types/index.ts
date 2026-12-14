@@ -52,20 +52,91 @@ export interface Alias {
   destination: string;
 }
 
-// Queue item
+// Queue item, as Robin lists it. Times are in seconds since the epoch.
 export interface QueueItem {
-  id: number;
-  queueUid: string;
+  uid: string;
   state: string;
-  nextAttemptAt: number;
-  claimedUntil: number;
+  /** The node holding the message files; null for a row no node owns. */
+  ownerNode: string | null;
   claimOwner: string | null;
-  createdEpoch: number;
-  updatedEpoch: number;
+  claimedUntilEpochSeconds: number;
+  nextAttemptAtEpochSeconds: number;
+  createdAtEpochSeconds: number;
+  updatedAtEpochSeconds: number;
   retryCount: number;
   protocol: string | null;
   sessionUid: string | null;
   lastError: string | null;
+}
+
+export interface QueueStateCounts {
+  ready: number;
+  claimed: number;
+  dead: number;
+  active: number;
+}
+
+// A Robin service and the queue node it runs.
+export interface QueueNode {
+  serviceId: string;
+  name: string;
+  reachable: boolean;
+  error?: string;
+  nodeId: string | null;
+  backend: string | null;
+  counts: QueueStateCounts | null;
+}
+
+export interface QueueNodeRows {
+  ready: number;
+  claimed: number;
+  dead: number;
+}
+
+/** One Robin service's queue rows by owner node, from its metrics. */
+export interface QueueRowsReport {
+  /** Rows no node owns are under "none". Also names nodes that no longer run. */
+  rows: Record<string, QueueNodeRows>;
+  observedAt: string;
+  serviceId: string;
+}
+
+export interface QueueNodes {
+  services: QueueNode[];
+  /**
+   * Each service's latest queue rows by owner node, newest first; null when they could
+   * not be read. Robins sharing a queue each report all of it; Robins on separate queues
+   * report only their own.
+   */
+  owners: QueueRowsReport[] | null;
+}
+
+export interface QueueDeleteResult {
+  deletedCount: number;
+  /** Items a worker is delivering, left in the queue; missing from Robin versions before it reported them. */
+  notReady?: string[];
+}
+
+export interface QueueBounceResult {
+  bouncedCount: number;
+  notReady: string[];
+  notNotified: string[];
+  /** Items bounced by the service running their owner node, counted by service. */
+  forwarded: Record<string, number>;
+  notForwarded: Array<{ uid: string; nodeId: string; reason: string }>;
+}
+
+export interface QueueAdoptResult {
+  nodeId: string;
+  fromNode: string | null;
+  unowned: boolean;
+  dryRun: boolean;
+  adoptedCount: number;
+  adopted: string[];
+  /** Rows left where they are because their message files are not on this node. */
+  missingFiles: string[];
+  /** Rows being delivered; adopt them once they are released. */
+  notReady: string[];
 }
 
 // Audit log entry
@@ -108,11 +179,13 @@ export interface DashboardStats {
   aliases: number;
   autoAliases: number;
   admins: number;
+  /** Counts by Robin state (READY, CLAIMED, DEAD); null when Robin did not answer. */
   queue: {
     total: number;
     byState: Record<string, number>;
-    byProtocol: Record<string, number>;
-  };
+    /** The queue node of the Robin counted; null when its rows are not owned by nodes. */
+    nodeId?: string | null;
+  } | null;
   robinConnected: boolean;
   dmarc: {
     totalReports: number;
@@ -1869,6 +1942,8 @@ export interface MetricsStats {
 export interface RobinFleetMetrics {
   serviceId: string | null;
   serviceType: 'robin';
+  /** Queue rows by owner node, from Robin's robin_queue_rows; "none" holds rows no node owns. */
+  queueRows?: Record<string, QueueNodeRows> | null;
   memoryUsedMB: number;
   memoryMaxMB: number;
   memoryCommittedMB: number;

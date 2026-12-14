@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { initializeSchema } from '../db/schema.js';
 import { closePool, query } from '../db/connection.js';
 import { createFleetService } from '../db/queries/fleet-services.js';
-import { ingestAgentMetrics, ingestPostfixLogLines } from './metrics-poller.js';
+import { getLatestRobinQueueRows, ingestAgentMetrics, ingestPostfixLogLines } from './metrics-poller.js';
+import { updateFleetService } from '../db/queries/fleet-services.js';
 
 const SENT = 'postfix/smtp[1]: 4AB: to=<a@example.test>, relay=mx.example.test, status=sent (250 ok)';
 const DEFERRED = 'postfix/smtp[1]: 4AC: to=<b@example.test>, relay=none, status=deferred (connect timeout)';
@@ -81,5 +82,39 @@ describe.skipIf(process.env.ROLLUP_IT_DB !== '1')('metrics state shared across s
     expect(stored?.rate_email_start).toBeLessThan(65);
     expect(Number(stored?.process_cpu_time_ns)).toBe(31_000_000_000);
     expect((snapshot as { processCpuUsage: number }).processCpuUsage).toBeCloseTo(0.25, 1);
+  });
+
+  it("keeps a Robin sample's queue rows by owner and reads back each enabled service's newest", async () => {
+    const older = await createFleetService({ serviceId: `robin-rows-a-${suffix}`, serviceType: 'robin', name: 'Rows A' });
+    const newer = await createFleetService({ serviceId: `robin-rows-b-${suffix}`, serviceType: 'robin', name: 'Rows B' });
+    created.push(older.id, newer.id);
+    const rows = (ready: number) => [
+      `robin_queue_rows{node="mta-1",state="ready"} ${ready}`,
+      'robin_queue_rows{node="mta-1",state="dead"} 1',
+      'robin_queue_rows{node="none",state="ready"} 2',
+    ].join('\n');
+
+    const age = (id: number) => query(
+      'UPDATE robin_metrics_history SET timestamp = timestamp - interval \'1 minute\' WHERE fleet_service_id = $1', [id]);
+    await ingestAgentMetrics({ id: older.id, serviceId: older.serviceId, serviceType: 'robin' }, { prometheus: rows(3) });
+    await age(older.id);
+    await ingestAgentMetrics({ id: older.id, serviceId: older.serviceId, serviceType: 'robin' }, { prometheus: rows(5) });
+    await age(older.id);
+    await ingestAgentMetrics({ id: newer.id, serviceId: newer.serviceId, serviceType: 'robin' }, { prometheus: rows(7) });
+    const ours = async () => (await getLatestRobinQueueRows())
+      .filter((report) => report.serviceId === older.serviceId || report.serviceId === newer.serviceId);
+
+    await expect(ours()).resolves.toMatchObject([
+      { serviceId: newer.serviceId, rows: { 'mta-1': { ready: 7, claimed: 0, dead: 1 }, none: { ready: 2, claimed: 0, dead: 0 } } },
+      { serviceId: older.serviceId, rows: { 'mta-1': { ready: 5, claimed: 0, dead: 1 } } },
+    ]);
+
+    // A disabled service's report no longer counts.
+    await updateFleetService(newer.serviceId, { enabled: false });
+    await expect(ours()).resolves.toMatchObject([{ serviceId: older.serviceId }]);
+
+    // Nor does a report older than ten minutes.
+    await query('UPDATE robin_metrics_history SET timestamp = timestamp - interval \'11 minutes\' WHERE fleet_service_id = $1', [older.id]);
+    await expect(ours()).resolves.toEqual([]);
   });
 });

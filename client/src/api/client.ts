@@ -43,6 +43,10 @@ import type {
   MailUser,
   Alias,
   QueueItem,
+  QueueNodes,
+  QueueBounceResult,
+  QueueDeleteResult,
+  QueueAdoptResult,
    AuditLogEntry,
    AdminModule,
    ClamavFleetMetrics,
@@ -241,6 +245,8 @@ import type { DmarcSortKey, ForensicSortKey, SortDirection, TlsrptSortKey } from
 // up with `/admin/api` rather than `/admin//api`.
 const API_BASE = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api`;
 const REQUEST_TIMEOUT_MS = 30_000;
+// The server gives a change to Robin's queue five minutes, as it works item by item.
+const QUEUE_CHANGE_TIMEOUT_MS = 5.5 * 60_000;
 let csrfToken: string | null = null;
 
 /**
@@ -263,6 +269,7 @@ class ApiError extends Error {
  * 
  * @param endpoint - API endpoint path (e.g., '/users')
  * @param options - Fetch options (method, body, headers)
+ * @param timeoutMs - How long to wait for the response
  * @returns Parsed JSON response
  * @throws ApiError if response is not ok or success is false
  * 
@@ -270,7 +277,8 @@ class ApiError extends Error {
  */
 async function request<T>(
   endpoint: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(method);
@@ -305,7 +313,7 @@ async function request<T>(
   }
 
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   const abortFromCaller = () => controller.abort();
   options.signal?.addEventListener('abort', abortFromCaller, { once: true });
 
@@ -1151,49 +1159,67 @@ export const aliasesApi = {
 };
 
 // Queue API
+// Every queue request goes through one Robin service: the chosen one, or the
+// configured default. A shared queue lists every node's items through any of them.
+function queuePath(path: string, serviceId?: string): string {
+  const params = new URLSearchParams();
+  if (serviceId) params.set('serviceId', serviceId);
+  return withQueryString(`/queue${path}`, params);
+}
+
 export const queueApi = {
-  // The Robin queue is one shared table every Robin instance claims from, so
-  // listing isn't per service; only actions go through a chosen instance.
-  list: (page = 1, limit = 50, filters?: { state?: string; protocol?: string; search?: string }) => {
+  list: (page = 1, limit = 50, filters?: { state?: string; protocol?: string; search?: string }, serviceId?: string) => {
     const params = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (filters?.state) params.set('state', filters.state);
     if (filters?.protocol) params.set('protocol', filters.protocol);
     if (filters?.search) params.set('search', filters.search);
+    if (serviceId) params.set('serviceId', serviceId);
     return request<PaginatedResponse<QueueItem>>(`/queue?${params}`);
   },
 
-  get: (uid: string) =>
-    request<ApiResponse<QueueItem>>(`/queue/${uid}`),
+  get: (uid: string, serviceId?: string) =>
+    request<ApiResponse<QueueItem>>(queuePath(`/${encodeURIComponent(uid)}`, serviceId)),
 
-  getStats: () =>
-    request<ApiResponse<{ total: number; byState: Record<string, number>; byProtocol: Record<string, number> }>>('/queue/stats'),
+  getStats: (serviceId?: string) =>
+    request<ApiResponse<{ total: number; byState: Record<string, number>; nodeId: string | null; backend: string }>>(
+      queuePath('/stats', serviceId)),
+
+  nodes: () =>
+    request<ApiResponse<QueueNodes>>('/queue/nodes'),
+
+  /** Give the service another node's rows ({ fromNode }), or the rows no node owns ({ unowned: true }). */
+  adopt: (serviceId: string, from: { fromNode: string } | { unowned: true }, dryRun: boolean) =>
+    request<ApiResponse<QueueAdoptResult>>(queuePath('/adopt', serviceId), {
+      method: 'POST',
+      body: JSON.stringify({ ...from, dryRun }),
+    }, QUEUE_CHANGE_TIMEOUT_MS),
 
   retry: (uid: string, serviceId?: string) =>
-    request<ApiResponse>(`/queue/${uid}/retry${serviceId ? `?serviceId=${serviceId}` : ''}`, { method: 'POST' }),
+    request<ApiResponse>(queuePath(`/${encodeURIComponent(uid)}/retry`, serviceId), { method: 'POST' }, QUEUE_CHANGE_TIMEOUT_MS),
 
   delete: (uid: string, serviceId?: string) =>
-    request<ApiResponse>(`/queue/${uid}${serviceId ? `?serviceId=${serviceId}` : ''}`, { method: 'DELETE' }),
+    request<ApiResponse<QueueDeleteResult>>(queuePath(`/${encodeURIComponent(uid)}`, serviceId), { method: 'DELETE' }, QUEUE_CHANGE_TIMEOUT_MS),
 
   bounce: (uid: string, serviceId?: string) =>
-    request<ApiResponse>(`/queue/${uid}/bounce${serviceId ? `?serviceId=${serviceId}` : ''}`, { method: 'POST' }),
+    request<ApiResponse<QueueBounceResult>>(queuePath(`/${encodeURIComponent(uid)}/bounce`, serviceId), { method: 'POST' }, QUEUE_CHANGE_TIMEOUT_MS),
 
   bulkRetry: (uids: string[], serviceId?: string) =>
-    request<ApiResponse>(`/queue/bulk/retry${serviceId ? `?serviceId=${serviceId}` : ''}`, {
+    request<ApiResponse>(queuePath('/bulk/retry', serviceId), {
       method: 'POST',
       body: JSON.stringify({ uids }),
-    }),
+    }, QUEUE_CHANGE_TIMEOUT_MS),
 
   bulkDelete: (uids: string[], serviceId?: string) =>
-    request<ApiResponse>(`/queue/bulk/delete${serviceId ? `?serviceId=${serviceId}` : ''}`, {
+    request<ApiResponse<QueueDeleteResult>>(queuePath('/bulk/delete', serviceId), {
       method: 'POST',
       body: JSON.stringify({ uids }),
-    }),
+    }, QUEUE_CHANGE_TIMEOUT_MS),
 
   bulkBounce: (uids: string[], serviceId?: string) =>
-    request<ApiResponse>(`/queue/bulk/bounce${serviceId ? `?serviceId=${serviceId}` : ''}`, {
+    request<ApiResponse<QueueBounceResult>>(queuePath('/bulk/bounce', serviceId), {
       method: 'POST',
       body: JSON.stringify({ uids }),
-    }),
+    }, QUEUE_CHANGE_TIMEOUT_MS),
 };
 
 // Audit API

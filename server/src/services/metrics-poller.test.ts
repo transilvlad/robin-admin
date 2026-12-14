@@ -67,6 +67,7 @@ function buildRobinHistoryRow() {
     rate_email_start: '4.5',
     rate_email_success: '4.2',
     rate_rejections: '0.3',
+    queue_rows: { 'mta-1': { ready: 2, claimed: 1, dead: 0 } },
   };
 }
 
@@ -188,6 +189,7 @@ describe('metrics-poller', () => {
         rateEmailStart: 4.5,
         rateEmailSuccess: 4.2,
         rateRejections: 0.3,
+        queueRows: { 'mta-1': { ready: 2, claimed: 1, dead: 0 } },
       }),
     ]);
 
@@ -369,6 +371,28 @@ describe('buildRobinSnapshotFromRaw (agent mode)', () => {
       'robin_email_receipt_exception_total{exception_type="SmtpException"} 64.0',
     ].join('\n');
     expect(buildRobinSnapshotFromRaw('robin1', prom).emailReceiptException).toBe(1597);
+  });
+
+  it('reads the queue rows by owner node and state', () => {
+    const prom = [
+      '# TYPE robin_queue_rows gauge',
+      'robin_queue_rows{node="mta-1",state="ready"} 12.0',
+      'robin_queue_rows{node="mta-1",state="claimed"} 3.0',
+      'robin_queue_rows{node="mta-1",state="dead"} 0.0',
+      'robin_queue_rows{node="none",state="ready"} 4.0',
+      'robin_queue_rows{node="mta \\"2\\"",state="dead"} 1.0',
+      'robin_queue_rows{node="mta-1",state="unknown"} 9.0',
+      'robin_queue_rows_other{node="mta-1",state="ready"} 9.0',
+    ].join('\n');
+    expect(buildRobinSnapshotFromRaw('robin1', prom).queueRows).toEqual({
+      'mta-1': { ready: 12, claimed: 3, dead: 0 },
+      none: { ready: 4, claimed: 0, dead: 0 },
+      'mta "2"': { ready: 0, claimed: 0, dead: 1 },
+    });
+  });
+
+  it('has no queue rows when Robin reports none', () => {
+    expect(buildRobinSnapshotFromRaw('robin1', 'email_receipt_start 42\n').queueRows).toBeNull();
   });
 });
 

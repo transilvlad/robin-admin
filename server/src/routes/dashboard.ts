@@ -5,13 +5,13 @@
 import { Router, Request, Response } from 'express';
 import { countUsers, tableExists as usersTableExists } from '../db/queries/users.js';
 import { countAliases, countAutoAliases, aliasesTableExists, autoAliasesTableExists } from '../db/queries/aliases.js';
-import { getQueueStats, queueTableExists } from '../db/queries/queue.js';
 import { countActiveAdmins } from '../db/queries/admins.js';
 import { getConfig, getConfigValue, setConfigValue, SETUP_GUIDE_PENDING_KEY } from '../db/queries/config.js';
 import { getDmarcStats } from '../db/queries/dmarc.js';
 import { getTlsrptStats } from '../db/queries/tlsrpt.js';
 import { getForensicStats } from '../db/queries/forensic.js';
-import { checkRobinHealth } from '../services/robin-api.js';
+import { checkRobinHealth, getQueueInfo } from '../services/robin-api.js';
+import { config as appConfig } from '../config.js';
 import {
   getClamavMetricsHistory,
   getDovecotMetricsHistory, getCyrusMetricsHistory,
@@ -41,6 +41,7 @@ import {
   type RspamdMetricsHistoryRow,
   type RspamdMetricsSnapshot,
   POLL_CONCURRENCY,
+  QUEUE_ROWS_FRESH_MS,
 } from '../services/metrics-poller.js';
 import { mapWithConcurrency } from '../services/concurrency.js';
 import type { ClamavLiveMetrics } from '../services/clamav.js';
@@ -501,9 +502,11 @@ function buildMariadbDashboardMetrics(metrics: MariadbLiveMetrics, activity24h =
   };
 }
 
-function buildRobinDashboardMetrics(metrics: RobinMetricsSnapshot, activity24h = calculateRobinActivity24h([])) {
+export function buildRobinDashboardMetrics(metrics: RobinMetricsSnapshot, activity24h = calculateRobinActivity24h([])) {
   return {
     serviceId: metrics.serviceId,
+    // Robin counts its queue during housekeeping; older counts may name rows long gone.
+    queueRows: Date.now() - new Date(metrics.timestamp).getTime() < QUEUE_ROWS_FRESH_MS ? metrics.queueRows ?? null : null,
     serviceType: metrics.serviceType,
     memoryUsedMB: Math.round(metrics.jvmMemoryUsed / 1048576),
     memoryMaxMB: Math.round(metrics.jvmMemoryMax / 1048576),
@@ -963,6 +966,9 @@ function buildMariadbFleetDashboardService(
  * Get available features based on existing tables.
  * This endpoint doesn't require authentication so the UI can adapt before login.
  */
+// The dashboard shows without queue counts rather than wait for a slow Robin.
+const DASHBOARD_QUEUE_TIMEOUT_MS = 5_000;
+
 const EMPTY_FLEET_COUNTS = {
   total: 0,
   enabled: 0,
@@ -979,6 +985,22 @@ const EMPTY_FLEET_COUNTS = {
   },
 };
 
+/** Queue counts by state from Robin, or null when it does not answer in time. */
+async function dashboardQueueCounts(
+  serviceId?: string,
+): Promise<{ total: number; byState: Record<string, number>; nodeId: string | null } | null> {
+  try {
+    const { counts, nodeId } = await getQueueInfo(serviceId, AbortSignal.timeout(DASHBOARD_QUEUE_TIMEOUT_MS));
+    return {
+      total: counts.ready + counts.claimed + counts.dead,
+      byState: { READY: counts.ready, CLAIMED: counts.claimed, DEAD: counts.dead },
+      nodeId: nodeId ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 router.get('/features', async (req: Request, res: Response) => {
   try {
     const authenticated = Boolean(getCurrentAdmin(req));
@@ -986,7 +1008,6 @@ router.get('/features', async (req: Request, res: Response) => {
       hasUsers,
       hasAliases,
       hasAutoAliases,
-      hasQueue,
       hasRobinConfig,
       config,
       fleetCounts,
@@ -994,7 +1015,6 @@ router.get('/features', async (req: Request, res: Response) => {
       usersTableExists(),
       aliasesTableExists(),
       autoAliasesTableExists(),
-      queueTableExists(),
       robinConfigTableHasSchema(),
       getConfig(),
       authenticated ? getFleetServiceCount().catch(() => EMPTY_FLEET_COUNTS) : Promise.resolve(EMPTY_FLEET_COUNTS),
@@ -1007,7 +1027,7 @@ router.get('/features', async (req: Request, res: Response) => {
         aliases: hasAliases,
         autoAliases: hasAutoAliases,
         mailboxes: config.mailboxesEnabled,
-        queue: hasQueue,
+        queue: appConfig.robin.enabled !== false,
         dmarc: config.reportingIntegrationEnabled,
         reporting: config.reportingIntegrationEnabled,
         robin: fleetCounts.byType.robin.enabled > 0,
@@ -1067,11 +1087,10 @@ router.get('/', async (req: Request, res: Response) => {
   try {
     const { serviceType, serviceId } = parseDashboardMetricsScope(req);
 
-    const [hasUsers, hasAliases, hasAutoAliases, hasQueue, hasRobinConfig, config] = await Promise.all([
+    const [hasUsers, hasAliases, hasAutoAliases, hasRobinConfig, config] = await Promise.all([
       usersTableExists(),
       aliasesTableExists(),
       autoAliasesTableExists(),
-      queueTableExists(),
       robinConfigTableHasSchema(),
       getConfig(),
     ]);
@@ -1136,8 +1155,8 @@ router.get('/', async (req: Request, res: Response) => {
       config.mailboxesEnabled && hasAliases ? countAliases() : Promise.resolve(0),
       config.mailboxesEnabled && hasAutoAliases ? countAutoAliases() : Promise.resolve(0),
       countActiveAdmins(),
-      hasQueue ? getQueueStats() : Promise.resolve({ total: 0, pending: 0, failed: 0 }),
-      checkRobinHealth(),
+      appConfig.robin.enabled !== false ? dashboardQueueCounts(serviceType === 'robin' ? serviceId ?? undefined : undefined) : Promise.resolve(null),
+      checkRobinHealth(undefined, AbortSignal.timeout(DASHBOARD_QUEUE_TIMEOUT_MS)),
       getDmarcStats().catch(() => ({ totalReports: 0, totalMessages: 0, errorMessages: 0, recentReports: 0, last30Days: 0 })),
       getTlsrptStats().catch(() => ({ totalReports: 0, last24Hours: 0, last30Days: 0, totalSuccess: 0, totalFailure: 0, topFailureTypes: [] })),
       getForensicStats().catch(() => ({ totalReports: 0, last24Hours: 0, last30Days: 0, byFeedbackType: [], byAuthFailure: [], topDomains: [], topSourceIps: [] })),

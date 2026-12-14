@@ -94,6 +94,9 @@ View a chronological log of administrative actions.
 | `alias.delete` | Alias deleted |
 | `queue.retry` | Queue item retried |
 | `queue.delete` | Queue item deleted |
+| `queue.bounce` | Queue item bounced |
+| `queue.bulk_retry`, `queue.bulk_delete`, `queue.bulk_bounce` | Queue items retried, deleted or bounced together |
+| `queue.adopt` | Queue rows given to another node |
 | `fleet_service.create` | Fleet service registered |
 | `fleet_service.update` | Fleet service changed, enabled or disabled |
 | `fleet_service.delete` | Fleet service removed |

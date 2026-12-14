@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateRobinActivity24h, sumDelta } from './dashboard.js';
+import { buildRobinDashboardMetrics, calculateRobinActivity24h, sumDelta } from './dashboard.js';
 import type { RobinMetricsHistoryRow } from '../services/metrics-poller.js';
 
 function makeRow(overrides: Partial<RobinMetricsHistoryRow>): RobinMetricsHistoryRow {
@@ -98,5 +98,15 @@ describe('calculateRobinActivity24h', () => {
     // 400 delivered before the restart (500 -> 900) plus 50 after (0 -> 50).
     // The old (last - first) approach returned max(0, 50 - 500) = 0 here.
     expect(activity.delivered).toBe(450);
+  });
+});
+
+describe('buildRobinDashboardMetrics', () => {
+  it('shows queue rows by node only from a recent sample', () => {
+    const queueRows = { 'mta-1': { ready: 2, claimed: 1, dead: 0 } };
+    const recent = makeRow({ queueRows, timestamp: new Date(Date.now() - 60_000) });
+    const old = makeRow({ queueRows, timestamp: new Date(Date.now() - 5 * 3600_000) });
+    expect(buildRobinDashboardMetrics(recent as never).queueRows).toEqual(queueRows);
+    expect(buildRobinDashboardMetrics(old as never).queueRows).toBeNull();
   });
 });
