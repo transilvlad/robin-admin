@@ -191,6 +191,9 @@ interface QueueTableProps {
 }
 
 function QueueTable({ group, rows, titled, isAdmin, onAdopt }: QueueTableProps) {
+  // On a queue other nodes own rows of, a Robin without a node ID queues rows no node
+  // owns, which any node may claim though their message files are only on it.
+  const unnamed = group.queueId ? group.data.services.filter((service) => !service.nodeId) : [];
   return (
     <div className="mt-3">
       {titled && (
@@ -254,6 +257,13 @@ function QueueTable({ group, rows, titled, isAdmin, onAdopt }: QueueTableProps) 
           </tbody>
         </table>
       </div>
+      {unnamed.map((service) => (
+        <p key={service.serviceId} className="mt-2 text-xs text-amber-700 dark:text-amber-400">
+          {service.name} has no queue node ID, though other nodes share its queue: the rows it queues have no owner, so
+          other nodes may claim them while their message files are only on it. Set queue.nodeId on {service.name} and
+          restart it, then adopt the rows no node owns into it.
+        </p>
+      ))}
     </div>
   );
 }

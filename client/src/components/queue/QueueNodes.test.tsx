@@ -274,4 +274,26 @@ describe('QueueNodes', () => {
     expect(within(row('No owner')).getByText('1')).toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument();
   });
+
+  it('warns about a Robin without a node ID on a queue other nodes share, and only there', async () => {
+    nodes.mockResolvedValue({ data: twoClusters });
+    render(<QueueNodes refreshKey={1} onChanged={vi.fn()} />);
+
+    await screen.findByText('mta-a1');
+    expect(screen.getByText(/^Robin a0 has no queue node ID, though other nodes share its queue/))
+      .toHaveTextContent('Set queue.nodeId on Robin a0 and restart it, then adopt the rows no node owns into it.');
+    expect(screen.getByText(/^Robin b0 has no queue node ID/)).toBeInTheDocument();
+    expect(screen.queryByText(/Robin m1 has no queue node ID/)).not.toBeInTheDocument();
+  });
+
+  it('does not warn about Robins that report no queue ID, as their queues cannot be told apart', async () => {
+    nodes.mockResolvedValue({
+      data: data([service('east', 'mta-1'), service('solo', null)], { 'mta-1': { ready: 2, claimed: 0, dead: 0 } }),
+    });
+    render(<QueueNodes refreshKey={1} onChanged={vi.fn()} />);
+
+    await screen.findByText('mta-1');
+    expect(within(row('No node ID')).getByText('Robin solo')).toBeInTheDocument();
+    expect(screen.queryByText(/has no queue node ID/)).not.toBeInTheDocument();
+  });
 });

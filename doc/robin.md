@@ -69,6 +69,11 @@ between nodes of one queue. A queue no node has an ID on, such as a Robin's own 
 queue, is not listed. Robins too old to report a queue ID are listed together, as one
 queue.
 
+A Robin without a `queue.nodeId` on a queue other nodes share is flagged: the rows it
+queues have no owner, so other nodes may claim them while their message files are only
+on it. Set its `queue.nodeId` and restart it, then **Adopt** the rows no node owns into
+it.
+
 Administrators can move rows between nodes, as described in Robin's queue
 documentation. Each move first asks the receiving node what it would take, without
 changing anything, and is recorded in the audit log as `queue.adopt`.
