@@ -53,7 +53,7 @@ When Telemetry is on, a card counts the hosts that sent metrics in the last seve
 
 ## Intentional product choices
 
-- The Robin card counts the queue by state, from Robin's queue information, and the rows each node owns, from the `robin_queue_rows` metric. Every node sharing a queue reports the whole queue, so the card shows one report rather than a sum: one that names the counted Robin's node, as Robins on separate queues report only their own.
+- The Robin card counts the queue by state, from Robin's queue information, and the rows each node owns, from the `robin_queue_rows` metric. Every node sharing a queue reports the whole queue, so the card shows one report rather than a sum: one of the counted Robin's queue, by the queue ID Robin reports in `robin_queue_info`, as Robins on separate queues report only their own. With Robins too old to report a queue ID, it shows one that names the counted Robin's node.
 - Queue items and actions belong on the **Queue** page.
 - The page stays focused on current fleet health rather than duplicating queue detail.
 

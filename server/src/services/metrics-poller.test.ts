@@ -68,6 +68,7 @@ function buildRobinHistoryRow() {
     rate_email_success: '4.2',
     rate_rejections: '0.3',
     queue_rows: { 'mta-1': { ready: 2, claimed: 1, dead: 0 } },
+    queue_id: 'queue-a',
   };
 }
 
@@ -190,6 +191,7 @@ describe('metrics-poller', () => {
         rateEmailSuccess: 4.2,
         rateRejections: 0.3,
         queueRows: { 'mta-1': { ready: 2, claimed: 1, dead: 0 } },
+        queueId: 'queue-a',
       }),
     ]);
 
@@ -393,6 +395,16 @@ describe('buildRobinSnapshotFromRaw (agent mode)', () => {
 
   it('has no queue rows when Robin reports none', () => {
     expect(buildRobinSnapshotFromRaw('robin1', 'email_receipt_start 42\n').queueRows).toBeNull();
+  });
+
+  it('reads the ID of the queue Robin uses', () => {
+    const prom = [
+      '# HELP robin_queue_info Queue this node uses, tagged with its ID; nodes sharing a queue report the same ID',
+      '# TYPE robin_queue_info gauge',
+      'robin_queue_info{queue="5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70"} 1.0',
+    ].join('\n');
+    expect(buildRobinSnapshotFromRaw('robin1', prom).queueId).toBe('5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70');
+    expect(buildRobinSnapshotFromRaw('robin1', 'email_receipt_start 42\n').queueId).toBeNull();
   });
 });
 

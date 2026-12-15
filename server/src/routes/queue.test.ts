@@ -75,20 +75,21 @@ const robinServices = [
   { serviceId: 'robin-west', name: 'Robin west' },
 ] as FleetService[];
 
-function info(nodeId: string | null): robinApi.RobinQueueInfo {
+function info(nodeId: string | null, queueId?: string): robinApi.RobinQueueInfo {
   return {
-    nodeId, backend: 'PostgreSQL', claimTimeoutSeconds: 300,
+    nodeId, ...(queueId ? { queueId } : {}), backend: 'PostgreSQL', claimTimeoutSeconds: 300,
     counts: { ready: 4, claimed: 1, dead: 2, active: 5 },
     oldestReadyAtEpochSeconds: null, oldestClaimedUntilEpochSeconds: null,
   };
 }
 
-function nodes(byService: Record<string, string | Error>) {
+// Robins answer without a queue ID unless given one, as Robins did before queue IDs.
+function nodes(byService: Record<string, string | Error>, queues: Record<string, string> = {}) {
   vi.mocked(getEnabledFleetServices).mockResolvedValue(robinServices);
   vi.mocked(robinApi.getQueueInfo).mockImplementation(async (serviceId) => {
     const node = byService[serviceId ?? 'default'];
     if (node instanceof Error) throw node;
-    return info(node ?? null);
+    return info(node ?? null, queues[serviceId ?? 'default']);
   });
 }
 
@@ -204,6 +205,20 @@ describe('queue routes', () => {
     });
   });
 
+  it("sends a bounce to the owner node on the bouncing service's queue, where another queue names its nodes alike", async () => {
+    nodes({ 'robin-east': 'mta-1', 'robin-west': 'mta-2', 'robin-north': 'mta-2' },
+      { 'robin-east': 'queue-a', 'robin-west': 'queue-b', 'robin-north': 'queue-a' });
+    vi.mocked(getEnabledFleetServices).mockResolvedValue([...robinServices, { serviceId: 'robin-north', name: 'Robin north' } as FleetService]);
+    vi.mocked(robinApi.bounceQueueItems)
+      .mockResolvedValueOnce(bounced(0, { a: 'mta-2' }))
+      .mockResolvedValueOnce(bounced(1));
+
+    const response = await post('/bulk/bounce?serviceId=robin-east', { uids: ['a'] });
+
+    expect(robinApi.bounceQueueItems).toHaveBeenNthCalledWith(2, ['a'], 'robin-north', expect.any(AbortSignal));
+    expect((await response.json()).data.forwarded).toEqual({ 'robin-north': 1 });
+  });
+
   it('asks the services for their nodes once for a bounce owned by several nodes no service runs', async () => {
     nodes({ 'robin-east': 'mta-1', 'robin-west': 'mta-2' });
     vi.mocked(robinApi.bounceQueueItems).mockResolvedValueOnce(bounced(0, { a: 'mta-7', b: 'mta-8', c: 'mta-9' }));
@@ -255,13 +270,28 @@ describe('queue routes', () => {
 
     expect(data).toEqual({
       services: [
-        { serviceId: 'robin-east', name: 'Robin east', reachable: true, nodeId: 'mta-1', backend: 'PostgreSQL',
+        { serviceId: 'robin-east', name: 'Robin east', reachable: true, nodeId: 'mta-1', queueId: null, backend: 'PostgreSQL',
           counts: { ready: 4, claimed: 1, dead: 2, active: 5 } },
         { serviceId: 'robin-west', name: 'Robin west', reachable: false, error: 'Robin MTA API is unavailable',
-          nodeId: null, backend: null, counts: null },
+          nodeId: null, queueId: null, backend: null, counts: null },
       ],
       owners,
     });
+  });
+
+  it('lists the queue each service uses, and the one a stopped service last used', async () => {
+    nodes({ 'robin-east': 'mta-1', 'robin-west': 'mta-2' }, { 'robin-east': 'queue-a', 'robin-west': 'queue-b' });
+    await fetch(`${baseUrl}/nodes`);
+    nodes({ 'robin-east': 'mta-1', 'robin-west': new robinApi.RobinApiUnavailableError(new Error('down')) }, { 'robin-east': 'queue-a' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + NODE_LIST_FRESH_MS);
+    onTestFinished(() => clock.mockRestore());
+
+    const { data } = await (await fetch(`${baseUrl}/nodes`)).json();
+
+    expect(data.services).toMatchObject([
+      { serviceId: 'robin-east', reachable: true, queueId: 'queue-a' },
+      { serviceId: 'robin-west', reachable: false, nodeId: 'mta-2', queueId: 'queue-b' },
+    ]);
   });
 
   it('asks the services once for pages listing the nodes together or within seconds of each other', async () => {

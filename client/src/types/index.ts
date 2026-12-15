@@ -83,6 +83,8 @@ export interface QueueNode {
   reachable: boolean;
   error?: string;
   nodeId: string | null;
+  /** The same on every node sharing a queue; null when the Robin reports none. */
+  queueId: string | null;
   backend: string | null;
   counts: QueueStateCounts | null;
 }
@@ -97,6 +99,8 @@ export interface QueueNodeRows {
 export interface QueueRowsReport {
   /** Rows no node owns are under "none". Also names nodes that no longer run. */
   rows: Record<string, QueueNodeRows>;
+  /** The queue the rows are of; null when the Robin reported no queue ID with them. */
+  queueId: string | null;
   observedAt: string;
   serviceId: string;
 }
@@ -105,8 +109,8 @@ export interface QueueNodes {
   services: QueueNode[];
   /**
    * Each service's latest queue rows by owner node, newest first; null when they could
-   * not be read. Robins sharing a queue each report all of it; Robins on separate queues
-   * report only their own.
+   * not be read. Robins sharing a queue each report all of it, with its ID; Robins on
+   * separate queues report only their own.
    */
   owners: QueueRowsReport[] | null;
 }
@@ -185,6 +189,8 @@ export interface DashboardStats {
     byState: Record<string, number>;
     /** The queue node of the Robin counted; null when its rows are not owned by nodes. */
     nodeId?: string | null;
+    /** The queue of the Robin counted; null when it reports none. */
+    queueId?: string | null;
   } | null;
   robinConnected: boolean;
   dmarc: {
@@ -1944,6 +1950,8 @@ export interface RobinFleetMetrics {
   serviceType: 'robin';
   /** Queue rows by owner node, from Robin's robin_queue_rows; "none" holds rows no node owns. */
   queueRows?: Record<string, QueueNodeRows> | null;
+  /** The queue those rows are of, from Robin's robin_queue_info; null when it reports none. */
+  queueId?: string | null;
   memoryUsedMB: number;
   memoryMaxMB: number;
   memoryCommittedMB: number;

@@ -350,14 +350,14 @@ describe('dashboard features route', () => {
 });
 
 describe('dashboard stats route', () => {
-  it("counts the Robin queue by state and names the counted Robin's queue node", async () => {
+  it("counts the Robin queue by state and names the counted Robin's queue node and queue", async () => {
     for (const read of [dmarcQueries.getDmarcStats, tlsrptQueries.getTlsrptStats, forensicQueries.getForensicStats]) {
       vi.mocked(read).mockResolvedValue({} as never);
     }
     vi.mocked(metricsPoller.getLiveRobinMetrics).mockResolvedValue(null);
     vi.mocked(metricsPoller.getRobinMetricsHistory).mockResolvedValue([]);
     vi.mocked(robinApi.getQueueInfo).mockResolvedValue({
-      nodeId: 'mta-9', backend: 'PostgreSQL', claimTimeoutSeconds: 300,
+      nodeId: 'mta-9', queueId: 'queue-a', backend: 'PostgreSQL', claimTimeoutSeconds: 300,
       counts: { ready: 4, claimed: 1, dead: 2, active: 5 }, oldestReadyAtEpochSeconds: null, oldestClaimedUntilEpochSeconds: null,
     });
 
@@ -365,7 +365,7 @@ describe('dashboard stats route', () => {
 
     expect(response.status).toBe(200);
     expect((await response.json()).data.queue).toEqual({
-      total: 7, byState: { READY: 4, CLAIMED: 1, DEAD: 2 }, nodeId: 'mta-9',
+      total: 7, byState: { READY: 4, CLAIMED: 1, DEAD: 2 }, nodeId: 'mta-9', queueId: 'queue-a',
     });
   });
 });

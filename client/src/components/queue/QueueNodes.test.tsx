@@ -20,13 +20,38 @@ vi.mock('../../hooks/useAuth', () => ({ useIsAdmin: () => admin.value }));
 
 const counts = { ready: 0, claimed: 0, dead: 0, active: 0 };
 
-function service(serviceId: string, nodeId: string | null, reachable = true): QueueNode {
-  return { serviceId, name: `Robin ${serviceId}`, reachable, nodeId, backend: reachable ? 'PostgreSQL' : null, counts: reachable ? counts : null };
+// Without a queue ID, as Robins reported before queue IDs.
+function service(serviceId: string, nodeId: string | null, reachable = true, queueId: string | null = null): QueueNode {
+  return {
+    serviceId, name: `Robin ${serviceId}`, reachable, nodeId, queueId,
+    backend: reachable ? 'PostgreSQL' : null, counts: reachable ? counts : null,
+  };
 }
 
 function data(services: QueueNode[], rows: Record<string, { ready: number; claimed: number; dead: number }> | null): QueueNodesData {
-  return { services, owners: rows ? [{ rows, observedAt: '2026-12-14T10:00:00Z', serviceId: services[0].serviceId }] : null };
+  return { services, owners: rows ? [{ rows, queueId: null, observedAt: '2026-12-14T10:00:00Z', serviceId: services[0].serviceId }] : null };
 }
+
+type Rows = Record<string, { ready: number; claimed: number; dead: number }>;
+
+const report = (serviceId: string, queueId: string | null, rows: Rows) => ({ rows, queueId, observedAt: '2026-12-14T10:00:00Z', serviceId });
+
+const QUEUE_A = 'aaaaaaaa-0000-4000-8000-000000000001';
+const QUEUE_B = 'bbbbbbbb-0000-4000-8000-000000000002';
+const QUEUE_M = 'cccccccc-0000-4000-8000-000000000003';
+
+// Two PostgreSQL queues, each with a Robin without a node ID, and a Robin on its own MapDB queue.
+const twoClusters: QueueNodesData = {
+  services: [
+    service('a1', 'mta-a1', true, QUEUE_A), service('a2', 'mta-a2', true, QUEUE_A), service('a0', null, true, QUEUE_A),
+    service('b1', 'mta-b1', true, QUEUE_B), service('b0', null, true, QUEUE_B), service('m1', null, true, QUEUE_M),
+  ],
+  owners: [
+    report('a1', QUEUE_A, { 'mta-a1': { ready: 2, claimed: 0, dead: 0 }, 'mta-a2': { ready: 1, claimed: 0, dead: 0 }, none: { ready: 3, claimed: 0, dead: 0 } }),
+    report('b1', QUEUE_B, { 'mta-b1': { ready: 4, claimed: 0, dead: 0 }, none: { ready: 5, claimed: 0, dead: 0 } }),
+    report('m1', QUEUE_M, { none: { ready: 6, claimed: 0, dead: 0 } }),
+  ],
+};
 
 function adoptResult(adoptedCount: number, extra: Partial<{ missingFiles: string[]; notReady: string[] }> = {}) {
   return {
@@ -80,9 +105,9 @@ describe('QueueNodes', () => {
       data: {
         services: [service('east', 'mta-1'), service('north', 'mta-9'), service('south', 'mta-5')],
         owners: [
-          { rows: { 'mta-9': { ready: 7, claimed: 0, dead: 0 } }, observedAt: '2026-12-14T10:01:00Z', serviceId: 'north' },
+          { rows: { 'mta-9': { ready: 7, claimed: 0, dead: 0 } }, queueId: null, observedAt: '2026-12-14T10:01:00Z', serviceId: 'north' },
           { rows: { 'mta-1': { ready: 5, claimed: 1, dead: 0 }, 'mta-9': { ready: 6, claimed: 0, dead: 0 } },
-            observedAt: '2026-12-14T10:00:00Z', serviceId: 'east' },
+            queueId: null, observedAt: '2026-12-14T10:00:00Z', serviceId: 'east' },
         ],
       },
     });
@@ -100,9 +125,9 @@ describe('QueueNodes', () => {
       data: {
         services: [service('east', 'mta-1'), service('west', 'mta-2')],
         owners: [
-          { rows: { 'mta-1': { ready: 4, claimed: 0, dead: 0 } }, observedAt: '2026-12-14T10:01:00Z', serviceId: 'west' },
+          { rows: { 'mta-1': { ready: 4, claimed: 0, dead: 0 } }, queueId: null, observedAt: '2026-12-14T10:01:00Z', serviceId: 'west' },
           { rows: { 'mta-1': { ready: 4, claimed: 0, dead: 0 }, 'mta-2': { ready: 3, claimed: 0, dead: 0 } },
-            observedAt: '2026-12-14T10:00:00Z', serviceId: 'east' },
+            queueId: null, observedAt: '2026-12-14T10:00:00Z', serviceId: 'east' },
         ],
       },
     });
@@ -202,5 +227,51 @@ describe('QueueNodes', () => {
 
     fireEvent.change(screen.getByLabelText('Receiving node'), { target: { value: 'west' } });
     await waitFor(() => expect(adopt).toHaveBeenLastCalledWith('west', { unowned: true }, true));
+  });
+
+  it('lists each queue apart, with the rows no node owns of each, and leaves out queues without nodes', async () => {
+    nodes.mockResolvedValue({ data: twoClusters });
+    render(<QueueNodes refreshKey={1} onChanged={vi.fn()} />);
+
+    await screen.findByText('mta-a1');
+    expect(screen.getByText('aaaaaaaa').closest('h3')).toHaveTextContent('Queue aaaaaaaa · Robin a1, Robin a2, Robin a0');
+    expect(screen.getByText('bbbbbbbb').closest('h3')).toHaveTextContent('Queue bbbbbbbb · Robin b1, Robin b0');
+    const unowned = screen.getAllByText('No owner').map((cell) => cell.closest('tr') as HTMLElement);
+    expect(unowned).toHaveLength(2);
+    expect(within(unowned[0]).getByText('3')).toBeInTheDocument();
+    expect(within(unowned[1]).getByText('5')).toBeInTheDocument();
+    expect(screen.queryByText('Robin m1')).not.toBeInTheDocument();
+    expect(screen.queryByText('6')).not.toBeInTheDocument();
+  });
+
+  it("offers only the nodes of the row's own queue to take it", async () => {
+    nodes.mockResolvedValue({ data: twoClusters });
+    adopt.mockResolvedValue({ data: { ...adoptResult(5).data, unowned: true, fromNode: null, dryRun: true } });
+    render(<QueueNodes refreshKey={1} onChanged={vi.fn()} />);
+
+    const queueB = (await screen.findByText('bbbbbbbb')).closest('div') as HTMLElement;
+    fireEvent.click(within(queueB).getByRole('button', { name: 'Adopt' }));
+
+    await screen.findByText('Robin b1 would take 5 rows that no node owns.');
+    const options = within(screen.getByLabelText('Receiving node')).getAllByRole('option');
+    expect(options.map((option) => option.textContent)).toEqual(['Robin b1 (mta-b1)']);
+    expect(adopt).toHaveBeenCalledWith('b1', { unowned: true }, true);
+  });
+
+  it('names no queue when only one has nodes, and puts a report without a queue ID with its service', async () => {
+    nodes.mockResolvedValue({
+      data: {
+        services: [service('east', 'mta-1', true, QUEUE_A), service('west', 'mta-2', true, QUEUE_A), service('solo', null, true, QUEUE_M)],
+        // Robin Admin read east's rows before east reported its queue ID.
+        owners: [report('east', null, { 'mta-1': { ready: 2, claimed: 0, dead: 0 }, none: { ready: 1, claimed: 0, dead: 0 } }),
+          report('solo', QUEUE_M, { none: { ready: 9, claimed: 0, dead: 0 } })],
+      },
+    });
+    render(<QueueNodes refreshKey={1} onChanged={vi.fn()} />);
+
+    await screen.findByText('mta-1');
+    expect(within(row('mta-1')).getByText('2')).toBeInTheDocument();
+    expect(within(row('No owner')).getByText('1')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument();
   });
 });

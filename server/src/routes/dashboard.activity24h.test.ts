@@ -104,9 +104,9 @@ describe('calculateRobinActivity24h', () => {
 describe('buildRobinDashboardMetrics', () => {
   it('shows queue rows by node only from a recent sample', () => {
     const queueRows = { 'mta-1': { ready: 2, claimed: 1, dead: 0 } };
-    const recent = makeRow({ queueRows, timestamp: new Date(Date.now() - 60_000) });
-    const old = makeRow({ queueRows, timestamp: new Date(Date.now() - 5 * 3600_000) });
-    expect(buildRobinDashboardMetrics(recent as never).queueRows).toEqual(queueRows);
-    expect(buildRobinDashboardMetrics(old as never).queueRows).toBeNull();
+    const recent = makeRow({ queueRows, queueId: 'queue-a', timestamp: new Date(Date.now() - 60_000) });
+    const old = makeRow({ queueRows, queueId: 'queue-a', timestamp: new Date(Date.now() - 5 * 3600_000) });
+    expect(buildRobinDashboardMetrics(recent as never)).toMatchObject({ queueRows, queueId: 'queue-a' });
+    expect(buildRobinDashboardMetrics(old as never)).toMatchObject({ queueRows: null, queueId: null });
   });
 });

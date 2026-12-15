@@ -27,6 +27,11 @@ export interface QueueNode {
    * answer, the node it ran when it last answered, if this server saw it.
    */
   nodeId: string | null;
+  /**
+   * The queue the instance uses, the same on every node sharing it; null when the
+   * instance reports none. For a service that does not answer, as for nodeId.
+   */
+  queueId: string | null;
   backend: string | null;
   counts: RobinQueueInfo['counts'] | null;
 }
@@ -46,9 +51,9 @@ export interface RoutedBounceResult {
 let cache: { askedAt: number; nodes: QueueNode[] } | null = null;
 // Requests arriving while the services are being asked wait for those answers.
 let asking: Promise<QueueNode[]> | null = null;
-// The node each service ran when it last answered, so a stopped node can still be
-// matched to its service, to retire it.
-const lastKnownNodes = new Map<string, string | null>();
+// The node and queue each service ran when it last answered, so a stopped node can still
+// be matched to its service, to retire it.
+const lastKnownNodes = new Map<string, { nodeId: string | null; queueId: string | null }>();
 
 /**
  * The enabled Robin services and the queue node each runs, asked in parallel, or as
@@ -69,14 +74,17 @@ async function askQueueNodes(): Promise<QueueNode[]> {
   const nodes = await mapWithConcurrency(targets, INFO_CONCURRENCY, async (target): Promise<QueueNode> => {
     try {
       const info = await getQueueInfo(target.serviceId, AbortSignal.timeout(INFO_TIMEOUT_MS));
-      lastKnownNodes.set(target.serviceId, info.nodeId ?? null);
-      return { ...target, reachable: true, nodeId: info.nodeId ?? null, backend: info.backend, counts: info.counts };
+      const known = { nodeId: info.nodeId ?? null, queueId: info.queueId ?? null };
+      lastKnownNodes.set(target.serviceId, known);
+      return { ...target, reachable: true, ...known, backend: info.backend, counts: info.counts };
     } catch (error) {
+      const known = lastKnownNodes.get(target.serviceId);
       return {
         ...target,
         reachable: false,
         error: (error as Error).message,
-        nodeId: lastKnownNodes.get(target.serviceId) ?? null,
+        nodeId: known?.nodeId ?? null,
+        queueId: known?.queueId ?? null,
         backend: null,
         counts: null,
       };
@@ -87,15 +95,20 @@ async function askQueueNodes(): Promise<QueueNode[]> {
 }
 
 /**
- * Finds the service running each node, asking the services again at most once when the
- * cache does not know one that answers.
+ * Finds the service running each node of the queue the given service uses, asking the
+ * services again at most once when the cache does not know one that answers. Robins on
+ * separate queues may name their nodes alike, so a node is looked for on the same queue
+ * when both report one.
  */
-function nodeFinder(): (nodeId: string) => Promise<QueueNode | null> {
+function nodeFinder(serviceId: string): (nodeId: string) => Promise<QueueNode | null> {
   let asked: Promise<QueueNode[]> | null = null;
   return async (nodeId) => {
-    const find = (nodes: QueueNode[]) => nodes.find((node) => node.reachable && node.nodeId === nodeId)
-      ?? nodes.find((node) => node.nodeId === nodeId)
-      ?? null;
+    const find = (nodes: QueueNode[]) => {
+      const queueId = nodes.find((node) => node.serviceId === serviceId)?.queueId ?? null;
+      const candidates = nodes.filter((node) => node.nodeId === nodeId
+        && (queueId === null || node.queueId === null || node.queueId === queueId));
+      return candidates.find((node) => node.reachable) ?? candidates[0] ?? null;
+    };
     const cached = cache && Date.now() - cache.askedAt < NODE_CACHE_MS ? find(cache.nodes) : null;
     if (cached?.reachable) return cached;
     asked ??= listQueueNodes();
@@ -128,7 +141,7 @@ export async function bounceAcrossNodes(uids: string[], serviceId?: string): Pro
     notForwarded: [],
   };
 
-  const serviceForNode = nodeFinder();
+  const serviceForNode = nodeFinder(serviceId ?? 'default');
   const byNode = new Map<string, string[]>();
   for (const [uid, nodeId] of Object.entries(owners(first.otherNode))) {
     byNode.set(nodeId, [...(byNode.get(nodeId) ?? []), uid]);

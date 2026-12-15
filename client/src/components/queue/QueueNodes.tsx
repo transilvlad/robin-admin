@@ -5,6 +5,9 @@
  * Rows of a shared MariaDB or PostgreSQL queue are owned by the node holding their
  * message files. Rows from before node ownership have no owner and go to one node
  * before a second joins; a retired node's rows go to a node that has its files.
+ *
+ * Robins report the ID of the queue they use, the same on every node sharing it, so the
+ * nodes of separate queues are listed apart and rows move only within a queue.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -61,6 +64,35 @@ function nodeRows(data: QueueNodesData): NodeRow[] {
   return rows;
 }
 
+/** The services and row reports of one queue. */
+interface QueueGroup {
+  /** Null for Robins that report no queue ID: older ones, or ones that cannot read it. */
+  queueId: string | null;
+  data: QueueNodesData;
+}
+
+/**
+ * The services and reports of each queue. A report without a queue ID is of its service's
+ * queue; Robins that report none at all are taken as one queue, as before queue IDs.
+ */
+function queueGroups(data: QueueNodesData): QueueGroup[] {
+  const groups = new Map<string | null, QueueGroup>();
+  const group = (queueId: string | null) => {
+    let found = groups.get(queueId);
+    if (!found) {
+      found = { queueId, data: { services: [], owners: data.owners ? [] : null } };
+      groups.set(queueId, found);
+    }
+    return found;
+  };
+  const serviceQueue = new Map(data.services.map((service) => [service.serviceId, service.queueId ?? null]));
+  for (const service of data.services) group(service.queueId ?? null).data.services.push(service);
+  for (const report of data.owners ?? []) {
+    group(report.queueId ?? serviceQueue.get(report.serviceId) ?? null).data.owners?.push(report);
+  }
+  return [...groups.values()];
+}
+
 type AdoptSource = { kind: 'unowned' } | { kind: 'node'; nodeId: string; service: QueueNode | null };
 
 const adoptFrom = (source: AdoptSource) => (source.kind === 'unowned' ? { unowned: true as const } : { fromNode: source.nodeId });
@@ -76,7 +108,7 @@ export function QueueNodes({ refreshKey, onChanged }: QueueNodesProps) {
   const isAdmin = useIsAdmin();
   const [data, setData] = useState<QueueNodesData | null>(null);
   const [error, setError] = useState('');
-  const [adopting, setAdopting] = useState<AdoptSource | null>(null);
+  const [adopting, setAdopting] = useState<{ source: AdoptSource; receivers: QueueNode[] } | null>(null);
   const [reload, setReload] = useState(0);
 
   useEffect(() => {
@@ -105,10 +137,12 @@ export function QueueNodes({ refreshKey, onChanged }: QueueNodesProps) {
   if (!data) return errorBanner;
 
   // Nodes matter only once a service runs one or rows name one.
-  const rows = nodeRows(data);
-  if (!rows.some((row) => row.nodeId && row.nodeId !== UNOWNED)) return null;
+  const queues = queueGroups(data)
+    .map((group) => ({ ...group, rows: nodeRows(group.data) }))
+    .filter((group) => group.rows.some((row) => row.nodeId && row.nodeId !== UNOWNED));
+  if (queues.length === 0) return null;
 
-  const receivers = data.services.filter((service) => service.reachable && service.nodeId);
+  const reports = queues.flatMap((group) => group.data.owners ?? []);
 
   return (
     <div className="card p-4">
@@ -116,12 +150,59 @@ export function QueueNodes({ refreshKey, onChanged }: QueueNodesProps) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold">Queue nodes</h2>
         <p className="text-xs text-gray-500 dark:text-gray-400">
-          {data.owners?.length
-            ? `Rows by owner as of ${new Date(Math.min(...data.owners.map((report) => Date.parse(report.observedAt)))).toLocaleTimeString()}`
+          {reports.length
+            ? `Rows by owner as of ${new Date(Math.min(...reports.map((report) => Date.parse(report.observedAt)))).toLocaleTimeString()}`
             : 'No recent row counts: Robin reports them in its metrics during housekeeping'}
         </p>
       </div>
-      <div className="mt-3 overflow-x-auto">
+      {queues.map((group) => (
+        <QueueTable
+          key={group.queueId ?? ''}
+          group={group}
+          rows={group.rows}
+          titled={queues.length > 1}
+          isAdmin={isAdmin}
+          onAdopt={(source) => setAdopting({
+            source,
+            receivers: group.data.services.filter((service) => service.reachable && service.nodeId
+              && (source.kind === 'unowned' || service.nodeId !== source.nodeId)),
+          })}
+        />
+      ))}
+      {adopting && (
+        <AdoptDialog
+          source={adopting.source}
+          receivers={adopting.receivers}
+          onClose={() => setAdopting(null)}
+          onAdopted={handleAdopted}
+        />
+      )}
+    </div>
+  );
+}
+
+interface QueueTableProps {
+  group: QueueGroup;
+  rows: NodeRow[];
+  /** Whether other queues are listed too, so this one needs its name. */
+  titled: boolean;
+  isAdmin: boolean;
+  onAdopt: (source: AdoptSource) => void;
+}
+
+function QueueTable({ group, rows, titled, isAdmin, onAdopt }: QueueTableProps) {
+  return (
+    <div className="mt-3">
+      {titled && (
+        <h3 className="mb-1 text-xs font-medium text-gray-500 dark:text-gray-400">
+          {group.queueId
+            ? <>Queue <span className="font-mono" title={group.queueId}>{group.queueId.slice(0, 8)}</span></>
+            : 'Robins reporting no queue ID'}
+          {' · '}
+          {group.data.services.map((service) => service.name).join(', ')}
+        </h3>
+      )}
+      <div className="overflow-x-auto">
         <table className="w-full min-w-[640px] text-sm">
           <thead className="bg-gray-50 dark:bg-gray-800">
             <tr>
@@ -158,10 +239,10 @@ export function QueueNodes({ refreshKey, onChanged }: QueueNodesProps) {
                   {isAdmin && (
                     <td className="px-3 py-2 text-right">
                       {unowned && total(row.rows) > 0 && (
-                        <Button size="sm" variant="secondary" onClick={() => setAdopting({ kind: 'unowned' })}>Adopt</Button>
+                        <Button size="sm" variant="secondary" onClick={() => onAdopt({ kind: 'unowned' })}>Adopt</Button>
                       )}
                       {stopped && row.nodeId && total(row.rows) > 0 && (
-                        <Button size="sm" variant="secondary" onClick={() => setAdopting({ kind: 'node', nodeId: row.nodeId!, service: row.service })}>
+                        <Button size="sm" variant="secondary" onClick={() => onAdopt({ kind: 'node', nodeId: row.nodeId!, service: row.service })}>
                           Retire
                         </Button>
                       )}
@@ -173,14 +254,6 @@ export function QueueNodes({ refreshKey, onChanged }: QueueNodesProps) {
           </tbody>
         </table>
       </div>
-      {adopting && (
-        <AdoptDialog
-          source={adopting}
-          receivers={receivers.filter((service) => adopting.kind === 'unowned' || service.nodeId !== adopting.nodeId)}
-          onClose={() => setAdopting(null)}
-          onAdopted={handleAdopted}
-        />
-      )}
     </div>
   );
 }

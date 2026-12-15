@@ -62,6 +62,13 @@ counts come from Robin's `robin_queue_rows` metric, so they appear once the metr
 poller has collected a sample from the last ten minutes. The table also lists rows no
 node owns, and nodes that own rows but no enabled service runs.
 
+Robin reports the ID of the queue it uses, the same on every node sharing it, in its
+`robin_queue_info` metric and queue information. Robins on separate queues are listed
+apart, each queue with its own services and rows no node owns, and rows move only
+between nodes of one queue. A queue no node has an ID on, such as a Robin's own MapDB
+queue, is not listed. Robins too old to report a queue ID are listed together, as one
+queue.
+
 Administrators can move rows between nodes, as described in Robin's queue
 documentation. Each move first asks the receiving node what it would take, without
 changing anything, and is recorded in the audit log as `queue.adopt`.
@@ -75,8 +82,10 @@ changing anything, and is recorded in the audit log as `queue.adopt`.
   Once nothing is left, the dialog offers to disable the retired service in Robin
   Admin. It stays registered and can be enabled again.
 
-Robin Admin learns a service's node ID by asking it, and remembers it while the
-server runs, so a stopped service's node is matched to it until Robin Admin restarts.
+Robin Admin learns a service's node ID and queue ID by asking it, and remembers them
+while the server runs, so a stopped service's node is matched to it until Robin Admin
+restarts. A bounce of an item another node owns goes to the service running that node
+on the same queue.
 
 ---
 

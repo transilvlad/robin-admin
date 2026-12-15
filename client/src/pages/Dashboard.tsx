@@ -295,10 +295,15 @@ export function DashboardPage() {
   const postfixTotals = fleet?.overview.byType.postfix?.totals as PostfixFleetTotals | undefined;
   const hasRobinFleet = Boolean(features.robin && robinTotals && fleet && fleet.byType.robin.length > 0);
   // Every node sharing a queue reports the whole queue, so any one report of the counted
-  // node's queue will do; Robins on separate queues report only their own.
+  // Robin's queue will do; Robins on separate queues report only their own. Robins that
+  // report no queue ID are matched by the counted node's name.
+  const countedQueue = features.queue ? stats.queue?.queueId ?? null : null;
   const queueNode = features.queue ? stats.queue?.nodeId ?? null : null;
-  const reported = (fleet?.byType.robin ?? []).flatMap((service) => service.metrics?.queueRows ? [service.metrics.queueRows] : []);
-  const queueRows = (queueNode ? reported.find((rows) => Object.keys(rows).includes(queueNode)) : undefined) ?? reported[0] ?? null;
+  const reported = (fleet?.byType.robin ?? []).flatMap((service) => service.metrics?.queueRows
+    ? [{ rows: service.metrics.queueRows, queueId: service.metrics.queueId ?? null }] : []);
+  const queueRows = (countedQueue
+    ? reported.find((report) => report.queueId === countedQueue)
+    : (queueNode ? reported.find((report) => Object.keys(report.rows).includes(queueNode)) : undefined) ?? reported[0])?.rows ?? null;
   const hasPostfixFallback = Boolean(!hasRobinFleet && features.postfix && postfixTotals && (fleet?.byType.postfix.length ?? 0) > 0);
   const dmarcBreakdown = overview?.totals.breakdown;
   const dmarcPct = dmarcBreakdown && dmarcBreakdown.totalVolume > 0

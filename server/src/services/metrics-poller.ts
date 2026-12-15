@@ -140,6 +140,11 @@ interface RobinMetricsSample {
   systemLoadAverage: number;
   /** Null when Robin reports no queue rows: an older Robin, or one that has not counted them yet. */
   queueRows: RobinQueueRows | null;
+  /**
+   * ID of the queue Robin uses, from its robin_queue_info gauge: the same on every node
+   * sharing a queue. Null for an older Robin, or one that has not read it yet.
+   */
+  queueId: string | null;
 }
 
 export interface RobinMetricsSnapshot extends RobinMetricsSample {
@@ -275,6 +280,7 @@ interface RobinHistoryRowDb {
   process_cpu_usage: number | string | null;
   process_cpu_time_ns: number | string | null;
   queue_rows: RobinQueueRows | null;
+  queue_id: string | null;
   system_cpu_count: number | string | null;
   system_load_average: number | string | null;
   rate_email_start: number | string;
@@ -812,6 +818,7 @@ function extractRobinSample(metrics: Map<string, number>): RobinMetricsSample {
     systemCpuCount: getMetric(metrics, 'system_cpu_count'),
     systemLoadAverage: getMetric(metrics, 'system_load_average_1m'),
     queueRows: extractRobinQueueRows(metrics),
+    queueId: extractRobinQueueId(metrics),
   };
 }
 
@@ -839,6 +846,15 @@ function extractRobinQueueRows(metrics: Map<string, number>): RobinQueueRows | n
     rows[node][known] += value;
   }
   return rows;
+}
+
+function extractRobinQueueId(metrics: Map<string, number>): string | null {
+  for (const [key, value] of metrics) {
+    if (!key.startsWith('robin_queue_info{') || value !== 1) continue;
+    const { queue } = prometheusLabels(key);
+    if (queue) return queue;
+  }
+  return null;
 }
 
 function withRobinMetadata(serviceId: string | null, sample: RobinMetricsSample): RobinMetricsSnapshot {
@@ -923,12 +939,12 @@ async function storeRobinSnapshot(
        jvm_gc_memory_allocated, jvm_gc_memory_promoted, jvm_gc_live_data_size, jvm_gc_max_data_size,
        jvm_buffer_count, jvm_buffer_memory_used, jvm_buffer_total_capacity,
        cpu_usage, process_cpu_usage, process_cpu_time_ns, system_cpu_count, system_load_average,
-       rate_email_start, rate_email_success, rate_rejections, queue_rows
+       rate_email_start, rate_email_success, rate_rejections, queue_rows, queue_id
       ) VALUES (
        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
        $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
        $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-       $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45
+       $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46
       )`,
     [
       fleetServiceId,
@@ -949,6 +965,7 @@ async function storeRobinSnapshot(
       snapshot.cpuUsage, snapshot.processCpuUsage, Math.round(snapshot.processCpuTimeNs), snapshot.systemCpuCount, snapshot.systemLoadAverage,
       rates.rateEmailStart, rates.rateEmailSuccess, rates.rateRejections,
       snapshot.queueRows ? JSON.stringify(snapshot.queueRows) : null,
+      snapshot.queueId,
     ]
   );
 }
@@ -2464,6 +2481,8 @@ export const QUEUE_ROWS_FRESH_MS = 10 * 60_000;
 /** One Robin service's queue rows by owner node. */
 export interface RobinQueueRowsReport {
   rows: RobinQueueRows;
+  /** The queue the rows are of; null when that Robin reported no queue ID with them. */
+  queueId: string | null;
   observedAt: Date;
   serviceId: string;
 }
@@ -2471,11 +2490,12 @@ export interface RobinQueueRowsReport {
 /**
  * The newest queue rows by owner node of each enabled Robin service that reported them in
  * the last ten minutes, newest first. Every node sharing a queue reports the whole queue,
- * but Robins on separate queues report only their own, so no one report covers them all.
+ * but Robins on separate queues report only their own, so no one report covers them all;
+ * the queue ID each report carries tells which reports are of one queue.
  */
 export async function getLatestRobinQueueRows(): Promise<RobinQueueRowsReport[]> {
-  const result = await query<{ queue_rows: RobinQueueRows; timestamp: Date; service_id: string }>(
-    `SELECT DISTINCT ON (history.fleet_service_id) history.queue_rows, history.timestamp, services.service_id
+  const result = await query<{ queue_rows: RobinQueueRows; queue_id: string | null; timestamp: Date; service_id: string }>(
+    `SELECT DISTINCT ON (history.fleet_service_id) history.queue_rows, history.queue_id, history.timestamp, services.service_id
      FROM robin_metrics_history history
      JOIN fleet_services services ON services.id = history.fleet_service_id
      WHERE history.queue_rows IS NOT NULL
@@ -2485,7 +2505,7 @@ export async function getLatestRobinQueueRows(): Promise<RobinQueueRowsReport[]>
     [new Date(Date.now() - QUEUE_ROWS_FRESH_MS)]
   );
   return result.rows
-    .map((row) => ({ rows: row.queue_rows, observedAt: row.timestamp, serviceId: row.service_id }))
+    .map((row) => ({ rows: row.queue_rows, queueId: row.queue_id ?? null, observedAt: row.timestamp, serviceId: row.service_id }))
     .sort((a, b) => b.observedAt.getTime() - a.observedAt.getTime());
 }
 
@@ -2628,6 +2648,7 @@ function mapRobinHistoryRow(row: RobinHistoryRowDb): RobinMetricsHistoryRow {
     processCpuUsage: toNumber(row.process_cpu_usage),
     processCpuTimeNs: toNumber(row.process_cpu_time_ns),
     queueRows: row.queue_rows ?? null,
+    queueId: row.queue_id ?? null,
     systemCpuCount: toNumber(row.system_cpu_count),
     systemLoadAverage: toNumber(row.system_load_average),
     rateEmailStart: toNumber(row.rate_email_start),

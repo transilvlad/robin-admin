@@ -503,10 +503,12 @@ function buildMariadbDashboardMetrics(metrics: MariadbLiveMetrics, activity24h =
 }
 
 export function buildRobinDashboardMetrics(metrics: RobinMetricsSnapshot, activity24h = calculateRobinActivity24h([])) {
+  // Robin counts its queue during housekeeping; older counts may name rows long gone.
+  const queueRowsFresh = Date.now() - new Date(metrics.timestamp).getTime() < QUEUE_ROWS_FRESH_MS;
   return {
     serviceId: metrics.serviceId,
-    // Robin counts its queue during housekeeping; older counts may name rows long gone.
-    queueRows: Date.now() - new Date(metrics.timestamp).getTime() < QUEUE_ROWS_FRESH_MS ? metrics.queueRows ?? null : null,
+    queueRows: queueRowsFresh ? metrics.queueRows ?? null : null,
+    queueId: queueRowsFresh ? metrics.queueId ?? null : null,
     serviceType: metrics.serviceType,
     memoryUsedMB: Math.round(metrics.jvmMemoryUsed / 1048576),
     memoryMaxMB: Math.round(metrics.jvmMemoryMax / 1048576),
@@ -988,13 +990,14 @@ const EMPTY_FLEET_COUNTS = {
 /** Queue counts by state from Robin, or null when it does not answer in time. */
 async function dashboardQueueCounts(
   serviceId?: string,
-): Promise<{ total: number; byState: Record<string, number>; nodeId: string | null } | null> {
+): Promise<{ total: number; byState: Record<string, number>; nodeId: string | null; queueId: string | null } | null> {
   try {
-    const { counts, nodeId } = await getQueueInfo(serviceId, AbortSignal.timeout(DASHBOARD_QUEUE_TIMEOUT_MS));
+    const { counts, nodeId, queueId } = await getQueueInfo(serviceId, AbortSignal.timeout(DASHBOARD_QUEUE_TIMEOUT_MS));
     return {
       total: counts.ready + counts.claimed + counts.dead,
       byState: { READY: counts.ready, CLAIMED: counts.claimed, DEAD: counts.dead },
       nodeId: nodeId ?? null,
+      queueId: queueId ?? null,
     };
   } catch {
     return null;

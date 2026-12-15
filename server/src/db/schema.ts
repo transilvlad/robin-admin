@@ -1909,6 +1909,8 @@ export async function initializeSchema(): Promise<void> {
     await client.query(`ALTER TABLE robin_metrics_history ADD COLUMN IF NOT EXISTS process_cpu_time_ns BIGINT DEFAULT 0`);
     // Queue rows by owner node and state, from Robin's robin_queue_rows gauge.
     await client.query(`ALTER TABLE robin_metrics_history ADD COLUMN IF NOT EXISTS queue_rows JSONB`);
+    // The queue those rows are of, from Robin's robin_queue_info gauge.
+    await client.query(`ALTER TABLE robin_metrics_history ADD COLUMN IF NOT EXISTS queue_id TEXT`);
     // Running Postfix message counters, fed by agent log pushes. Kept here,
     // not in server memory, so every replica adds to the same totals.
     await client.query(`

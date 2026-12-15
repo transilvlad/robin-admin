@@ -84,14 +84,15 @@ describe.skipIf(process.env.ROLLUP_IT_DB !== '1')('metrics state shared across s
     expect((snapshot as { processCpuUsage: number }).processCpuUsage).toBeCloseTo(0.25, 1);
   });
 
-  it("keeps a Robin sample's queue rows by owner and reads back each enabled service's newest", async () => {
+  it("keeps a Robin sample's queue rows by owner and queue ID and reads back each enabled service's newest", async () => {
     const older = await createFleetService({ serviceId: `robin-rows-a-${suffix}`, serviceType: 'robin', name: 'Rows A' });
     const newer = await createFleetService({ serviceId: `robin-rows-b-${suffix}`, serviceType: 'robin', name: 'Rows B' });
     created.push(older.id, newer.id);
-    const rows = (ready: number) => [
+    const rows = (ready: number, queueId?: string) => [
       `robin_queue_rows{node="mta-1",state="ready"} ${ready}`,
       'robin_queue_rows{node="mta-1",state="dead"} 1',
       'robin_queue_rows{node="none",state="ready"} 2',
+      ...(queueId ? [`robin_queue_info{queue="${queueId}"} 1.0`] : []),
     ].join('\n');
 
     const age = (id: number) => query(
@@ -100,13 +101,14 @@ describe.skipIf(process.env.ROLLUP_IT_DB !== '1')('metrics state shared across s
     await age(older.id);
     await ingestAgentMetrics({ id: older.id, serviceId: older.serviceId, serviceType: 'robin' }, { prometheus: rows(5) });
     await age(older.id);
-    await ingestAgentMetrics({ id: newer.id, serviceId: newer.serviceId, serviceType: 'robin' }, { prometheus: rows(7) });
+    await ingestAgentMetrics({ id: newer.id, serviceId: newer.serviceId, serviceType: 'robin' }, { prometheus: rows(7, `queue-${suffix}`) });
     const ours = async () => (await getLatestRobinQueueRows())
       .filter((report) => report.serviceId === older.serviceId || report.serviceId === newer.serviceId);
 
     await expect(ours()).resolves.toMatchObject([
-      { serviceId: newer.serviceId, rows: { 'mta-1': { ready: 7, claimed: 0, dead: 1 }, none: { ready: 2, claimed: 0, dead: 0 } } },
-      { serviceId: older.serviceId, rows: { 'mta-1': { ready: 5, claimed: 0, dead: 1 } } },
+      { serviceId: newer.serviceId, queueId: `queue-${suffix}`,
+        rows: { 'mta-1': { ready: 7, claimed: 0, dead: 1 }, none: { ready: 2, claimed: 0, dead: 0 } } },
+      { serviceId: older.serviceId, queueId: null, rows: { 'mta-1': { ready: 5, claimed: 0, dead: 1 } } },
     ]);
 
     // A disabled service's report no longer counts.

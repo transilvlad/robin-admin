@@ -372,6 +372,8 @@ export interface RobinQueueListFilter {
 /** The queue a Robin instance uses, from GET /client/queue/info. */
 export interface RobinQueueInfo {
   nodeId: string | null;
+  /** The same on every node sharing the queue; null when Robin cannot read it, absent before Robin reported it. */
+  queueId?: string | null;
   backend: string;
   claimTimeoutSeconds: number;
   counts: { ready: number; claimed: number; dead: number; active: number };

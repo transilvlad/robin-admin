@@ -833,6 +833,49 @@ describe('DashboardPage', () => {
     expect(within(card).getByLabelText('Queued rows by node')).toHaveTextContent('mta-9 6');
   });
 
+  it("picks the counted Robin's queue by its ID, though the counted Robin runs no node", async () => {
+    const fleet = buildFleet();
+    // The counted Robin queues alone, without a node ID; the busiest Robin is on another queue.
+    Object.assign(fleet.byType.robin[0].metrics as Record<string, unknown>, {
+      queueRows: { 'mta-1': { ready: 2, claimed: 0, dead: 0 }, none: { ready: 3, claimed: 0, dead: 0 } }, queueId: 'queue-a',
+    });
+    Object.assign(fleet.byType.robin[1].metrics as Record<string, unknown>, {
+      queueRows: { none: { ready: 6, claimed: 0, dead: 0 } }, queueId: 'queue-m',
+    });
+    getFleet.mockResolvedValue({ data: fleet });
+    getStats.mockResolvedValue({ data: { ...buildStats(), queue: { total: 6, byState: { READY: 6 }, nodeId: null, queueId: 'queue-m' } } });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    const card = (await screen.findByRole('heading', { name: 'Robin flow & queue pressure' })).closest('.card') as HTMLElement;
+    await within(card).findByText('Queued now');
+    // Its queue's rows have no owner, so no rows by node are shown, and not queue A's.
+    expect(within(card).queryByLabelText('Queued rows by node')).not.toBeInTheDocument();
+  });
+
+  it("shows no rows by node when no report is of the counted Robin's queue", async () => {
+    const fleet = buildFleet();
+    Object.assign(fleet.byType.robin[0].metrics as Record<string, unknown>, {
+      queueRows: { 'mta-1': { ready: 2, claimed: 0, dead: 0 } }, queueId: 'queue-a',
+    });
+    getFleet.mockResolvedValue({ data: fleet });
+    getStats.mockResolvedValue({ data: { ...buildStats(), queue: { total: 6, byState: { READY: 6 }, nodeId: 'mta-1', queueId: 'queue-b' } } });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    const card = (await screen.findByRole('heading', { name: 'Robin flow & queue pressure' })).closest('.card') as HTMLElement;
+    await within(card).findByText('Queued now');
+    expect(within(card).queryByLabelText('Queued rows by node')).not.toBeInTheDocument();
+  });
+
   it('shows the Robin queue as unknown, not empty, when Robin did not answer', async () => {
     getStats.mockResolvedValue({ data: { ...buildStats(), queue: null } });
 
