@@ -321,6 +321,38 @@ func TestExecArgvQuotesArgumentsForSSH(t *testing.T) {
 	}
 }
 
+func TestExecPrefixListsReplicasOfAServiceInOrder(t *testing.T) {
+	t.Setenv("ROBIN_ADMIN_URL", "http://admin")
+	t.Setenv("ROBIN_AGENT_EXEC_PREFIX", "rspamd=docker exec suite-rspamd, mail=ssh mail1,rspamd=docker exec suite-rspamd-2,"+
+		"rspamd=docker exec suite-rspamd,rspamd=docker exec suite-rspamd-3,rspamd=docker exec suite-rspamd-2")
+	c, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.execPrefix["rspamd"] != "docker exec suite-rspamd" || c.execPrefix["mail"] != "ssh mail1" {
+		t.Fatalf("first prefixes = %q; want each service's first entry", c.execPrefix)
+	}
+	if got := strings.Join(c.execReplicas["rspamd"], ","); got != "docker exec suite-rspamd-2,docker exec suite-rspamd-3" {
+		t.Fatalf("rspamd replicas = %q; want each other container once, in order", got)
+	}
+	if len(c.execReplicas["mail"]) != 0 {
+		t.Fatalf("a service listed once has replicas: %q", c.execReplicas["mail"])
+	}
+}
+
+func TestFilesReachAServiceOnlyIfTheyReachEachReplica(t *testing.T) {
+	services := []ownedService{{ServiceID: "rs1", ServiceType: "rspamd"}, {ServiceID: "rs2", ServiceType: "rspamd"}}
+	c := config{
+		execPrefix:   map[string]string{"rs1": "docker exec rspamd-a", "rs2": "docker exec rspamd-b"},
+		execReplicas: map[string][]string{"rs1": {"docker exec rspamd-a2"}, "rs2": {"ssh mail2"}},
+	}
+	reports := serviceReports(c, services, func(string, string) bool { return true })
+	if !reports["rs1"].FileDelivery || reports["rs2"].FileDelivery {
+		t.Fatalf("file delivery = %v, %v; want only the service whose replicas are all containers",
+			reports["rs1"].FileDelivery, reports["rs2"].FileDelivery)
+	}
+}
+
 func TestManagedRelPath(t *testing.T) {
 	ok := map[string]string{"local.conf": "local.conf", "maps/allow.map": "maps/allow.map", "./a/../b.conf": "b.conf"}
 	for in, want := range ok {

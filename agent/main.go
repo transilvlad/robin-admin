@@ -61,6 +61,9 @@ type config struct {
 	mariadbDSN      string
 	mariadbClient   string
 	execPrefix      map[string]string
+	// execReplicas holds the further exec prefixes of a service listed more
+	// than once in ROBIN_AGENT_EXEC_PREFIX, in order.
+	execReplicas map[string][]string
 }
 
 type probe struct {
@@ -149,7 +152,11 @@ func loadConfig() (config, error) {
 	// yielding e.g. `docker exec suite-dovecot doveadm stats dump`. This keeps
 	// every service integration deployment-agnostic — robin-admin can manage an
 	// arbitrary install of the service, not just a co-located one.
+	// A service listed again names a replica (rspamd=docker exec suite-rspamd,
+	// rspamd=docker exec suite-rspamd-2): config applies reach every replica and
+	// reloads every running one; everything else runs where the first entry says.
 	c.execPrefix = map[string]string{}
+	c.execReplicas = map[string][]string{}
 	for _, entry := range strings.Split(os.Getenv("ROBIN_AGENT_EXEC_PREFIX"), ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
@@ -160,8 +167,13 @@ func loadConfig() (config, error) {
 			continue
 		}
 		id, prefix = strings.TrimSpace(id), strings.TrimSpace(prefix)
-		if id != "" && prefix != "" {
+		if id == "" || prefix == "" {
+			continue
+		}
+		if first, ok := c.execPrefix[id]; !ok {
 			c.execPrefix[id] = prefix
+		} else if prefix != first && !slices.Contains(c.execReplicas[id], prefix) {
+			c.execReplicas[id] = append(c.execReplicas[id], prefix)
 		}
 	}
 	return c, nil
@@ -173,7 +185,11 @@ func loadConfig() (config, error) {
 // (`ssh <host>`). With no prefix it returns argv unchanged, so behaviour is
 // byte-identical for co-located installs.
 func (c config) execArgv(serviceID string, argv []string) []string {
-	prefix := c.execPrefix[serviceID]
+	return prefixArgv(c.execPrefix[serviceID], argv)
+}
+
+// prefixArgv prepends one exec prefix, as execArgv does for a service's first.
+func prefixArgv(prefix string, argv []string) []string {
 	if prefix == "" {
 		return argv
 	}
@@ -187,6 +203,33 @@ func (c config) execArgv(serviceID string, argv []string) []string {
 		return full
 	}
 	return append(full, argv...)
+}
+
+// replicaState reports whether a replica's container exists and is running.
+// A replica reached any other way, such as over ssh, is taken to be running.
+func replicaState(ctx context.Context, prefix string) (exists, running bool, err error) {
+	cli, container := containerExecTarget(prefix)
+	if container == "" {
+		return true, true, nil
+	}
+	out, err := runContainerCommand(ctx, []string{cli, "inspect", "--type", "container", "--format", "{{.State.Running}}", container})
+	if err != nil {
+		// A replica that is not deployed, such as one whose Compose profile is
+		// off, is skipped rather than failing everything else.
+		if strings.Contains(strings.ToLower(string(out)), "no such") {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("%s inspect %s: %w: %s", cli, container, err, strings.TrimSpace(truncate(out, 200)))
+	}
+	return true, strings.TrimSpace(string(out)) == "true", nil
+}
+
+// prefixName names an exec prefix in messages: its container, or the prefix.
+func prefixName(prefix string) string {
+	if _, container := containerExecTarget(prefix); container != "" {
+		return container
+	}
+	return prefix
 }
 
 // isSSHPrefix reports whether an exec prefix runs commands on another host
@@ -549,7 +592,8 @@ type applyResult struct {
 }
 
 func applyService(parent context.Context, client *http.Client, c config, s state, svc ownedService) applyResult {
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	// Each replica copies, validates and reloads in turn, so each gets the time one has.
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second*time.Duration(1+len(c.execReplicas[svc.ServiceID])))
 	defer cancel()
 	base := c.adminURL + "/api/fleet/agent/services/" + url.PathEscape(svc.ServiceID)
 
@@ -576,17 +620,38 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 
 	// Over ssh the agent can run commands on the service's host but has no way
 	// to put files there; refuse rather than report files it never delivered.
-	if isSSHPrefix(c.execPrefix[svc.ServiceID]) && !c.applyOnly {
+	prefixes := append([]string{c.execPrefix[svc.ServiceID]}, c.execReplicas[svc.ServiceID]...)
+	if slices.ContainsFunc(prefixes, isSSHPrefix) && !c.applyOnly {
 		return applyResult{manifestSha: man.Sha256, status: "failed", message: "config files cannot be delivered over ssh; run the agent on the service's host or next to its container"}
 	}
 
 	// A service reached with `docker exec` reads its config from the
-	// container's filesystem, not the agent's, so each file is also copied in.
-	// Apply-only (staging) mode leaves the container alone.
-	cli, container := containerExecTarget(c.execPrefix[svc.ServiceID])
-	copyIn := container != "" && !c.applyOnly
+	// container's filesystem, not the agent's, so each file is also copied in,
+	// and into each replica's container. Apply-only (staging) mode leaves the
+	// containers alone.
+	if c.applyOnly {
+		prefixes = prefixes[:1]
+	}
+	tx := &applyTx{}
+	for i, prefix := range prefixes {
+		target := &applyTarget{name: prefixName(prefix), running: true, execArgv: func(argv []string) []string { return prefixArgv(prefix, argv) }}
+		if i > 0 {
+			exists, running, err := replicaState(ctx, prefix)
+			if err != nil {
+				return applyResult{manifestSha: man.Sha256, status: "failed", message: err.Error()}
+			}
+			if !exists {
+				continue
+			}
+			target.running = running
+		}
+		if cli, container := containerExecTarget(prefix); container != "" && !c.applyOnly {
+			target.cli, target.container = cli, container
+		}
+		tx.targets = append(tx.targets, target)
+	}
+	copyIn := slices.ContainsFunc(tx.targets, func(t *applyTarget) bool { return t.container != "" })
 	readyDirs := map[string]bool{}
-	tx := &applyTx{cli: cli, container: container, execArgv: func(argv []string) []string { return c.execArgv(svc.ServiceID, argv) }}
 	failed := func(message string) applyResult {
 		if note := tx.rollback(); note != "" {
 			message += "; " + note
@@ -649,18 +714,21 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if !copyIn && isPrivateKeyFile(f.rel) {
 			restrictPrivateKey(target)
 		}
-		if copyIn {
+		for _, t := range tx.targets {
+			if t.container == "" {
+				continue
+			}
 			// Only when there is something to copy: a config dir mounted
 			// read-only must not fail an apply that writes nothing.
-			if dir := path.Dir(destPath); !readyDirs[dir] {
-				if err := ensureContainerDir(ctx, cli, container, dir); err != nil {
+			if dir := path.Dir(destPath); !readyDirs[t.container+":"+dir] {
+				if err := ensureContainerDir(ctx, t.cli, t.container, dir); err != nil {
 					return failed(err.Error())
 				}
-				readyDirs[dir] = true
+				readyDirs[t.container+":"+dir] = true
 			}
-			dest := container + ":" + destPath
-			if _, err := captureProcess(ctx, []string{cli, "cp", target, dest}, true); err != nil {
-				return failed(fmt.Sprintf("%s cp %s failed: %v", cli, dest, err))
+			dest := t.container + ":" + destPath
+			if _, err := runContainerCommand(ctx, []string{t.cli, "cp", target, dest}); err != nil {
+				return failed(fmt.Sprintf("%s cp %s failed: %v", t.cli, dest, err))
 			}
 		}
 		written++
@@ -696,9 +764,12 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if err := os.Remove(target); err != nil {
 			return failed("remove failed: " + err.Error())
 		}
-		if copyIn {
-			if err := removeInContainer(ctx, cli, container, destPath); err != nil {
-				return failed(fmt.Sprintf("removing %s from %s failed: %v", destPath, container, err))
+		for _, t := range tx.targets {
+			if t.container == "" {
+				continue
+			}
+			if err := removeInContainer(ctx, t.cli, t.container, destPath); err != nil {
+				return failed(fmt.Sprintf("removing %s from %s failed: %v", destPath, t.container, err))
 			}
 		}
 		removed++
@@ -730,9 +801,21 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		return applyResult{manifestSha: man.Sha256, status: "succeeded", message: fmt.Sprintf("%s staged under %s (reload skipped: apply-only)", summary, recipe.targetDir), files: written, applied: applied}
 	}
 
+	// Each step runs on every running target before the next, so a config one
+	// replica rejects is reloaded nowhere.
+	running := slices.DeleteFunc(slices.Clone(tx.targets), func(t *applyTarget) bool { return !t.running })
+	stepFailed := func(t *applyTarget, step string, err error) applyResult {
+		message := applyStepError(step, man.ServiceType, err)
+		if t != tx.targets[0] {
+			message = t.name + ": " + message
+		}
+		return failed(message)
+	}
 	if len(postconfArgs) > 0 || len(postconfUnset) > 0 {
-		if err := tx.rememberPostconf(ctx, append(postconfKeys(postconfArgs), postconfUnset...)); err != nil {
-			return failed(applyStepError("postconf", man.ServiceType, err))
+		for _, t := range running {
+			if err := t.rememberPostconf(ctx, append(postconfKeys(postconfArgs), postconfUnset...)); err != nil {
+				return stepFailed(t, "postconf", err)
+			}
 		}
 	}
 	steps := [][]string{}
@@ -747,15 +830,29 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if len(cmd) == 0 {
 			continue
 		}
-		if _, err := runApplyCommand(ctx, c.execArgv(svc.ServiceID, cmd)); err != nil {
-			return failed(applyStepError(cmd[0], man.ServiceType, err))
+		for _, t := range running {
+			if _, err := runApplyCommand(ctx, t.execArgv(cmd)); err != nil {
+				return stepFailed(t, cmd[0], err)
+			}
 		}
 	}
+	message := fmt.Sprintf("%s applied and reloaded", summary)
 	if len(recipe.reload) == 0 {
 		// clamd and Robin read these files only at start.
-		return applyResult{manifestSha: man.Sha256, status: "succeeded", message: fmt.Sprintf("%s written; restart %s to load them", summary, man.ServiceType), files: written, applied: applied}
+		message = fmt.Sprintf("%s written; restart %s to load them", summary, man.ServiceType)
 	}
-	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: fmt.Sprintf("%s applied and reloaded", summary), files: written, applied: applied}
+	if len(tx.targets) > 1 {
+		names := make([]string, 0, len(tx.targets)-1)
+		for _, t := range tx.targets[1:] {
+			if t.running {
+				names = append(names, t.name)
+			} else {
+				names = append(names, t.name+" (stopped)")
+			}
+		}
+		message += "; also in " + strings.Join(names, ", ")
+	}
+	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: message, files: written, applied: applied}
 }
 
 func applyStepError(step, serviceType string, err error) string {
@@ -782,7 +879,7 @@ func ensureContainerDir(ctx context.Context, cli, container, dir string) error {
 	if err := os.Chmod(empty, 0o755); err != nil {
 		return fmt.Errorf("temp dir: %v", err)
 	}
-	if _, err := captureProcess(ctx, []string{cli, "cp", empty + "/.", container + ":" + dir}, true); err != nil {
+	if _, err := runContainerCommand(ctx, []string{cli, "cp", empty + "/.", container + ":" + dir}); err != nil {
 		return fmt.Errorf("%s cp: creating %s in %s failed: %v", cli, dir, container, err)
 	}
 	return nil

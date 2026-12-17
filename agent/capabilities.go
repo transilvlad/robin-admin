@@ -188,9 +188,14 @@ func serviceReports(c config, services []ownedService, has func(serviceID, tool 
 	out := map[string]serviceReport{}
 	for _, svc := range services {
 		access := accessKind(c.execPrefix[svc.ServiceID])
+		// Files reach a service only if they can reach each of its replicas.
+		delivery := access == "local" || access == "container"
+		for _, prefix := range c.execReplicas[svc.ServiceID] {
+			delivery = delivery && accessKind(prefix) == "container"
+		}
 		out[svc.ServiceID] = serviceReport{
 			Access:       access,
-			FileDelivery: access == "local" || access == "container",
+			FileDelivery: delivery,
 			ApplyOnly:    c.applyOnly,
 			Actions:      serviceActions(c, svc, has),
 		}

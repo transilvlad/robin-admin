@@ -45,6 +45,16 @@ func TestCommandExecutionHelper(t *testing.T) {
 	case "at-limit":
 		_, _ = os.Stdout.Write([]byte(strings.Repeat("x", commandMaxOutput)))
 		os.Exit(0)
+	case "reload":
+		// The word before the step names the target, as an exec prefix would.
+		target := os.Args[len(os.Args)-2]
+		if target == "broken" {
+			_, _ = os.Stdout.Write([]byte("config error"))
+			os.Exit(1)
+		}
+		// No line break, as from some reload commands.
+		_, _ = os.Stdout.Write([]byte(target + " reloaded"))
+		os.Exit(0)
 	case "cancelled-pipes":
 		child := exec.Command(os.Args[0], "-test.run=^TestCommandExecutionHelper$", "--", "child")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
@@ -162,5 +172,81 @@ func TestCommandPollWaitsLongWhenRefused(t *testing.T) {
 	// About one poll per refusal interval, not the error backoff's quick retries.
 	if got := polls.Load(); got < 2 || got > 4 {
 		t.Fatalf("polls while refused = %d, want 2-4", got)
+	}
+}
+
+// replicaFixture registers an action whose one step is `reload` and returns
+// an exec prefix that runs it as the named target.
+func replicaFixture(t *testing.T, replicated bool) (agentCommand, func(name string) string) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROBIN_TEST_COMMAND_HELPER", "1")
+	const action = "test.reload"
+	commandSpecs[action] = commandSpec{"rspamd", fixed("reload")}
+	if replicated {
+		replicatedActions[action] = true
+	}
+	t.Cleanup(func() {
+		delete(commandSpecs, action)
+		delete(replicatedActions, action)
+	})
+	prefix := func(name string) string { return executable + " -test.run=^TestCommandExecutionHelper$ -- " + name }
+	return agentCommand{ServiceID: "rs1", ServiceType: "rspamd", Action: action}, prefix
+}
+
+func TestReloadReachesEveryRunningReplicaAndReportsEachThatFails(t *testing.T) {
+	cmd, prefix := replicaFixture(t, true)
+	fakeContainers(t, map[string]string{"idle": "stopped"})
+	c := config{
+		execPrefix: map[string]string{"rs1": prefix("first")},
+		execReplicas: map[string][]string{"rs1": {
+			prefix("second"), "docker exec gone", "docker exec idle", prefix("broken"), prefix("third"),
+		}},
+	}
+	output, err := runCommand(context.Background(), c, cmd)
+	if output != "first reloaded\nsecond reloaded\nthird reloaded" {
+		t.Fatalf("output = %q; want every running target reloaded, past the one that failed", output)
+	}
+	if err == nil || !strings.HasPrefix(err.Error(), prefix("broken")+": reload: ") || !strings.Contains(err.Error(), "config error") {
+		t.Fatalf("err = %v; want the failed replica named with its output", err)
+	}
+}
+
+func TestReloadThatFailsOnTheServiceLeavesItsReplicasAlone(t *testing.T) {
+	cmd, prefix := replicaFixture(t, true)
+	c := config{
+		execPrefix:   map[string]string{"rs1": prefix("broken")},
+		execReplicas: map[string][]string{"rs1": {prefix("second")}},
+	}
+	output, err := runCommand(context.Background(), c, cmd)
+	if err == nil || output != "" {
+		t.Fatalf("runCommand = %q, %v; want the service's failure and no replica run", output, err)
+	}
+}
+
+func TestActionsOtherThanReloadsRunOnlyOnTheFirstPrefix(t *testing.T) {
+	cmd, prefix := replicaFixture(t, false)
+	c := config{
+		execPrefix:   map[string]string{"rs1": prefix("first")},
+		execReplicas: map[string][]string{"rs1": {prefix("second")}},
+	}
+	if output, err := runCommand(context.Background(), c, cmd); err != nil || output != "first reloaded" {
+		t.Fatalf("runCommand = %q, %v; want it run on the first prefix only", output, err)
+	}
+}
+
+func TestReplicatedActionsAreTheReloads(t *testing.T) {
+	for action := range replicatedActions {
+		if !strings.HasSuffix(action, ".reload") || commandSpecs[action].build == nil {
+			t.Errorf("%s is replicated but is not a known reload", action)
+		}
+	}
+	for action := range commandSpecs {
+		if strings.HasSuffix(action, ".reload") && !replicatedActions[action] {
+			t.Errorf("%s does not reach replicas", action)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -197,6 +198,15 @@ var commandSpecs = map[string]commandSpec{
 	}},
 }
 
+// replicatedActions run on every running replica of a service, after the
+// first; every other action runs only where the service's first exec prefix
+// says.
+var replicatedActions = map[string]bool{
+	"postfix.reload": true,
+	"rspamd.reload":  true,
+	"dovecot.reload": true,
+}
+
 // actionSet is what this agent can do right now: the actions it advertises
 // on the command poll, and the per-service reports sent with each heartbeat.
 type actionSet struct {
@@ -252,13 +262,57 @@ func runCommand(parent context.Context, c config, cmd agentCommand) (string, err
 	}
 	ctx, cancel := context.WithTimeout(parent, commandTimeout)
 	defer cancel()
+	output, err := runSteps(ctx, c.execPrefix[cmd.ServiceID], argvs)
+	if err != nil || !replicatedActions[cmd.Action] {
+		return output, err
+	}
+	// Replicas run side by side within the same time limit, and one that
+	// fails does not stop the others; each failure is reported.
+	replicas := c.execReplicas[cmd.ServiceID]
+	outputs := make([]string, len(replicas))
+	errs := make([]error, len(replicas))
+	var wg sync.WaitGroup
+	for i, prefix := range replicas {
+		wg.Go(func() {
+			_, running, err := replicaState(ctx, prefix)
+			if err == nil && running {
+				outputs[i], err = runSteps(ctx, prefix, argvs)
+			}
+			// A replica not deployed or stopped loads its config when it starts.
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	var failed []string
+	for i, prefix := range replicas {
+		if errs[i] != nil {
+			failed = append(failed, prefixName(prefix)+": "+errs[i].Error())
+		}
+	}
+	// Each target's output on lines of its own, whether or not it ends one.
+	var lines []string
+	for _, out := range append([]string{output}, outputs...) {
+		if out = strings.TrimRight(out, "\r\n"); out != "" {
+			lines = append(lines, out)
+		}
+	}
+	output = strings.Join(lines, "\n")
+	if len(failed) > 0 {
+		return output, errors.New(strings.Join(failed, "; "))
+	}
+	return output, nil
+}
+
+// runSteps runs an action's commands in order through one exec prefix and
+// returns the last one's output.
+func runSteps(ctx context.Context, prefix string, argvs [][]string) (string, error) {
 	var output []byte
+	var err error
 	for _, argv := range argvs {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("command execution: %w", err)
 		}
-		full := c.execArgv(cmd.ServiceID, argv)
-		output, err = captureProcess(ctx, full, true)
+		output, err = captureProcess(ctx, prefixArgv(prefix, argv), true)
 		if err != nil {
 			return "", fmt.Errorf("%s: %w: %s", strings.Join(argv, " "), err, strings.TrimSpace(truncate(output, 2000)))
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,12 @@ var runApplyCommand = func(ctx context.Context, argv []string) ([]byte, error) {
 	return captureProcess(ctx, argv, true)
 }
 
+// runContainerCommand runs a container CLI command (cp, inspect, exec rm) on
+// the agent's host. Tests replace it.
+var runContainerCommand = func(ctx context.Context, argv []string) ([]byte, error) {
+	return captureProcess(ctx, argv, true)
+}
+
 // fileBackup is a managed file's state before an apply changed it.
 type fileBackup struct {
 	target  string // path on the agent's filesystem
@@ -31,16 +38,26 @@ type fileBackup struct {
 	mode    os.FileMode
 }
 
-// applyTx records what an apply changes, so a failed validation or reload
-// puts the previous config back instead of leaving it for the next restart.
-type applyTx struct {
-	cli, container string
-	backups        []fileBackup
+// applyTarget is one place a service's config is applied: the service itself
+// or one of its replicas.
+type applyTarget struct {
+	name           string // the container, or the exec prefix, for messages
+	cli, container string // set when files are copied into a container
+	// running is false for a replica whose container is stopped: it takes the
+	// files and loads them when it starts, so nothing is run in it.
+	running  bool
+	execArgv func([]string) []string
 	// postconf holds main.cf values to restore: "key=value" to set again, or a
 	// bare key that was unset before and is removed again.
 	postconf  []string
 	postconfX []string
-	execArgv  func([]string) []string
+}
+
+// applyTx records what an apply changes, so a failed validation or reload
+// puts the previous config back instead of leaving it for the next restart.
+type applyTx struct {
+	targets []*applyTarget
+	backups []fileBackup
 }
 
 func (tx *applyTx) backup(target, dest string) error {
@@ -62,11 +79,11 @@ func (tx *applyTx) backup(target, dest string) error {
 
 // rememberPostconf records the current main.cf values of keys an apply is
 // about to set or remove. `postconf -n` prints only explicitly set keys.
-func (tx *applyTx) rememberPostconf(ctx context.Context, keys []string) error {
+func (t *applyTarget) rememberPostconf(ctx context.Context, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	out, err := runApplyCommand(ctx, tx.execArgv(append([]string{"postconf", "-n"}, keys...)))
+	out, err := runApplyCommand(ctx, t.execArgv(append([]string{"postconf", "-n"}, keys...)))
 	if err != nil {
 		return err
 	}
@@ -78,11 +95,11 @@ func (tx *applyTx) rememberPostconf(ctx context.Context, keys []string) error {
 		}
 		key = strings.TrimSpace(key)
 		set[key] = true
-		tx.postconf = append(tx.postconf, key+"="+strings.TrimSpace(value))
+		t.postconf = append(t.postconf, key+"="+strings.TrimSpace(value))
 	}
 	for _, key := range keys {
 		if !set[key] {
-			tx.postconfX = append(tx.postconfX, key)
+			t.postconfX = append(t.postconfX, key)
 		}
 	}
 	return nil
@@ -100,17 +117,25 @@ func (tx *applyTx) rollback() string {
 			failed = append(failed, fmt.Sprintf("%s (%v)", tx.backups[i].target, err))
 		}
 	}
-	if len(tx.postconf) > 0 {
-		if _, err := runApplyCommand(ctx, tx.execArgv(append([]string{"postconf", "-e"}, tx.postconf...))); err != nil {
-			failed = append(failed, fmt.Sprintf("main.cf (%v)", err))
+	changed := len(tx.backups) > 0
+	for _, t := range tx.targets {
+		mainCf := "main.cf"
+		if t != tx.targets[0] {
+			mainCf += " in " + t.name
 		}
-	}
-	if len(tx.postconfX) > 0 {
-		if _, err := runApplyCommand(ctx, tx.execArgv(append([]string{"postconf", "-X"}, tx.postconfX...))); err != nil {
-			failed = append(failed, fmt.Sprintf("main.cf (%v)", err))
+		if len(t.postconf) > 0 {
+			if _, err := runApplyCommand(ctx, t.execArgv(append([]string{"postconf", "-e"}, t.postconf...))); err != nil {
+				failed = append(failed, fmt.Sprintf("%s (%v)", mainCf, err))
+			}
 		}
+		if len(t.postconfX) > 0 {
+			if _, err := runApplyCommand(ctx, t.execArgv(append([]string{"postconf", "-X"}, t.postconfX...))); err != nil {
+				failed = append(failed, fmt.Sprintf("%s (%v)", mainCf, err))
+			}
+		}
+		changed = changed || len(t.postconf) > 0 || len(t.postconfX) > 0
 	}
-	if len(tx.backups) == 0 && len(tx.postconf) == 0 && len(tx.postconfX) == 0 {
+	if !changed {
 		return ""
 	}
 	if len(failed) > 0 {
@@ -124,22 +149,35 @@ func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
 		if err := os.Remove(b.target); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if b.dest != "" {
-			return removeInContainer(ctx, tx.cli, tx.container, b.dest)
-		}
-		return nil
-	}
-	if err := os.WriteFile(b.target, b.content, b.mode); err != nil {
-		return err
-	}
-	// WriteFile keeps the mode of a file that still exists.
-	if err := os.Chmod(b.target, b.mode); err != nil {
-		return err
-	}
-	if b.dest != "" {
-		if _, err := captureProcess(ctx, []string{tx.cli, "cp", b.target, tx.container + ":" + b.dest}, true); err != nil {
+	} else {
+		if err := os.WriteFile(b.target, b.content, b.mode); err != nil {
 			return err
 		}
+		// WriteFile keeps the mode of a file that still exists.
+		if err := os.Chmod(b.target, b.mode); err != nil {
+			return err
+		}
+	}
+	if b.dest == "" {
+		return nil
+	}
+	var failed []string
+	for _, t := range tx.targets {
+		if t.container == "" {
+			continue
+		}
+		var err error
+		if b.existed {
+			_, err = runContainerCommand(ctx, []string{t.cli, "cp", b.target, t.container + ":" + b.dest})
+		} else {
+			err = removeInContainer(ctx, t.cli, t.container, b.dest)
+		}
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", t.container, err))
+		}
+	}
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
 	}
 	return nil
 }
@@ -148,7 +186,7 @@ func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
 // rm, so it falls back to emptying the file, which every managed service
 // reads as no settings.
 func removeInContainer(ctx context.Context, cli, container, dest string) error {
-	if _, err := captureProcess(ctx, []string{cli, "exec", container, "rm", "-f", dest}, true); err == nil {
+	if _, err := runContainerCommand(ctx, []string{cli, "exec", container, "rm", "-f", dest}); err == nil {
 		return nil
 	}
 	empty, err := os.CreateTemp("", "robin-agent-empty-")
@@ -160,7 +198,7 @@ func removeInContainer(ctx context.Context, cli, container, dest string) error {
 	if err := os.Chmod(empty.Name(), 0o644); err != nil {
 		return err
 	}
-	_, err = captureProcess(ctx, []string{cli, "cp", empty.Name(), container + ":" + dest}, true)
+	_, err = runContainerCommand(ctx, []string{cli, "cp", empty.Name(), container + ":" + dest})
 	return err
 }
 

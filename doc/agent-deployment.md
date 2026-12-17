@@ -85,6 +85,7 @@ and socket and set `ROBIN_AGENT_EXEC_PREFIX=<serviceId>=docker exec <container>`
 so it runs `doveadm`/`postqueue`/`postfix` inside that container, and copies
 rendered config into it before reloading; point
 `ROBIN_AGENT_<TYPE>_LOG_CONTAINER` at it when the service logs to its console.
+
 Alternatively run the agent inside the service image. For metrics-only over the network
 (Redis/Postgres), prefer **direct mode** instead of an agent.
 
@@ -104,6 +105,23 @@ services:
 volumes:
   robin-agent-state:
 ```
+
+#### Replicas
+
+When a service runs in several containers behind one name, such as the
+suite's `scanner-replicas` profile, list its service ID once per container:
+
+```
+ROBIN_AGENT_EXEC_PREFIX=rspamd=docker exec suite-rspamd,rspamd=docker exec suite-rspamd-2
+```
+
+Config apply copies rendered files into every replica's container, validates
+in each before reloading any, and restores every container when one rejects the
+config. Reloads run in each running replica and report every one that fails.
+A replica whose container does not exist is skipped, so the entry can stay
+when its profile is off; a stopped one gets the files without running
+anything, and loads them when it starts. Collectors, probes and every other
+command use the first entry.
 
 ### 3. Kubernetes
 
@@ -149,7 +167,7 @@ If robin-admin itself uses a self-signed certificate on an internal network, add
 | `ROBIN_AGENT_PROBE` | Comma list of `type=host:port` to TCP-probe for discovery. |
 | `ROBIN_AGENT_MANAGED_ROOT` | Prefix for written config (default `/`; point at a staging dir to preview). |
 | `ROBIN_AGENT_APPLY_ONLY` | `1` = deliver config but skip validate+reload (staging model). |
-| `ROBIN_AGENT_EXEC_PREFIX` | Comma list of `serviceId=prefix` prepended to a service's commands (e.g. `mail=docker exec mail`, `mx1=ssh mx1`). |
+| `ROBIN_AGENT_EXEC_PREFIX` | Comma list of `serviceId=prefix` prepended to a service's commands (e.g. `mail=docker exec mail`, `mx1=ssh mx1`). A service listed again names a replica; see [Replicas](#replicas). |
 | `ROBIN_AGENT_<TYPE>_LOG_{UNIT,FILE,DIR,GLOB,CONTAINER,CONTAINER_LABEL,FILTER}` | Override a type's source. `CONTAINER` accepts exact names and `*`/`?` glob patterns separated by `;` (or `,`); `CONTAINER_LABEL` optionally filters by a Docker label selector. json-file logs are read directly when the path is accessible. See [Docker fragment safeguards](logs.md#fleet-agent-processing-and-health) for redaction and recovery limits. |
 | `ROBIN_AGENT_LOG_<SERVICE_ID>_{UNIT,FILE,DIR,GLOB,CONTAINER,CONTAINER_LABEL,FILTER}` | The same for one service (id upper-cased, other characters as `_`), taking precedence over the type-level value. `FILTER` remains a simple substring include. |
 | `ROBIN_AGENT_<TYPE>_LOG_{INCLUDE,EXCLUDE,MIN_LEVEL}` / `ROBIN_AGENT_LOG_<SERVICE_ID>_{INCLUDE,EXCLUDE,MIN_LEVEL}` | Semicolon-separated substring patterns, or `re:<Go-regexp>` patterns. Excludes win. `MIN_LEVEL` accepts DEBUG, INFO, WARN/WARNING, ERROR or FATAL; unrecognized lines are kept. |
