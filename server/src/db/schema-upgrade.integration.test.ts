@@ -48,4 +48,23 @@ describe.skipIf(!RUN)('schema upgrades (integration)', () => {
       expect(await hasColumn(table, column), `${table}.${column}`).toBe(true);
     }
   }, 120000);
+
+  it('lets new DKIM keys in where an older release required a key file path', async () => {
+    await initializeSchema();
+    await query(`ALTER TABLE rspamd_dkim_selectors ADD COLUMN IF NOT EXISTS private_key_relpath TEXT NOT NULL DEFAULT ''`);
+    await query(`ALTER TABLE rspamd_dkim_selectors ALTER COLUMN private_key_relpath DROP DEFAULT`);
+
+    try {
+      await initializeSchema();
+
+      const result = await query<{ is_nullable: string }>(
+        `SELECT is_nullable FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'rspamd_dkim_selectors' AND column_name = 'private_key_relpath'`
+      );
+      expect(result.rows[0]?.is_nullable).toBe('YES');
+    } finally {
+      await query(`ALTER TABLE rspamd_dkim_selectors DROP COLUMN IF EXISTS private_key_relpath`);
+    }
+  }, 120000);
 });

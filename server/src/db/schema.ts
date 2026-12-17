@@ -1453,6 +1453,21 @@ export async function initializeSchema(): Promise<void> {
     `);
     // Keys moved from files on disk into the database; older installs lack the column.
     await client.query(`ALTER TABLE rspamd_dkim_selectors ADD COLUMN IF NOT EXISTS private_key_enc TEXT`);
+    // The same installs kept the key file's path in a NOT NULL column, which now
+    // refuses every new key; nothing reads it anymore.
+    await client.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'rspamd_dkim_selectors'
+            AND column_name = 'private_key_relpath'
+        ) THEN
+          ALTER TABLE rspamd_dkim_selectors ALTER COLUMN private_key_relpath DROP NOT NULL;
+        END IF;
+      END $$
+    `);
 
     await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS rspamd_dkim_selectors_one_active_per_domain
