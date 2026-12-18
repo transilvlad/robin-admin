@@ -445,3 +445,88 @@ func TestServiceReportsListOnlyActionsWhoseToolsExist(t *testing.T) {
 		t.Errorf("a logs-only service advertised actions: %v", reports["logs-only"].Actions)
 	}
 }
+
+func TestOfferServicesHandsTheApplierOnlyTheLatestList(t *testing.T) {
+	applies := make(chan []ownedService, 1)
+	offerServices(applies, []ownedService{{ServiceID: "first"}})
+	// The applier is busy: the next list replaces the one it has not taken.
+	offerServices(applies, []ownedService{{ServiceID: "second"}})
+	if got := <-applies; len(got) != 1 || got[0].ServiceID != "second" {
+		t.Fatalf("applier got %v, want the second list", got)
+	}
+	select {
+	case got := <-applies:
+		t.Fatalf("applier got a stale list %v", got)
+	default:
+	}
+}
+
+func TestHeartbeatGoesOnDuringALongApplyAndTheAgentStopsOnlyOnceTheApplyHas(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	applies := make(chan []ownedService, 1)
+	applies <- []ownedService{{ServiceID: "cl1"}}
+	applying, release := make(chan struct{}), make(chan struct{})
+	var stopped atomic.Bool
+	applyLoop := func() {
+		<-applies
+		close(applying)
+		<-release // a restart waiting for clamd
+		stopped.Store(true)
+	}
+	var beats atomic.Int32
+	cycle := func() ([]ownedService, bool) {
+		beats.Add(1)
+		return []ownedService{{ServiceID: "cl1"}}, true
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCycles(ctx, 5*time.Millisecond, applies, applyLoop, cycle)
+	}()
+
+	<-applying
+	deadline := time.After(5 * time.Second)
+	for beats.Load() < 3 {
+		select {
+		case <-deadline:
+			t.Fatalf("%d heartbeats while config was applied; want them to go on", beats.Load())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	// The latest list waits for the applier.
+	if got := <-applies; len(got) != 1 || got[0].ServiceID != "cl1" {
+		t.Fatalf("applier offered %v", got)
+	}
+
+	cancel()
+	select {
+	case <-done:
+		t.Fatal("the agent stopped while an apply was under way")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent did not stop once the apply had")
+	}
+	if !stopped.Load() {
+		t.Fatal("the agent stopped before the apply")
+	}
+}
+
+func TestApplyConfigLoopStopsWithTheAgent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		applyConfigLoop(ctx, http.DefaultClient, config{}, &state{}, make(chan []ownedService))
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("applyConfigLoop kept running after the agent stopped")
+	}
+}

@@ -1113,18 +1113,17 @@ func pushServiceMetrics(parent context.Context, client *http.Client, c config, s
 
 // syncConfig pulls each owned service's manifest and applies any change, and
 // pushes metrics for services the agent can collect for.
-func syncConfig(ctx context.Context, client *http.Client, c config, s *state, actions *actionSet) {
-	if s.LastApplied == nil {
-		s.LastApplied = map[string]string{}
-	}
+// collectServices lists the services this agent is responsible for, reports
+// what it can do for them, and ships their metrics and logs.
+func collectServices(ctx context.Context, client *http.Client, c config, s state, actions *actionSet) ([]ownedService, bool) {
 	var env apiEnvelope
-	code, err := agentGet(ctx, client, c.adminURL+"/api/fleet/agent/services", *s, &env)
+	code, err := agentGet(ctx, client, c.adminURL+"/api/fleet/agent/services", s, &env)
 	if err != nil || code < 200 || code >= 300 || !env.Success {
-		return
+		return nil, false
 	}
 	var services []ownedService
 	if err := json.Unmarshal(env.Data, &services); err != nil {
-		return
+		return nil, false
 	}
 	actions.set(serviceReports(c, services, func(serviceID, tool string) bool { return tools.present(ctx, c, serviceID, tool) }))
 	shipsLogs := map[string]bool{}
@@ -1138,13 +1137,76 @@ func syncConfig(ctx context.Context, client *http.Client, c config, s *state, ac
 	}
 	for _, svc := range services {
 		if ctx.Err() != nil {
-			return
+			return nil, false
 		}
 		if svc.CollectMetrics {
-			pushServiceMetrics(ctx, client, c, *s, svc)
+			pushServiceMetrics(ctx, client, c, s, svc)
 		}
 		if svc.CollectLogs {
-			pushServiceLogs(ctx, client, c, *s, svc)
+			pushServiceLogs(ctx, client, c, s, svc)
+		}
+	}
+	return services, true
+}
+
+// offerServices hands the applier the latest services, replacing a list it
+// has not taken yet, so it never falls behind.
+func offerServices(applies chan []ownedService, services []ownedService) {
+	select {
+	case <-applies:
+	default:
+	}
+	applies <- services
+}
+
+// runCycles applies config on its own, with applyLoop, and runs cycle, the
+// heartbeat and what goes with it, every interval, offering the applier each
+// list of services cycle gets. Applying config can restart a service and wait
+// for it for minutes: Admin takes an agent with no heartbeat for that long as
+// offline, and refuses it commands. When the agent stops, it returns once the
+// apply under way has stopped at its next step, or put back what it changed.
+func runCycles(ctx context.Context, interval time.Duration, applies chan []ownedService, applyLoop func(), cycle func() ([]ownedService, bool)) {
+	applied := make(chan struct{})
+	go func() {
+		defer close(applied)
+		applyLoop()
+	}()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			log.Printf("robin-agent: shutting down")
+			<-applied
+			return
+		case <-ticker.C:
+			if services, listed := cycle(); listed {
+				offerServices(applies, services)
+			}
+		}
+	}
+}
+
+// applyConfigLoop applies config for each list of services it is handed,
+// until the agent stops.
+func applyConfigLoop(ctx context.Context, client *http.Client, c config, s *state, applies <-chan []ownedService) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case services := <-applies:
+			syncConfig(ctx, client, c, s, services)
+		}
+	}
+}
+
+func syncConfig(ctx context.Context, client *http.Client, c config, s *state, services []ownedService) {
+	if s.LastApplied == nil {
+		s.LastApplied = map[string]string{}
+	}
+	for _, svc := range services {
+		if ctx.Err() != nil {
+			return
 		}
 		if !svc.CollectConfig {
 			continue // logs-only responsibility (metrics/config stay direct)
@@ -1230,37 +1292,36 @@ func main() {
 		log.Printf("robin-agent: online (heartbeat + config sync every %s, commands via long-poll)", interval)
 	}
 	gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
-	syncConfig(ctx, client, c, &s, actions)
+	// Config is applied on its own (see runCycles). The applier owns the
+	// state; everything else needs only who the agent is.
+	id := state{AgentID: s.AgentID, Credential: s.Credential}
+	applies := make(chan []ownedService, 1)
+	services, listed := collectServices(ctx, client, c, id, actions)
+	if listed {
+		applies <- services
+	}
 	// Report right away what this agent can do, rather than a cycle later.
 	probeEnabled := reply.ProbeEnabled
-	if reply, err := heartbeat(client, c, s, actions.serviceReports(), gate); err != nil {
+	if reply, err := heartbeat(client, c, id, actions.serviceReports(), gate); err != nil {
 		log.Printf("robin-agent: heartbeat: %v", err)
 	} else {
 		probeEnabled = reply.ProbeEnabled
 	}
-	probeRuntime := newProbeRuntime(client, c, s, probeEnabled)
+	probeRuntime := newProbeRuntime(client, c, id, probeEnabled)
 	go probeRuntime.run(ctx)
-	go pollCommands(ctx, c, s, actions)
+	go pollCommands(ctx, c, id, actions)
 	if security := loadSecurityConfig(); security.enabled {
-		go runHostSecurity(ctx, client, c, s, security)
+		go runHostSecurity(ctx, client, c, id, security)
 	}
 
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			log.Printf("robin-agent: shutting down")
-			return
-		case <-ticker.C:
-			reply, err := heartbeat(client, c, s, actions.serviceReports(), gate)
-			if err != nil {
-				log.Printf("robin-agent: heartbeat: %v", err)
-			} else {
-				probeRuntime.SetEnabled(reply.ProbeEnabled)
-			}
-			gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
-			syncConfig(ctx, client, c, &s, actions)
+	runCycles(ctx, interval, applies, func() { applyConfigLoop(ctx, client, c, &s, applies) }, func() ([]ownedService, bool) {
+		reply, err := heartbeat(client, c, id, actions.serviceReports(), gate)
+		if err != nil {
+			log.Printf("robin-agent: heartbeat: %v", err)
+		} else {
+			probeRuntime.SetEnabled(reply.ProbeEnabled)
 		}
-	}
+		gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
+		return collectServices(ctx, client, c, id, actions)
+	})
 }
