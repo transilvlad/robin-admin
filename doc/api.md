@@ -173,6 +173,7 @@ Common scopes:
 | `reports:read`, `reports:ingest` | Raw report reads and ingestion |
 | `telemetry:read`, `telemetry:write`, `telemetry:manage` | Telemetry reads, metric ingestion, and dashboard, alert rule and alert issue changes ([Telemetry](telemetry.md)) |
 | `audit:read` | Audit log reads |
+| `dkim:read-key` | Robin reading a domain's active DKIM private key ([DKIM signing key for Robin](#dkim-signing-key-for-robin)); give a key this scope alone |
 | `approvals:request` | [Sign-in approvals](#sign-in-approvals); never granted by wildcards |
 | `admin:*` | Admin-only settings, admins, config, domain/sender policy writes, and API-key management |
 
@@ -311,13 +312,17 @@ Rspamd is managed as an isolated integration. Availability depends on readable m
 | POST | `/rspamd/scans/:id/replay` | Replay one stored scan with the original message, metadata, and transport |
 | POST | `/rspamd/scans/:id/learn` | Learn one stored scan as `spam` or `ham`; `classifier` is optional |
 | POST | `/rspamd/scans/:id/fuzzy` | Add or remove one stored scan from fuzzy storage using a preset or explicit `flag`/`weight` |
-| GET | `/rspamd/dkim/domains` | List DKIM domains with active selector metadata |
+| GET | `/rspamd/dkim/domains` | List DKIM domains with their active and staged selectors |
 | POST | `/rspamd/dkim/domains` | Create DKIM domain policy |
 | PUT | `/rspamd/dkim/domains/:id` | Update domain, signing domain, and rotation policy |
-| GET | `/rspamd/dkim/domains/:id/selectors` | List selector history for one domain |
-| POST | `/rspamd/dkim/domains/:id/keys` | Create the initial selector for a domain |
-| POST | `/rspamd/dkim/domains/:id/rotate` | Rotate to a new active selector |
-| POST | `/rspamd/dkim/selectors/:id/revoke` | Revoke a non-active selector |
+| GET | `/rspamd/dkim/signing-stats` | For each domain, messages Robin signed and failed to sign over the last 24 hours: `{ domainId, signed, failures, failuresByReason }`, with `signed` and `failures` `null` when no Robin reported them |
+| GET | `/rspamd/dkim/domains/:id/selectors` | List selector history for one domain; a staged selector carries `delivery` (`mode`, `delivered`, and `pending` Robin services) |
+| POST | `/rspamd/dkim/domains/:id/keys` | Generate a key for a domain, staged; `409` while the domain has a staged key |
+| POST | `/rspamd/dkim/domains/:id/rotate` | Generate a replacement key, staged; `409` while the domain has a staged key |
+| POST | `/rspamd/dkim/domains/:id/import` | Import a PEM private key (`selector`, `privateKey`), staged; `409` while the domain has a staged key |
+| POST | `/rspamd/dkim/selectors/:id/check` | Check a staged key's DNS record and delivery now, and promote it if both hold |
+| POST | `/rspamd/dkim/selectors/:id/promote` | Promote a staged key without waiting for its checks; needs `{ "confirm": true }` |
+| POST | `/rspamd/dkim/selectors/:id/revoke` | Revoke a staged or retired selector |
 | POST | `/rspamd/training/import-file?label=spam&fileName=batch.tar.gz&serviceId=...` | Upload one raw `.eml`, `.mbox`, `.zip`, `.tar`, `.tar.gz` or `.tgz` as `application/octet-stream`; its messages are stored and learned |
 | GET | `/rspamd/training/imports/:id` | Fetch one import job |
 | GET | `/rspamd/training/samples` | List stored training samples with `page`, `limit`, `label`, `status`, and `search` filters |
@@ -372,13 +377,54 @@ Body: raw file bytes
 
 - Selector format is date-first: `20260504`, then `20260504a`, `20260504b`, etc.
 - PostgreSQL stores selector metadata, public key material, state, retention timestamps, and the private key, encrypted with `ROBIN_ADMIN_ENCRYPTION_KEY`.
-- The fleet agent delivers each enabled domain's active key to `local.d/dkim/<domain>.<selector>.key`, and `dkim_signing.conf` gains a `domain { }` block naming it. A rotation reaches Rspamd on the agent's next sync.
+- A new key is `staged` and is promoted to `active` once its TXT record is published and every signing Robin has it; see [DKIM keys](dkim-keys.md).
+- The fleet agent delivers each enabled domain's active key to `local.d/dkim/<domain>.<selector>.key`, and `dkim_signing.conf` gains a `domain { }` block naming it. A promotion reaches Rspamd on the agent's next sync.
 - Retired keys are kept for the domain's retention window, then deleted from the database.
 - Keys are delivered only when `dkim_signing.conf` is managed and an agent applies Rspamd config; over an ssh exec prefix the agent cannot deliver files.
 - Rules management persists one service-scoped structured document and renders managed files server-side before save.
 - Robin's own `rspamd.json5` stays under **Fleet -> Robin -> Config** as a
   Robin-owned file.
 - Fleet Services owns Rspamd service registration and endpoints; the Rspamd workspace owns managed files, metrics, and training.
+
+### DKIM signing key for Robin
+
+`GET /api/dkim/signing-key?domain=<domain>` returns the active DKIM key Robin
+signs a domain's mail with. It takes an API key only, with the `dkim:read-key`
+scope (or a wildcard that covers it); a browser session gets `401`. Responses
+carry `Cache-Control: no-store`.
+
+```bash
+curl -H "Authorization: Bearer <api-key>" \
+  "https://admin.example.com/api/dkim/signing-key?domain=example.com"
+```
+
+```json
+{
+  "domain": "example.com",
+  "selector": "20260504",
+  "pem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+}
+```
+
+- `domain` in the response is the signing domain (`d=`) the key signs as, which
+  may differ from the domain asked for. The domain is matched case-insensitively.
+- Only an enabled domain's active key is served: never a staged, retired or
+  revoked one.
+- `400` when `domain` is missing or not a domain name; `401` without a valid
+  API key; `403` for a key without the scope; `404` when the domain has no
+  active key, or its active key's private key is not held by Robin Admin.
+  Errors use the usual `{ "success": false, "error": "..." }` shape.
+- Robin sends a domain's mail unsigned on `404` without counting a failure, so
+  an active key Robin Admin does not hold shows only as the DKIM page's
+  warning; import it. On `401` or `403` it sends the mail unsigned and counts
+  `key_unauthorized`; on a `5xx`, a timeout or no answer it uses its last
+  answer for the domain, or defers the mail and counts `lookup_failed`.
+- Reads are audited as `dkim.signing_key_read`, at most once an hour for each
+  API key, domain and selector. The private key is never logged.
+- The endpoint is rate limited with the high-volume ingestion limits, since
+  Robin reads keys as it signs. Robin keeps each answer in memory for its
+  `robinAdmin.cacheSeconds` (60 by default) rather than asking for every
+  message.
 
 ## Raw reporting endpoints
 

@@ -213,6 +213,7 @@ without clicking through the UI.
 | `FLEET_AGENTS_BOOTSTRAP_JSON` | Agents to create at startup, with their credentials. |
 | `FLEET_SERVICES_BOOTSTRAP_JSON` | Fleet services to register at startup. |
 | `SUITE_AGENT_CREDENTIAL` | Credential of the agent bundled with the Docker suite. |
+| `ROBIN_DKIM_API_KEY_FILE` | File holding the API key Robin reads its DKIM keys with. On every start Robin Admin keeps one API key matching it, with only the `dkim:read-key` scope; a missing or unreadable file changes nothing. Set by the suite compose files, which mount only that file, from `ROBIN_DKIM_API_KEY_MOUNT` (default `${SUITE_LOG_MOUNT}/../.suite/secrets/robin_admin_dkim_api_key`); it must exist before the suite starts. See [DKIM keys](dkim-keys.md#the-suites-bootstrap-key). |
 | `SETUP_ID_FILE` | Where the one-time setup ID is written until the first admin exists (a temporary file by default). |
 
 ## Maintenance scripts

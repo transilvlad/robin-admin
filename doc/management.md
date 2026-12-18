@@ -74,9 +74,11 @@ View a chronological log of administrative actions.
 | `rspamd.rules_update` | Structured Rspamd rules changed |
 | `rspamd.dkim_domain_create` | DKIM signing domain created |
 | `rspamd.dkim_domain_update` | DKIM signing domain updated |
-| `rspamd.dkim_key_create` | Initial DKIM selector created |
-| `rspamd.dkim_key_rotate` | DKIM selector rotated |
-| `rspamd.dkim_key_revoke` | Retired selector revoked |
+| `rspamd.dkim_key_create` | DKIM key generated or imported, staged |
+| `rspamd.dkim_key_rotate` | Replacement DKIM key staged |
+| `rspamd.dkim_key_promote` | Staged DKIM key made active, by maintenance (`automatic: true`) or **Promote anyway** |
+| `rspamd.dkim_key_revoke` | Staged or retired DKIM key revoked |
+| `dkim.signing_key_read` | Robin read a domain's active DKIM key through the API (at most once an hour per API key, domain and selector) |
 | `rspamd.training_import` | Training import created |
 | `rspamd.training_learn` | Stored sample relearned |
 | `rspamd.training_relabel` | Stored sample relabeled and relearned |
@@ -307,14 +309,18 @@ Management can be enabled or disabled per rule family. Disabling a family stops 
 The **Fleet -> Rspamd -> DKIM Keys** page manages:
 
 - signing domains
-- active and retired selectors
+- staged, active and retired selectors
 - date-based selector generation (`20260504`, `20260504a`, ...)
 - manual rotate-now actions
 - optional automatic rotation
-- DNS TXT publication values
+- DNS TXT publication values, and what each staged key still waits for
 - retention and purge state for retired private keys
+- messages Robin signed, and failed to sign, for each domain over the last day
 
-Private keys stay on disk in the mounted Rspamd store. PostgreSQL stores selector metadata and public key material.
+A new key is staged and becomes active only once its DNS record is published
+and every signer has it. PostgreSQL stores selector metadata, public key
+material and the private key, encrypted with `ROBIN_ADMIN_ENCRYPTION_KEY`. See
+[DKIM keys](dkim-keys.md) for a key's life and where signers get keys.
 
 ### Training
 

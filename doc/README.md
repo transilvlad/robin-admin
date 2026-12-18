@@ -26,6 +26,7 @@ reporting, fleet management, modules, and the public API.
 19. [Logs](logs.md)
 20. [Configuration reference](configuration.md)
 21. [Robin Beacon desktop client](beacon.md)
+22. [DKIM keys](dkim-keys.md)
 
 ## Product map
 

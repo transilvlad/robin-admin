@@ -43,7 +43,9 @@ the button or the card goes away.
 - **Rspamd** Training needs a training directory, set with the controller
   password in Fleet → Services → Edit. DKIM keys are stored encrypted and
   delivered by the config agent to `local.d/dkim/`, with the selector map in
-  `dkim_signing.conf`.
+  `dkim_signing.conf`. A Robin that signs itself gets its keys from its config
+  agent, or reads them from Robin Admin's API without one; see
+  [DKIM keys](dkim-keys.md#where-keys-live).
 - **ClamAV** reads `clamd.conf` only at start, so the config agent checks a
   saved config with clamd and freshclam, then restarts, in turn, each container
   in which it changes a file; with only one container running, clamd does not

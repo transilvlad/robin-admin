@@ -225,6 +225,15 @@ key or an acknowledged file write alone does not prove signing. Verify a real
 authenticated submission and its resulting DKIM signature before declaring a
 domain operational.
 
+Where Robin signs itself instead (`dkimSigning.enabled` in its `rspamd.json5`),
+it needs every key: Robin's config agent writes them to
+`/usr/local/robin/cfg/dkim/`, Robin's default `keyPath`, or, without one, Robin
+reads the active key from Robin Admin's API with `keySource: "robin-admin"` and
+its `robinAdmin` settings. A new key is promoted only once every Robin that
+signs has it. A Robin that misses a key sends that mail unsigned and counts it
+as `key_missing`, which the DKIM signing failures alert reports. See
+[DKIM keys](dkim-keys.md).
+
 Fresh Admin managed policy uses
 `path = "$LOCAL_CONFDIR/local.d/dkim/$domain.$selector.key"`,
 `sign_authenticated = true`, `sign_local = false`, and

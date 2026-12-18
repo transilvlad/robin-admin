@@ -255,7 +255,8 @@ pass the same `SUITE_AGENT_CREDENTIAL`. Assign service axes separately. Neither
 including the host-control file without its profile nor omitting it requires
 agent credentials. Admin has no dependency on the agent. Config delivery remains
 apply-only until explicitly configured otherwise; this is **not** proof that
-DKIM keys were delivered or daemons reloaded.
+DKIM keys were delivered or daemons reloaded, and a staged DKIM key is not
+promoted on an apply-only result ([DKIM keys](dkim-keys.md#robin-agent-mode)).
 
 These are local-source contracts, not claims about the suite's pinned published
 `v1.1.1` include. They retain fixed suite container/volume names and must not be
@@ -285,6 +286,11 @@ This matters especially for a Git-based Compose `include`, where relative
 paths resolve inside Compose's downloaded project rather than the parent suite.
 Set the variables in the parent project's environment or `.env` file and use
 `docker compose config` to check the resolved bind sources before starting.
+One suite secret is mounted read-only too, and no other: the API key Robin
+reads its DKIM keys with, `${SUITE_LOG_MOUNT}/../.suite/secrets/robin_admin_dkim_api_key`
+unless `ROBIN_DKIM_API_KEY_MOUNT` names another file. Run Robin's
+`.suite/init-secrets.sh`, which makes it, before starting the overlay
+([DKIM keys](dkim-keys.md#the-suites-bootstrap-key)).
 
 | Service | metrics | config | logs | How |
 |---|---|---|---|---|
