@@ -1,8 +1,11 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -134,32 +137,72 @@ func TestApplyDeletesFilesDroppedFromTheManifest(t *testing.T) {
 	}
 }
 
-// fakeContainers answers container CLI commands: inspect reports each
-// container's state ("running", "stopped", or absent), and every cp and exec
-// is recorded with the file content copied.
-func fakeContainers(t *testing.T, states map[string]string) *[]string {
+// containerHost is a fake container host. Containers listed in states exist,
+// "running" or "stopped"; any other does not. Each has files, keyed
+// "<container>:<path>": cp in and out, and exec rm, act on them. Every command
+// but inspect is recorded in ran, a cp in as "cp <container>:<path> <content>".
+type containerHost struct {
+	states map[string]string
+	files  map[string]string
+	ran    []string
+}
+
+func fakeContainers(t *testing.T, states map[string]string) *containerHost {
 	t.Helper()
-	var ran []string
+	host := &containerHost{states: states, files: map[string]string{}}
 	previous := runContainerCommand
 	runContainerCommand = func(_ context.Context, argv []string) ([]byte, error) {
 		switch argv[1] {
 		case "inspect":
 			container := argv[len(argv)-1]
-			state, ok := states[container]
+			state, ok := host.states[container]
 			if !ok {
 				return []byte("Error: No such container: " + container), errors.New("exit status 1")
 			}
 			return []byte(strconv.FormatBool(state == "running") + "\n"), nil
 		case "cp":
+			if argv[3] == "-" {
+				content, ok := host.files[argv[2]]
+				if !ok {
+					return []byte("Error: Could not find the file " + argv[2]), errors.New("exit status 1")
+				}
+				return tarOf(t, content), nil
+			}
+			if strings.HasSuffix(argv[2], "/.") {
+				break // a directory made ready for files
+			}
 			content, _ := os.ReadFile(argv[2])
-			ran = append(ran, "cp "+argv[3]+" "+strings.TrimSpace(string(content)))
+			host.files[argv[3]] = string(content)
+			host.ran = append(host.ran, "cp "+argv[3]+" "+strings.TrimSpace(string(content)))
+		case "exec":
+			if len(argv) == 6 && argv[3] == "rm" {
+				delete(host.files, argv[2]+":"+argv[5])
+			}
+			host.ran = append(host.ran, strings.Join(argv[1:], " "))
 		default:
-			ran = append(ran, strings.Join(argv[1:], " "))
+			host.ran = append(host.ran, strings.Join(argv[1:], " "))
 		}
 		return nil, nil
 	}
 	t.Cleanup(func() { runContainerCommand = previous })
-	return &ran
+	return host
+}
+
+// tarOf is a file as `docker cp <container>:<path> -` writes it.
+func tarOf(t *testing.T, content string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	archive := tar.NewWriter(&out)
+	if err := archive.WriteHeader(&tar.Header{Name: "file", Mode: 0o640, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
 }
 
 func rspamdReplicaConfig(root string) config {
@@ -171,7 +214,7 @@ func rspamdReplicaConfig(root string) config {
 func TestApplyReachesEveryRunningReplicaAndSkipsOneNotDeployed(t *testing.T) {
 	root := t.TempDir()
 	srv := manifestServer(t, "rs1", "rspamd", map[string]string{"logging.inc": "level = info;"})
-	copied := fakeContainers(t, map[string]string{"suite-rspamd-2": "running"})
+	host := fakeContainers(t, map[string]string{"suite-rspamd-2": "running"})
 	ran := fakeCommands(t, "", "")
 
 	c := rspamdReplicaConfig(root)
@@ -182,12 +225,12 @@ func TestApplyReachesEveryRunningReplicaAndSkipsOneNotDeployed(t *testing.T) {
 	if result.status != "succeeded" || !strings.HasSuffix(result.message, "applied and reloaded; also in suite-rspamd-2") {
 		t.Fatalf("applyService = %+v; want succeeded in both running containers", result)
 	}
-	if strings.Contains(strings.Join(*copied, "\n"), "suite-rspamd-3") {
-		t.Fatalf("a replica that is not deployed was touched:\n%s", strings.Join(*copied, "\n"))
+	if strings.Contains(strings.Join(host.ran, "\n"), "suite-rspamd-3") {
+		t.Fatalf("a replica that is not deployed was touched:\n%s", strings.Join(host.ran, "\n"))
 	}
 	for _, container := range []string{"suite-rspamd", "suite-rspamd-2"} {
-		if want := "cp " + container + ":/etc/rspamd/local.d/logging.inc level = info;"; !slices.Contains(*copied, want) {
-			t.Fatalf("file not copied into %s; ran:\n%s", container, strings.Join(*copied, "\n"))
+		if want := "cp " + container + ":/etc/rspamd/local.d/logging.inc level = info;"; !slices.Contains(host.ran, want) {
+			t.Fatalf("file not copied into %s; ran:\n%s", container, strings.Join(host.ran, "\n"))
 		}
 	}
 	// Every container validates before any reloads.
@@ -210,7 +253,11 @@ func TestApplyRejectedByAReplicaReloadsNothingAndRestoresEveryContainer(t *testi
 		t.Fatal(err)
 	}
 	srv := manifestServer(t, "rs1", "rspamd", map[string]string{"logging.inc": "level = info;", "new.conf": "x = 1;"})
-	copied := fakeContainers(t, map[string]string{"suite-rspamd-2": "running", "suite-rspamd-3": "running"})
+	host := fakeContainers(t, map[string]string{"suite-rspamd-2": "running", "suite-rspamd-3": "running"})
+	// Each container holds what it had; the third was set up apart, by hand.
+	for container, level := range map[string]string{"suite-rspamd": "warning", "suite-rspamd-2": "warning", "suite-rspamd-3": "error"} {
+		host.files[container+":/etc/rspamd/local.d/logging.inc"] = "level = " + level + ";"
+	}
 	var ran []string
 	previous := runApplyCommand
 	runApplyCommand = func(_ context.Context, argv []string) ([]byte, error) {
@@ -237,23 +284,20 @@ func TestApplyRejectedByAReplicaReloadsNothingAndRestoresEveryContainer(t *testi
 	if data, _ := os.ReadFile(filepath.Join(dir, "logging.inc")); string(data) != "level = warning;" {
 		t.Fatalf("changed file not restored: %q", data)
 	}
-	joined := strings.Join(*copied, "\n")
-	for _, container := range []string{"suite-rspamd", "suite-rspamd-2", "suite-rspamd-3"} {
-		for _, want := range []string{
-			"cp " + container + ":/etc/rspamd/local.d/logging.inc level = warning;",
-			"exec " + container + " rm -f /etc/rspamd/local.d/new.conf",
-		} {
-			if !strings.Contains(joined, want) {
-				t.Fatalf("%q missing; container commands:\n%s", want, joined)
-			}
-		}
+	want := map[string]string{
+		"suite-rspamd:/etc/rspamd/local.d/logging.inc":   "level = warning;",
+		"suite-rspamd-2:/etc/rspamd/local.d/logging.inc": "level = warning;",
+		"suite-rspamd-3:/etc/rspamd/local.d/logging.inc": "level = error;",
+	}
+	if !maps.Equal(host.files, want) {
+		t.Fatalf("container files = %v; want each container's own back, and new.conf gone", host.files)
 	}
 }
 
 func TestApplyGivesAStoppedReplicaTheFilesWithoutRunningAnythingInIt(t *testing.T) {
 	root := t.TempDir()
 	srv := manifestServer(t, "cl1", "clamav", map[string]string{"clamd.conf": "MaxThreads 4"})
-	copied := fakeContainers(t, map[string]string{"suite-clamav-2": "stopped"})
+	host := fakeContainers(t, map[string]string{"suite-clamav-2": "stopped"})
 	ran := fakeCommands(t, "", "")
 
 	c := config{adminURL: srv.URL, managedRoot: root,
@@ -265,8 +309,8 @@ func TestApplyGivesAStoppedReplicaTheFilesWithoutRunningAnythingInIt(t *testing.
 	if result.status != "succeeded" || !strings.HasSuffix(result.message, "restart clamav to load them; also in suite-clamav-2 (stopped)") {
 		t.Fatalf("applyService = %+v; want succeeded, naming the stopped replica", result)
 	}
-	if !slices.Contains(*copied, "cp suite-clamav-2:/etc/clamav/clamd.conf MaxThreads 4") {
-		t.Fatalf("stopped replica did not get the file; ran:\n%s", strings.Join(*copied, "\n"))
+	if !slices.Contains(host.ran, "cp suite-clamav-2:/etc/clamav/clamd.conf MaxThreads 4") {
+		t.Fatalf("stopped replica did not get the file; ran:\n%s", strings.Join(host.ran, "\n"))
 	}
 	if len(*ran) != 0 {
 		t.Fatalf("clamav has no validate or reload step, yet ran: %q", *ran)
@@ -297,5 +341,19 @@ func TestApplyStopsBeforeChangingAnythingWhenAReplicaCannotBeChecked(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc", "rspamd", "local.d", "logging.inc")); !os.IsNotExist(err) {
 		t.Fatalf("file written although the apply stopped: %v", err)
+	}
+}
+
+func TestFileMissingTellsAMissingFileFromAMissingContainer(t *testing.T) {
+	for out, missing := range map[string]bool{
+		"Error response from daemon: Could not find the file /etc/clamav/clamd.conf in container suite-clamav": true,
+		"Error: No such container:path: suite-clamav:/etc/clamav/clamd.conf":                                   true,
+		"Error: copying from container: stat /etc/clamav/clamd.conf: no such file or directory":                true,
+		"Error response from daemon: No such container: suite-clamav":                                          false,
+		"permission denied while trying to connect to the Docker daemon socket":                                false,
+	} {
+		if got := fileMissing([]byte(out)); got != missing {
+			t.Errorf("fileMissing(%q) = %v, want %v", out, got, missing)
+		}
 	}
 }

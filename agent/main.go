@@ -702,7 +702,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if copyIn {
 			destPath = path.Join(recipe.targetDir, f.rel)
 		}
-		if err := tx.backup(target, destPath); err != nil {
+		if err := tx.backup(ctx, target, destPath); err != nil {
 			return failed("backup failed: " + err.Error())
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -753,7 +753,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if copyIn {
 			destPath = path.Join(recipe.targetDir, rel)
 		}
-		if err := tx.backup(target, destPath); err != nil {
+		if err := tx.backup(ctx, target, destPath); err != nil {
 			return failed("backup failed: " + err.Error())
 		}
 		old := tx.backups[len(tx.backups)-1]

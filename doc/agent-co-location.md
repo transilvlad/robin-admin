@@ -163,6 +163,8 @@ created by `docker cp` itself, and an existing one keeps its owner and mode. A
 config dir mounted read-only into the container fails the apply with that error.
 Apply-only mode skips the copy. For `ssh` prefixes the agent can't deliver files
 remotely: mount the service's config dir at `ROBIN_AGENT_MANAGED_ROOT` instead.
+A failed apply puts back each file as that container had it, including one its
+image ships, such as `clamd.conf`.
 
 Dovecot renamed settings in 2.4 and rejects a whole include over one unknown
 setting, so the agent reports `dovecot --version` with each metrics push and

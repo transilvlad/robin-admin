@@ -1,9 +1,12 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -36,6 +39,17 @@ type fileBackup struct {
 	existed bool
 	content []byte
 	mode    os.FileMode
+	// inContainer is the file as each container had it, which is what goes
+	// back: the agent's own copy may be older, or missing, and a managed file
+	// such as clamd.conf replaces one the image ships.
+	inContainer map[string]containerFile
+}
+
+// containerFile is a file's state in one container.
+type containerFile struct {
+	existed bool
+	content []byte
+	mode    os.FileMode
 }
 
 // applyTarget is one place a service's config is applied: the service itself
@@ -60,7 +74,7 @@ type applyTx struct {
 	backups []fileBackup
 }
 
-func (tx *applyTx) backup(target, dest string) error {
+func (tx *applyTx) backup(ctx context.Context, target, dest string) error {
 	b := fileBackup{target: target, dest: dest}
 	info, err := os.Stat(target)
 	switch {
@@ -73,8 +87,59 @@ func (tx *applyTx) backup(target, dest string) error {
 	case !os.IsNotExist(err):
 		return err
 	}
+	if dest != "" {
+		for _, t := range tx.targets {
+			if t.container == "" {
+				continue
+			}
+			file, err := readContainerFile(ctx, t.cli, t.container, dest)
+			if err != nil {
+				return err
+			}
+			if b.inContainer == nil {
+				b.inContainer = map[string]containerFile{}
+			}
+			b.inContainer[t.container] = file
+		}
+	}
 	tx.backups = append(tx.backups, b)
 	return nil
+}
+
+// readContainerFile reads a file in a container, through the container CLI,
+// without running anything inside it.
+func readContainerFile(ctx context.Context, cli, container, dest string) (containerFile, error) {
+	out, err := runContainerCommand(ctx, []string{cli, "cp", container + ":" + dest, "-"})
+	if err != nil {
+		if fileMissing(out) {
+			return containerFile{}, nil
+		}
+		return containerFile{}, fmt.Errorf("%s cp %s:%s: %v: %s", cli, container, dest, err, strings.TrimSpace(truncate(out, 200)))
+	}
+	archive := tar.NewReader(bytes.NewReader(out))
+	header, err := archive.Next()
+	if err != nil {
+		return containerFile{}, fmt.Errorf("%s cp %s:%s: %v", cli, container, dest, err)
+	}
+	// Restoring a link or a directory as a file would break the service.
+	if header.Typeflag != tar.TypeReg {
+		return containerFile{}, fmt.Errorf("%s in %s is not a regular file", dest, container)
+	}
+	content, err := io.ReadAll(archive)
+	if err != nil {
+		return containerFile{}, fmt.Errorf("%s cp %s:%s: %v", cli, container, dest, err)
+	}
+	return containerFile{existed: true, content: content, mode: header.FileInfo().Mode().Perm()}, nil
+}
+
+// fileMissing reports whether `cp` failed because the container has no such
+// file: "Could not find the file" from Docker, "No such container:path" from
+// older Docker clients, "no such file or directory" from Podman. "No such
+// container" alone means the container is gone, which is an error.
+func fileMissing(out []byte) bool {
+	lower := strings.ToLower(string(out))
+	return strings.Contains(lower, "could not find the file") || strings.Contains(lower, "no such container:path") ||
+		strings.Contains(lower, "no such file")
 }
 
 // rememberPostconf records the current main.cf values of keys an apply is
@@ -167,8 +232,8 @@ func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
 			continue
 		}
 		var err error
-		if b.existed {
-			_, err = runContainerCommand(ctx, []string{t.cli, "cp", b.target, t.container + ":" + b.dest})
+		if file := b.inContainer[t.container]; file.existed {
+			err = writeContainerFile(ctx, t.cli, t.container, b.dest, file)
 		} else {
 			err = removeInContainer(ctx, t.cli, t.container, b.dest)
 		}
@@ -180,6 +245,28 @@ func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
 		return errors.New(strings.Join(failed, "; "))
 	}
 	return nil
+}
+
+// writeContainerFile puts a file's earlier content and mode back in a container.
+func writeContainerFile(ctx context.Context, cli, container, dest string, file containerFile) error {
+	staged, err := os.CreateTemp("", "robin-agent-restore-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged.Name())
+	_, err = staged.Write(file.content)
+	if closeErr := staged.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	// docker cp gives the copy the source's mode.
+	if err := os.Chmod(staged.Name(), file.mode); err != nil {
+		return err
+	}
+	_, err = runContainerCommand(ctx, []string{cli, "cp", staged.Name(), container + ":" + dest})
+	return err
 }
 
 // removeInContainer deletes a file in the container. Minimal images ship no
