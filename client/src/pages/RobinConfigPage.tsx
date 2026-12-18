@@ -2,7 +2,7 @@
  * Robin Configuration page with tabs for each config file.
  */
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import {
   RefreshCw,
   Save,
@@ -60,6 +60,7 @@ import { VaultConfigForm } from '../components/robin-config/VaultConfigForm';
 import { JsonConfigForm } from '../components/robin-config/JsonConfigForm';
 import { useServices } from '../context/ServiceContext';
 import type { ClamavConfigState } from '../types';
+import { largestMessageSizeLimit, withOverride } from '../utils/clamavStreamLimit';
 import type { ConfigFileInfo, ConfigFileData } from '../types/robin-config';
 
 // Icon mapping for config files
@@ -138,6 +139,10 @@ export function RobinConfigPage() {
   const [loadedClamavLink, setLoadedClamavLink] = useState<string | null>(null);
   const [clamavLinkInherited, setClamavLinkInherited] = useState(false);
   const [linkedClamavConfig, setLinkedClamavConfig] = useState<ClamavConfigState | null>(null);
+  const [messageSizeLimit, setMessageSizeLimit] = useState<number | null>(null);
+  // Counts ClamAV link requests, and selection changes, so a slow answer is
+  // not applied to another file or server.
+  const clamavLinkRequest = useRef(0);
 
   // Fetch files list and server IDs
   const fetchFiles = useCallback(async () => {
@@ -218,8 +223,36 @@ export function RobinConfigPage() {
   }, [fetchConfig]);
 
   useEffect(() => {
+    clamavLinkRequest.current += 1;
+  }, [selectedFile, selectedServerId]);
+
+  // The ClamAV page warns when the linked clamd cannot take this Robin's
+  // largest message, so it needs Robin's listener limits.
+  useEffect(() => {
+    setMessageSizeLimit(null);
+    if (selectedFile !== 'clamav.json5') {
+      return;
+    }
+
+    let cancelled = false;
+    robinConfigApi.getFile('server.json5', selectedServerId)
+      .then((response) => {
+        if (cancelled) return;
+        const server = response.data;
+        setMessageSizeLimit(server ? largestMessageSizeLimit(withOverride(server.base.config, server.override?.config)) : null);
+      })
+      .catch(() => {
+        if (!cancelled) setMessageSizeLimit(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFile, selectedServerId]);
+
+  useEffect(() => {
+    setLinkedClamavConfig(null);
     if (selectedFile !== 'clamav.json5' || !clamavLink) {
-      setLinkedClamavConfig(null);
       return;
     }
 
@@ -347,6 +380,7 @@ export function RobinConfigPage() {
     setHasChanges(true);
     setSuccess('');
 
+    const request = ++clamavLinkRequest.current;
     if (!serviceId) {
       setLinkedClamavConfig(null);
       return;
@@ -354,6 +388,7 @@ export function RobinConfigPage() {
 
     try {
       const response = await clamavApi.getConfig(serviceId);
+      if (request !== clamavLinkRequest.current) return;
       const nextConfig = response.data ?? null;
       setLinkedClamavConfig(nextConfig);
       const endpoint = nextConfig?.endpoint;
@@ -366,7 +401,7 @@ export function RobinConfigPage() {
         setHasChanges(true);
       }
     } catch {
-      setError('Failed to load linked ClamAV service endpoint');
+      if (request === clamavLinkRequest.current) setError('Failed to load linked ClamAV service endpoint');
     }
   };
 
@@ -404,6 +439,8 @@ export function RobinConfigPage() {
             onLinkedServiceChange={handleClamavLinkChange}
             linkedEndpoint={linkedClamavConfig?.endpoint ?? null}
             linkInherited={clamavLinkInherited}
+            linkedStreamMaxLength={linkedClamavConfig?.clamd.streamMaxLength ?? null}
+            messageSizeLimit={messageSizeLimit}
           />
         );
       case 'rspamd.json5':

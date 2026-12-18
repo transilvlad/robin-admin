@@ -7,6 +7,8 @@ import { TextField, NumberField, ToggleField, SelectField } from './ConfigField'
 import { FAILURE_ACTION_OPTIONS } from './failureActions';
 import type { ClamavConfig, FailureAction } from '../../types/robin-config';
 import type { FleetService } from '../../types';
+import { streamLimitTooSmall } from '../../utils/clamavStreamLimit';
+import { formatBytes } from '../../utils/format';
 
 interface ClamavConfigFormProps {
   config: Partial<ClamavConfig>;
@@ -18,6 +20,10 @@ interface ClamavConfigFormProps {
   onLinkedServiceChange?: (serviceId: string | null) => void;
   linkedEndpoint?: { host: string; port: number } | null;
   linkInherited?: boolean;
+  /** The linked ClamAV service's StreamMaxLength. */
+  linkedStreamMaxLength?: string | null;
+  /** The largest message this Robin accepts, in bytes. */
+  messageSizeLimit?: number | null;
 }
 
 export function ClamavConfigForm({
@@ -30,6 +36,8 @@ export function ClamavConfigForm({
   onLinkedServiceChange,
   linkedEndpoint,
   linkInherited = false,
+  linkedStreamMaxLength,
+  messageSizeLimit,
 }: ClamavConfigFormProps) {
   const update = <K extends keyof ClamavConfig>(key: K, value: ClamavConfig[K]) => {
     onChange({ ...config, [key]: value });
@@ -40,6 +48,7 @@ export function ClamavConfigForm({
   const endpointDrift = linkedEndpoint
     ? config.host !== linkedEndpoint.host || config.port !== linkedEndpoint.port
     : false;
+  const streamTooSmall = Boolean(linkedStreamMaxLength && messageSizeLimit && streamLimitTooSmall(linkedStreamMaxLength, messageSizeLimit));
 
   return (
     <div className="space-y-4">
@@ -76,6 +85,12 @@ export function ClamavConfigForm({
               This linked ClamAV service has no address in Fleet yet, so host and port cannot be auto-filled.
             </div>
           ) : null}
+
+          {streamTooSmall && (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-200">
+              The linked ClamAV service takes streams up to {linkedStreamMaxLength}, which leaves no room above this Robin&apos;s message size limit ({formatBytes(messageSizeLimit)}) for the Received header Robin adds before scanning. ClamAV refuses the largest messages and Robin defers them: raise Max stream size in ClamAV Config.
+            </div>
+          )}
 
           {linkedEndpoint && endpointDrift && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-200">

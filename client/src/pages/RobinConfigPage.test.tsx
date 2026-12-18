@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RobinConfigPage } from './RobinConfigPage';
@@ -101,6 +101,94 @@ describe('RobinConfigPage', () => {
     expect(screen.getByDisplayValue('3311')).toBeInTheDocument();
     expect(screen.getByText('antivirus-backend:3311')).toBeInTheDocument();
     expect(getClamavConfig).toHaveBeenCalledWith('suite-clamav');
+  });
+
+  it('fills the host and port from the service linked last, whichever answers first', async () => {
+    getFiles.mockResolvedValue({
+      data: [{ fileName: 'clamav.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' }],
+    });
+    getFile.mockResolvedValue({
+      data: {
+        fileName: 'clamav.json5',
+        base: { config: { enabled: true, host: 'localhost', port: 3310 }, updatedAt: '2024-01-01T00:00:00Z', sha256: 'base' },
+        override: null,
+      },
+    });
+    useServicesMock.mockReturnValue({
+      clamavServices: [{ serviceId: 'clamav-1', name: 'ClamAV 1' }, { serviceId: 'clamav-2', name: 'ClamAV 2' }],
+      robinServices: [],
+    });
+    const answers = new Map<string, ((value: unknown) => void)[]>();
+    getClamavConfig.mockImplementation((serviceId: string) => new Promise((resolve) => {
+      answers.set(serviceId, [...(answers.get(serviceId) ?? []), resolve]);
+    }));
+    const answer = (serviceId: string) => answers.get(serviceId)?.forEach((resolve) => resolve({
+      data: { serviceId, serviceName: serviceId, endpoint: { host: `${serviceId}-host`, port: 3310 }, clamd: { streamMaxLength: '25M' } },
+    }));
+
+    render(<MemoryRouter><RobinConfigPage /></MemoryRouter>);
+    const link = await screen.findByRole('combobox', { name: 'Linked ClamAV service' });
+    fireEvent.change(link, { target: { value: 'clamav-1' } });
+    fireEvent.change(link, { target: { value: 'clamav-2' } });
+
+    await act(async () => answer('clamav-2'));
+    expect(await screen.findByDisplayValue('clamav-2-host')).toBeInTheDocument();
+    await act(async () => answer('clamav-1'));
+    expect(screen.getByDisplayValue('clamav-2-host')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('clamav-1-host')).not.toBeInTheDocument();
+  });
+
+  it('warns when the linked ClamAV takes no stream larger than Robin\'s largest message', async () => {
+    getFiles.mockResolvedValue({
+      data: [{ fileName: 'clamav.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' }],
+    });
+    getFile.mockImplementation(async (fileName: string) => ({
+      data: {
+        fileName,
+        base: {
+          config: fileName === 'server.json5'
+            ? { smtpConfig: { messageSizeLimit: 20971520 }, submissionConfig: { messageSizeLimit: 10485760 } }
+            : { enabled: true, host: 'localhost', port: 3310 },
+          updatedAt: '2024-01-01T00:00:00Z',
+          sha256: 'base',
+        },
+        override: null,
+      },
+    }));
+    getClamavLink.mockResolvedValue({ data: { serverId: 'default', serviceId: 'suite-clamav', sourceServerId: null, inherited: false } });
+    useServicesMock.mockReturnValue({ clamavServices: [{ serviceId: 'suite-clamav', name: 'Suite ClamAV' }], robinServices: [] });
+    getClamavConfig.mockResolvedValue({
+      data: { serviceId: 'suite-clamav', serviceName: 'Suite ClamAV', endpoint: { host: 'antivirus-backend', port: 3310 }, clamd: { streamMaxLength: '20M' } },
+    });
+
+    render(<MemoryRouter><RobinConfigPage /></MemoryRouter>);
+
+    expect(await screen.findByText(/takes streams up to 20M/)).toHaveTextContent('message size limit (20 MB)');
+    expect(getFile).toHaveBeenCalledWith('server.json5', 'default');
+  });
+
+  it('does not warn when the linked ClamAV has room for Robin\'s largest message', async () => {
+    getFiles.mockResolvedValue({
+      data: [{ fileName: 'clamav.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' }],
+    });
+    getFile.mockImplementation(async (fileName: string) => ({
+      data: {
+        fileName,
+        base: { config: fileName === 'server.json5' ? { smtpConfig: { messageSizeLimit: 20971520 } } : { enabled: true }, updatedAt: '2024-01-01T00:00:00Z', sha256: 'base' },
+        override: null,
+      },
+    }));
+    getClamavLink.mockResolvedValue({ data: { serverId: 'default', serviceId: 'suite-clamav', sourceServerId: null, inherited: false } });
+    useServicesMock.mockReturnValue({ clamavServices: [{ serviceId: 'suite-clamav', name: 'Suite ClamAV' }], robinServices: [] });
+    getClamavConfig.mockResolvedValue({
+      data: { serviceId: 'suite-clamav', serviceName: 'Suite ClamAV', endpoint: { host: 'antivirus-backend', port: 3310 }, clamd: { streamMaxLength: '25M' } },
+    });
+
+    render(<MemoryRouter><RobinConfigPage /></MemoryRouter>);
+
+    expect(await screen.findByText('Linked endpoint:', { exact: false })).toBeInTheDocument();
+    await waitFor(() => expect(getFile).toHaveBeenCalledWith('server.json5', 'default'));
+    expect(screen.queryByText(/takes streams up to/)).not.toBeInTheDocument();
   });
 
   it('does not mistake an old successful HTTP response for an applied configuration', async () => {
