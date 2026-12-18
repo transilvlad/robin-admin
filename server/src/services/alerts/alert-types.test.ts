@@ -24,6 +24,7 @@ describe('alert type catalog', () => {
       ['postfix_bounce_rate', 20],
       ['dovecot_auth_failures', 100],
       ['cyrus_auth_failures', 100],
+      ['dkim_signing_failures', 0],
       ['postgres_connections', 80],
       ['postgres_cache_hit', 95],
       ['mariadb_connections', 80],

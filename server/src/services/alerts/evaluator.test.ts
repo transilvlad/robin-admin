@@ -216,6 +216,16 @@ describe('rate alert evidence', () => {
     expect(buildEvidence(row({ service_type: 'cyrus', cyrus_timestamp: null }), subscription, now)).toMatchObject({ value: null, failing: null });
   });
 
+  it('fails on any DKIM signing failure for an enabled domain, and is unknown for a Robin without the counters', () => {
+    const subscription = { alertType: 'dkim_signing_failures' as const, enabled: true, threshold: 0 };
+    expect(buildEvidence(row({ service_type: 'robin', robin_dkim_timestamp: sampledAt, robin_dkim_window_failures: '3' }), subscription, now))
+      .toMatchObject({ value: 3, failing: true, unit: 'failures', observationKey: sampledAt.toISOString() });
+    expect(buildEvidence(row({ service_type: 'robin', robin_dkim_timestamp: sampledAt, robin_dkim_window_failures: '0' }), subscription, now))
+      .toMatchObject({ value: 0, failing: false });
+    expect(buildEvidence(row({ service_type: 'robin', robin_dkim_timestamp: null, robin_dkim_window_failures: null }), subscription, now))
+      .toMatchObject({ value: null, failing: null });
+  });
+
   it('fails the auth failure spike above the threshold and is unknown without samples', () => {
     const subscription = { alertType: 'dovecot_auth_failures' as const, enabled: true, threshold: 100 };
     expect(buildEvidence(row({

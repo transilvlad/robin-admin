@@ -1530,6 +1530,16 @@ export interface RspamdDkimDomain {
   stagedSelector: string | null;
 }
 
+/** What Robin signed, and failed to sign, for a domain over the last day. */
+export interface RspamdDkimSigningStats {
+  domainId: number;
+  /** Null when no Robin reported signing for the domain: unknown, not zero. */
+  signed: number | null;
+  failures: number | null;
+  /** key_missing, key_unauthorized, signer_failed or lookup_failed. */
+  failuresByReason: Record<string, number>;
+}
+
 /** Whether the signers that need a staged key have it. */
 export interface RspamdDkimKeyDelivery {
   /**

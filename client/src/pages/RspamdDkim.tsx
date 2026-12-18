@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpCircle, KeyRound, RefreshCw, RotateCw, Save, SearchCheck, ShieldOff } from 'lucide-react';
 import { ApiError, rspamdApi } from '../api/client';
-import type { RspamdDkimDomain, RspamdDkimSelector } from '../types';
+import type { RspamdDkimDomain, RspamdDkimSelector, RspamdDkimSigningStats } from '../types';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -56,6 +56,7 @@ export function RspamdDkimPage() {
   const [domains, setDomains] = useState<RspamdDkimDomain[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectors, setSelectors] = useState<RspamdDkimSelector[]>([]);
+  const [signingStats, setSigningStats] = useState<Map<number, RspamdDkimSigningStats>>(new Map());
   const [createForm, setCreateForm] = useState<DomainEditor>(EMPTY_DOMAIN);
   const [editForm, setEditForm] = useState<DomainEditor>(EMPTY_DOMAIN);
   const [importForm, setImportForm] = useState<ImportKeyEditor>(EMPTY_IMPORT);
@@ -90,6 +91,16 @@ export function RspamdDkimPage() {
     }
   };
 
+  // Stats are extra: when they cannot be read, every domain shows unknown.
+  const loadSigningStats = async () => {
+    try {
+      const response = await rspamdApi.getSigningStats();
+      setSigningStats(new Map((response.data ?? []).map((stats) => [stats.domainId, stats])));
+    } catch {
+      setSigningStats(new Map());
+    }
+  };
+
   const loadSelectors = async (domainId: number) => {
     try {
       const response = await rspamdApi.listSelectors(domainId);
@@ -102,6 +113,7 @@ export function RspamdDkimPage() {
   useEffect(() => {
     if (selectedRspamdService) {
       void loadDomains();
+      void loadSigningStats();
     } else {
       setDomains([]);
       setSelectedId(null);
@@ -149,7 +161,7 @@ export function RspamdDkimPage() {
   }
 
   const refresh = async () => {
-    await loadDomains(selectedId);
+    await Promise.all([loadDomains(selectedId), loadSigningStats()]);
     if (selectedId) {
       await loadSelectors(selectedId);
     }
@@ -362,6 +374,7 @@ export function RspamdDkimPage() {
                         <> · Staged: <span className="font-mono">{domain.stagedSelector}</span></>
                       )}
                     </div>
+                    <SigningStatsLine stats={signingStats.get(domain.id)} />
                   </button>
                 ))}
               </div>
@@ -758,4 +771,33 @@ function buildSuggestedSelector(selectors: RspamdDkimSelector[], date = new Date
     }
   }
   return `${prefix}-next`;
+}
+
+const FAILURE_REASONS: Record<string, string> = {
+  key_missing: 'key missing or invalid',
+  key_unauthorized: 'API key refused',
+  signer_failed: 'signer failed',
+  lookup_failed: 'key lookup failed',
+};
+
+// Unknown, not zero, when no Robin reported signing for the domain: an older
+// Robin does not count it, and Robin counts a domain only once it signs for it.
+function SigningStatsLine({ stats }: { stats: RspamdDkimSigningStats | undefined }) {
+  const signed = stats?.signed ?? null;
+  const failures = stats?.failures ?? null;
+  const reasons = Object.entries(stats?.failuresByReason ?? {})
+    .filter(([, total]) => total > 0)
+    .map(([reason, total]) => `${FAILURE_REASONS[reason] ?? reason}: ${total.toLocaleString()}`)
+    .join(', ');
+  return (
+    <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+      Signed (24h): <span className="font-medium">{signed === null ? 'unknown' : signed.toLocaleString()}</span>
+      {' · '}
+      Signing failures (24h):{' '}
+      <span className={failures ? 'font-medium text-red-600 dark:text-red-400' : 'font-medium'}>
+        {failures === null ? 'unknown' : failures.toLocaleString()}
+      </span>
+      {reasons && <> ({reasons})</>}
+    </div>
+  );
 }

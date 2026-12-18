@@ -26,6 +26,7 @@ import {
   getTrainingCorpus,
   importDkimKey,
   listDkimSelectorsWithDelivery,
+  listDkimSigningStats,
   listRspamdConfigScopes,
   promoteDkimSelectorAnyway,
   resetRspamdManagedFile,
@@ -541,6 +542,11 @@ router.post('/scans/:id/fuzzy', async (req: Request, res: Response) => {
 
 router.get('/dkim/domains', async (_req: Request, res: Response) => {
   res.json({ success: true, data: await listDkimDomains() });
+});
+
+// What Robin signed, and failed to sign, for each domain over the last day.
+router.get('/dkim/signing-stats', async (_req: Request, res: Response) => {
+  res.json({ success: true, data: await listDkimSigningStats() });
 });
 
 router.post('/dkim/domains', async (req: Request, res: Response) => {

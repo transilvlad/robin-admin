@@ -17,6 +17,7 @@ export const ALERT_TYPES = [
   'mariadb_replica_lag',
   'redis_hit_ratio',
   'clamav_database_age',
+  'dkim_signing_failures',
   'monitoring_issue',
   'email_delivery_failure',
   'telemetry_rule',

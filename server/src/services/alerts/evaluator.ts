@@ -12,6 +12,7 @@ import type {
   AlertWebhookAdapter,
   JsonRecord,
 } from '../../types/alerts.js';
+import { ROBIN_DKIM_SENDER_DOMAIN_REASONS } from '../metrics-poller.js';
 import type { FleetServiceType } from '../service-types.js';
 import { ALERT_CATALOG } from './alert-types.js';
 import { buildSentryAlertPayload } from './sentry.js';
@@ -63,6 +64,8 @@ export interface EvaluationRow {
   redis_hit_ratio: number | null;
   clamav_timestamp: Date | null;
   database_updated_at: Date | null;
+  robin_dkim_timestamp: Date | null;
+  robin_dkim_window_failures: string | null;
 }
 
 interface WebhookEvaluationRow {
@@ -374,6 +377,11 @@ export function buildEvidence(row: EvaluationRow, subscription: AlertSubscriptio
       observedAt = row.cyrus_timestamp ?? observedAt;
       observationKey = row.cyrus_timestamp?.toISOString() ?? 'missing';
       break;
+    case 'dkim_signing_failures':
+      value = row.reachable === true && row.robin_dkim_timestamp ? numberValue(row.robin_dkim_window_failures) ?? 0 : null;
+      observedAt = row.robin_dkim_timestamp ?? observedAt;
+      observationKey = row.robin_dkim_timestamp?.toISOString() ?? 'missing';
+      break;
     case 'dovecot_auth_failures':
       value = row.reachable === true && row.dovecot_timestamp ? numberValue(row.dovecot_window_auth_failures) ?? 0 : null;
       observedAt = row.dovecot_timestamp ?? observedAt;
@@ -568,7 +576,8 @@ async function loadEvaluationRows(client: PoolClient): Promise<EvaluationRow[]> 
            pfw.delivered AS postfix_window_delivered, pfw.deferred AS postfix_window_deferred,
            pfw.bounced AS postfix_window_bounced,
            dv.timestamp AS dovecot_timestamp, dvw.auth_failures AS dovecot_window_auth_failures,
-           cy.timestamp AS cyrus_timestamp, cyw.auth_failures AS cyrus_window_auth_failures
+           cy.timestamp AS cyrus_timestamp, cyw.auth_failures AS cyrus_window_auth_failures,
+           rdk.timestamp AS robin_dkim_timestamp, rdk.failures AS robin_dkim_window_failures
     FROM fleet_services fs
     LEFT JOIN fleet_service_observations o ON o.fleet_service_id = fs.id
     LEFT JOIN LATERAL (
@@ -641,6 +650,28 @@ async function loadEvaluationRows(client: PoolClient): Promise<EvaluationRow[]> 
         WINDOW w AS (ORDER BY timestamp)
       ) steps
     ) mdw ON fs.service_type = 'mariadb'
+    LEFT JOIN LATERAL (
+      -- Failures to sign for an enabled DKIM domain: Robin labels a refused API
+      -- key and a failed lookup with the sender domain, the other reasons with
+      -- the d= domain. Only samples with DKIM counters count, so a Robin that
+      -- exports none is unknown rather than healthy.
+      SELECT MAX(history.timestamp) AS timestamp, COALESCE(SUM(domains.failures), 0) AS failures
+      FROM robin_metrics_history history
+      CROSS JOIN LATERAL (
+        SELECT SUM(failure.value::numeric) AS failures
+        FROM jsonb_each(history.dkim_signing_increase) domain
+        CROSS JOIN LATERAL jsonb_each_text(COALESCE(domain.value->'failures', '{}'::jsonb)) failure
+        WHERE EXISTS (
+          SELECT 1 FROM rspamd_dkim_domains dkim
+          WHERE dkim.enabled AND domain.key = CASE
+            WHEN failure.key IN (${ROBIN_DKIM_SENDER_DOMAIN_REASONS.map((reason) => `'${reason}'`).join(', ')}) THEN lower(dkim.domain)
+            ELSE lower(dkim.sign_domain)
+          END
+        )
+      ) domains
+      WHERE history.fleet_service_id = fs.id AND history.dkim_signing_increase <> '{}'::jsonb
+        AND history.timestamp >= NOW() - INTERVAL '${RATE_WINDOW_MINUTES} minutes'
+    ) rdk ON fs.service_type = 'robin'
     WHERE fs.enabled = true
     ORDER BY fs.id
   `);

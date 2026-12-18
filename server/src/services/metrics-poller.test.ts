@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as connection from '../db/connection.js';
 import * as serviceMetrics from '../db/queries/service-metrics.js';
 import * as secrets from '../db/queries/fleet-service-secrets.js';
-import { getLiveRspamdMetrics, getLiveRobinMetrics, getRawRobinMetrics, getRobinMetricsHistory, buildRspamdSnapshotFromRaw, buildRobinSnapshotFromRaw, withRobinProcessCpu } from './metrics-poller.js';
+import { getLiveRspamdMetrics, getLiveRobinMetrics, getRawRobinMetrics, getRobinMetricsHistory, buildRspamdSnapshotFromRaw, buildRobinSnapshotFromRaw, robinDkimSigningIncrease, withRobinProcessCpu } from './metrics-poller.js';
 import { config } from '../config.js';
 
 vi.mock('../db/connection.js');
@@ -405,6 +405,45 @@ describe('buildRobinSnapshotFromRaw (agent mode)', () => {
     ].join('\n');
     expect(buildRobinSnapshotFromRaw('robin1', prom).queueId).toBe('5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70');
     expect(buildRobinSnapshotFromRaw('robin1', 'email_receipt_start 42\n').queueId).toBeNull();
+  });
+
+  it('reads the DKIM signing counters by domain and failure reason', () => {
+    const prom = [
+      '# TYPE robin_dkim_signed_total counter',
+      'robin_dkim_signed_total{domain="Example.com"} 120.0',
+      'robin_dkim_signed_total{domain="example.org"} 7.0',
+      'robin_dkim_signing_failures_total{domain="example.com",reason="key_missing"} 2.0',
+      'robin_dkim_signing_failures_total{domain="example.com",reason="lookup_failed"} 1.0',
+      'robin_dkim_signing_failures_total{domain="failing.example",reason="signer_failed"} 4.0',
+      'robin_dkim_signed_total{domain=""} 9.0',
+    ].join('\n');
+    expect(buildRobinSnapshotFromRaw('robin1', prom).dkimSigning).toEqual({
+      'example.com': { signed: 120, failures: { key_missing: 2, lookup_failed: 1 } },
+      'example.org': { signed: 7, failures: {} },
+      'failing.example': { signed: 0, failures: { signer_failed: 4 } },
+    });
+    expect(buildRobinSnapshotFromRaw('robin1', 'email_receipt_start 42\n').dkimSigning).toEqual({});
+  });
+});
+
+describe('robinDkimSigningIncrease', () => {
+  it('counts what each counter rose by, all of a new series, and all of a counter a restart reset', () => {
+    expect(robinDkimSigningIncrease(
+      {
+        'example.com': { signed: 130, failures: { key_missing: 2, lookup_failed: 1 } },
+        'restarted.example': { signed: 3, failures: {} },
+        'new.example': { signed: 5, failures: {} },
+      },
+      {
+        'example.com': { signed: 120, failures: { key_missing: 2 } },
+        'restarted.example': { signed: 40, failures: {} },
+        'gone.example': { signed: 9, failures: {} },
+      },
+    )).toEqual({
+      'example.com': { signed: 10, failures: { key_missing: 0, lookup_failed: 1 } },
+      'restarted.example': { signed: 3, failures: {} },
+      'new.example': { signed: 5, failures: {} },
+    });
   });
 });
 

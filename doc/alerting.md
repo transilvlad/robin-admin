@@ -42,6 +42,7 @@ Choose the **Robin Beacon** format to show alerts as desktop notifications in [R
 | Oldest deferred message | Postfix | Older than 900 seconds |
 | Postfix bounce/deferral rate | Postfix | Bounced + deferred above 20% of delivery attempts over 15 minutes (needs at least 20 attempts) |
 | Dovecot auth failure spike | Dovecot | More than 100 failed authentications over 15 minutes |
+| DKIM signing failures | Robin | Any failure to sign mail for an enabled [DKIM domain](dkim-keys.md#signing-failures) over 15 minutes, from Robin's `robin_dkim_signing_failures_total` counter: mail sent unsigned (a missing or invalid key, a refused API key) or deferred (a signer or lookup failure); unknown for a Robin that does not export it |
 | PostgreSQL connection use | PostgreSQL | Above 80% |
 | PostgreSQL cache hit ratio | PostgreSQL | Below 95% |
 | MariaDB connection use | MariaDB | Above 80% of `max_connections` |

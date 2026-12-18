@@ -139,6 +139,23 @@ describe('RspamdDkimPage staged keys', () => {
     await waitFor(() => expect(api.promoteSelector).toHaveBeenCalledWith(2));
   });
 
+  it("shows the last day's signing for a domain, and unknown rather than zero when no Robin reported it", async () => {
+    api.getSigningStats.mockResolvedValue({
+      success: true,
+      data: [{ domainId: domain.id, signed: 1200, failures: 4, failuresByReason: { key_missing: 2, key_unauthorized: 1, lookup_failed: 1, signer_failed: 0 } }],
+    });
+    render(<RspamdDkimPage />);
+
+    expect(await screen.findByText('1,200')).toBeTruthy();
+    expect(screen.getByText('4')).toBeTruthy();
+    expect(screen.getByText(/key missing or invalid: 2, API key refused: 1, key lookup failed: 1\)/)).toBeTruthy();
+
+    cleanup();
+    api.getSigningStats.mockRejectedValue(new Error('down'));
+    render(<RspamdDkimPage />);
+    await waitFor(() => expect(screen.getAllByText('unknown')).toHaveLength(2));
+  });
+
   it('warns about an active key Robin Admin does not hold', async () => {
     api.listSelectors.mockResolvedValue({ success: true, data: [selector({ hasPrivateKey: false })] });
     render(<RspamdDkimPage />);

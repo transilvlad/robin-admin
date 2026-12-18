@@ -15,6 +15,8 @@ const LATE_COLUMNS: Array<[table: string, column: string]> = [
   ['rspamd_dkim_selectors', 'private_key_enc'],
   ['rspamd_dkim_selectors', 'dns_verified_at'],
   ['rspamd_dkim_selectors', 'delivered_at'],
+  ['robin_metrics_history', 'dkim_signing'],
+  ['robin_metrics_history', 'dkim_signing_increase'],
   ['telemetry_alert_states', 'issue_id'],
   ['alert_deliveries', 'telemetry_alert_issue_id'],
   ['alert_deliveries', 'telemetry_alert_issue_revision'],

@@ -96,6 +96,27 @@ export interface RobinQueueNodeRows {
  */
 export type RobinQueueRows = Record<string, RobinQueueNodeRows>;
 
+/** One domain's DKIM signing counters: messages signed, and failures by reason. */
+export interface RobinDkimDomainCounts {
+  signed: number;
+  failures: Record<string, number>;
+}
+
+/**
+ * DKIM signing counters by the domain Robin labels them with (lower-cased),
+ * from robin_dkim_signed_total and robin_dkim_signing_failures_total. A
+ * domain appears once Robin has signed, or failed to sign, its mail.
+ */
+export type RobinDkimSigning = Record<string, RobinDkimDomainCounts>;
+
+/**
+ * Failure reasons Robin counts under the sender domain: a refused API key and
+ * a failed lookup come before a signing domain is known. Signed messages and
+ * the other reasons (key_missing, signer_failed) are counted under the signing
+ * domain (d=).
+ */
+export const ROBIN_DKIM_SENDER_DOMAIN_REASONS: readonly string[] = ['key_unauthorized', 'lookup_failed'];
+
 interface RobinMetricsSample {
   timestamp: Date;
   emailReceiptStart: number;
@@ -145,6 +166,12 @@ interface RobinMetricsSample {
    * sharing a queue. Null for an older Robin, or one that has not read it yet.
    */
   queueId: string | null;
+  /**
+   * Empty when Robin exports no DKIM counters; null for a sample stored before
+   * Robin Admin read them. Against an empty one, a series that appears is new
+   * since then and all of it counts; against null, there is nothing to measure.
+   */
+  dkimSigning: RobinDkimSigning | null;
 }
 
 export interface RobinMetricsSnapshot extends RobinMetricsSample {
@@ -218,6 +245,8 @@ interface RobinRates {
   rateEmailStart: number;
   rateEmailSuccess: number;
   rateRejections: number;
+  /** What each DKIM counter rose by since the previous sample; null without one to compare with. */
+  dkimSigningIncrease: RobinDkimSigning | null;
 }
 
 interface EndpointProbe {
@@ -281,6 +310,7 @@ interface RobinHistoryRowDb {
   process_cpu_time_ns: number | string | null;
   queue_rows: RobinQueueRows | null;
   queue_id: string | null;
+  dkim_signing?: RobinDkimSigning | null;
   system_cpu_count: number | string | null;
   system_load_average: number | string | null;
   rate_email_start: number | string;
@@ -819,6 +849,7 @@ function extractRobinSample(metrics: Map<string, number>): RobinMetricsSample {
     systemLoadAverage: getMetric(metrics, 'system_load_average_1m'),
     queueRows: extractRobinQueueRows(metrics),
     queueId: extractRobinQueueId(metrics),
+    dkimSigning: extractRobinDkimSigning(metrics),
   };
 }
 
@@ -846,6 +877,45 @@ function extractRobinQueueRows(metrics: Map<string, number>): RobinQueueRows | n
     rows[node][known] += value;
   }
   return rows;
+}
+
+function extractRobinDkimSigning(metrics: Map<string, number>): RobinDkimSigning {
+  const signing: RobinDkimSigning = {};
+  for (const [key, value] of metrics) {
+    const signed = key.startsWith('robin_dkim_signed_total{');
+    if (!signed && !key.startsWith('robin_dkim_signing_failures_total{')) continue;
+    const labels = prometheusLabels(key);
+    const domain = labels.domain?.trim().toLowerCase();
+    if (!domain) continue;
+    const counts = signing[domain] ??= { signed: 0, failures: {} };
+    if (signed) {
+      counts.signed += value;
+    } else {
+      const reason = labels.reason || 'unknown';
+      counts.failures[reason] = (counts.failures[reason] ?? 0) + value;
+    }
+  }
+  return signing;
+}
+
+// A counter's rise between samples: all of it when it is new since the last
+// sample (Robin exports a series once it first counts) or was reset by a
+// restart.
+function counterIncrease(current: number, previous: number | undefined): number {
+  return previous === undefined || current < previous ? current : current - previous;
+}
+
+export function robinDkimSigningIncrease(current: RobinDkimSigning, previous: RobinDkimSigning): RobinDkimSigning {
+  const increase: RobinDkimSigning = {};
+  for (const [domain, counts] of Object.entries(current)) {
+    const before = previous[domain];
+    const failures: Record<string, number> = {};
+    for (const [reason, value] of Object.entries(counts.failures)) {
+      failures[reason] = counterIncrease(value, before?.failures[reason]);
+    }
+    increase[domain] = { signed: counterIncrease(counts.signed, before?.signed), failures };
+  }
+  return increase;
 }
 
 function extractRobinQueueId(metrics: Map<string, number>): string | null {
@@ -893,7 +963,7 @@ export function withRobinProcessCpu(current: RobinMetricsSnapshot, previous: Rob
 
 function calculateRobinRates(current: RobinMetricsSnapshot, previous: RobinMetricsSnapshot | null): RobinRates {
   if (!previous) {
-    return { rateEmailStart: 0, rateEmailSuccess: 0, rateRejections: 0 };
+    return { rateEmailStart: 0, rateEmailSuccess: 0, rateRejections: 0, dkimSigningIncrease: null };
   }
 
   const dtMinutes = Math.max((current.timestamp.getTime() - previous.timestamp.getTime()) / 60000, 0.001);
@@ -909,6 +979,10 @@ function calculateRobinRates(current: RobinMetricsSnapshot, previous: RobinMetri
     rateEmailStart: Math.round((Math.max(0, deltaStart) / dtMinutes) * 100) / 100,
     rateEmailSuccess: Math.round((Math.max(0, deltaSuccess) / dtMinutes) * 100) / 100,
     rateRejections: Math.round((Math.max(0, currentRejections - previousRejections) / dtMinutes) * 100) / 100,
+    // A sample from before these counters were read gives nothing to compare with.
+    dkimSigningIncrease: current.dkimSigning && previous.dkimSigning
+      ? robinDkimSigningIncrease(current.dkimSigning, previous.dkimSigning)
+      : null,
   };
 }
 
@@ -939,12 +1013,14 @@ async function storeRobinSnapshot(
        jvm_gc_memory_allocated, jvm_gc_memory_promoted, jvm_gc_live_data_size, jvm_gc_max_data_size,
        jvm_buffer_count, jvm_buffer_memory_used, jvm_buffer_total_capacity,
        cpu_usage, process_cpu_usage, process_cpu_time_ns, system_cpu_count, system_load_average,
-       rate_email_start, rate_email_success, rate_rejections, queue_rows, queue_id
+       rate_email_start, rate_email_success, rate_rejections, queue_rows, queue_id,
+       dkim_signing, dkim_signing_increase
       ) VALUES (
        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
        $13, $14, $15, $16, $17, $18, $19, $20, $21, $22,
        $23, $24, $25, $26, $27, $28, $29, $30, $31, $32,
-       $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46
+       $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46,
+       $47, $48
       )`,
     [
       fleetServiceId,
@@ -966,6 +1042,8 @@ async function storeRobinSnapshot(
       rates.rateEmailStart, rates.rateEmailSuccess, rates.rateRejections,
       snapshot.queueRows ? JSON.stringify(snapshot.queueRows) : null,
       snapshot.queueId,
+      snapshot.dkimSigning ? JSON.stringify(snapshot.dkimSigning) : null,
+      rates.dkimSigningIncrease ? JSON.stringify(rates.dkimSigningIncrease) : null,
     ]
   );
 }
@@ -2509,6 +2587,39 @@ export async function getLatestRobinQueueRows(): Promise<RobinQueueRowsReport[]>
     .sort((a, b) => b.observedAt.getTime() - a.observedAt.getTime());
 }
 
+/**
+ * What Robin's DKIM counters rose by over the last `hours`, summed across
+ * every enabled Robin, by the domain label Robin counts them under. A label
+ * is missing when no Robin counted anything for it in that time: Robin
+ * exports a domain's counters once it first signs, or fails to sign, for it.
+ */
+export async function getRobinDkimSigningIncreases(hours = 24): Promise<RobinDkimSigning> {
+  const result = await query<{ label: string; reason: string | null; total: string }>(
+    `WITH increases AS (
+       SELECT domain.key AS label, domain.value
+       FROM robin_metrics_history history
+       JOIN fleet_services services ON services.id = history.fleet_service_id AND services.enabled = true
+       CROSS JOIN LATERAL jsonb_each(history.dkim_signing_increase) domain
+       WHERE history.dkim_signing_increase IS NOT NULL
+         AND history.timestamp >= NOW() - ($1::int * INTERVAL '1 hour')
+     )
+     SELECT label, NULL AS reason, SUM((value->>'signed')::numeric) AS total
+     FROM increases GROUP BY label
+     UNION ALL
+     SELECT label, failure.key AS reason, SUM(failure.value::numeric) AS total
+     FROM increases CROSS JOIN LATERAL jsonb_each_text(COALESCE(value->'failures', '{}'::jsonb)) failure
+     GROUP BY label, failure.key`,
+    [hours]
+  );
+  const increases: RobinDkimSigning = {};
+  for (const row of result.rows) {
+    const counts = increases[row.label] ??= { signed: 0, failures: {} };
+    if (row.reason === null) counts.signed = toNumber(row.total);
+    else counts.failures[row.reason] = toNumber(row.total);
+  }
+  return increases;
+}
+
 // The newest sample within the last 24h: agent-collected "live" values. One
 // indexed row read, rather than loading and reducing the whole day's history.
 async function loadLatestHistoryRow<T extends object, R>(
@@ -2649,6 +2760,7 @@ function mapRobinHistoryRow(row: RobinHistoryRowDb): RobinMetricsHistoryRow {
     processCpuTimeNs: toNumber(row.process_cpu_time_ns),
     queueRows: row.queue_rows ?? null,
     queueId: row.queue_id ?? null,
+    dkimSigning: row.dkim_signing ?? null,
     systemCpuCount: toNumber(row.system_cpu_count),
     systemLoadAverage: toNumber(row.system_load_average),
     rateEmailStart: toNumber(row.rate_email_start),

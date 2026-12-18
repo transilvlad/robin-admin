@@ -127,6 +127,7 @@ import type {
   RspamdDkimDomain,
   RspamdDkimKeyDelivery,
   RspamdDkimSelector,
+  RspamdDkimSigningStats,
   RspamdMetricsSnapshot,
   RspamdMetricsStats,
   RspamdSettings,
@@ -729,6 +730,9 @@ export const rspamdApi = {
 
   listDomains: () =>
     request<ApiResponse<RspamdDkimDomain[]>>('/rspamd/dkim/domains'),
+
+  getSigningStats: () =>
+    request<ApiResponse<RspamdDkimSigningStats[]>>('/rspamd/dkim/signing-stats'),
 
   createDomain: (data: Partial<RspamdDkimDomain> & { domain: string; signDomain?: string }) =>
     request<ApiResponse<RspamdDkimDomain>>('/rspamd/dkim/domains', {

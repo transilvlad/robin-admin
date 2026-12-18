@@ -50,6 +50,7 @@ import {
   getDkimSelector,
   getRspamdClassifierSettings,
   getDkimDomain,
+  listDkimDomains,
   getRspamdFileManagement,
   getRspamdManagedConfig,
   getRspamdScanRun,
@@ -83,6 +84,7 @@ import { runBackgroundTask } from './background-tasks.js';
 import { promoteIfReady, promoteReadyDkimSelectors } from './rspamd-dkim-staging.js';
 import { commandAgentFor, runAgentCommand } from './agent-commands.js';
 import { checkRobinDkimKeyDelivery } from './fleet-agent-sync.js';
+import { getRobinDkimSigningIncreases, ROBIN_DKIM_SENDER_DOMAIN_REASONS } from './metrics-poller.js';
 
 const execFileAsync = promisify(execFile);
 const EXEC_TIMEOUT_MS = 8000;
@@ -1107,6 +1109,45 @@ export async function listDkimSelectorsWithDelivery(domainId: number) {
       return { ...selector, delivery: null };
     }
   }));
+}
+
+/** Messages Robin signed, and failed to sign, for one DKIM domain over the last day. */
+export interface DkimSigningStats {
+  domainId: number;
+  /** Null when no Robin reported signing for the domain: not zero, as Robin may not count it at all. */
+  signed: number | null;
+  failures: number | null;
+  failuresByReason: Record<string, number>;
+}
+
+/**
+ * The last day's signing for every DKIM domain, from Robin's counters: those
+ * under its d= domain, and the failures Robin counts under the sender domain
+ * (see ROBIN_DKIM_SENDER_DOMAIN_REASONS) under the domain itself.
+ */
+export async function listDkimSigningStats(): Promise<DkimSigningStats[]> {
+  const [domains, increases] = await Promise.all([listDkimDomains(), getRobinDkimSigningIncreases(24)]);
+  return domains.map((domain) => {
+    const bySigningDomain = increases[domain.signDomain.toLowerCase()];
+    const bySenderDomain = increases[domain.domain.toLowerCase()];
+    if (!bySigningDomain && !bySenderDomain) {
+      return { domainId: domain.id, signed: null, failures: null, failuresByReason: {} };
+    }
+    const failuresByReason: Record<string, number> = {};
+    for (const [counts, senderReasons] of [[bySigningDomain, false], [bySenderDomain, true]] as const) {
+      for (const [reason, total] of Object.entries(counts?.failures ?? {})) {
+        if (ROBIN_DKIM_SENDER_DOMAIN_REASONS.includes(reason) === senderReasons) {
+          failuresByReason[reason] = (failuresByReason[reason] ?? 0) + total;
+        }
+      }
+    }
+    return {
+      domainId: domain.id,
+      signed: bySigningDomain?.signed ?? 0,
+      failures: Object.values(failuresByReason).reduce((sum, total) => sum + total, 0),
+      failuresByReason,
+    };
+  });
 }
 
 export async function revokeDkimSelector(selectorId: number): Promise<boolean> {

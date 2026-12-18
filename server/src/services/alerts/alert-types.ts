@@ -105,6 +105,17 @@ export const ALERT_CATALOG: readonly AlertCatalogEntry[] = [
     maximum: 10000000,
   },
   {
+    key: 'dkim_signing_failures',
+    label: 'DKIM signing failures',
+    description: 'Alerts when Robin fails to sign mail for an enabled DKIM domain more than the configured number of times over the last 15 minutes. A missing or invalid key, or a refused API key, sends the mail unsigned; a signer error or a failed key lookup defers it.',
+    serviceTypes: ['robin'],
+    unit: 'failures',
+    direction: 'above',
+    defaultThreshold: 0,
+    minimum: 0,
+    maximum: 10000000,
+  },
+  {
     key: 'postgres_connections',
     label: 'PostgreSQL connection use',
     description: 'Alerts when PostgreSQL connection use exceeds the configured percentage.',
