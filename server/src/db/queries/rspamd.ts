@@ -163,8 +163,8 @@ export interface DkimSigningSelector {
   state: DkimSelectorState;
   /** False once the retained key has been purged. */
   hasPrivateKey: boolean;
-  /** When a staged key became active; for a staged key, when it was staged. */
-  activatedAt: Date;
+  /** When the key became active; null while staged. */
+  activatedAt: Date | null;
   retiredAt: Date | null;
   purgeAfter: Date | null;
   privateKeyDeletedAt: Date | null;
@@ -749,7 +749,9 @@ function mapSelector(row: DkimSelectorRow): DkimSigningSelector {
     keyBits: row.key_bits,
     state: row.state,
     hasPrivateKey: row.has_private_key,
-    activatedAt: row.activated_at,
+    // A staged row carries its insert time (the column is NOT NULL, and
+    // Robin's lookup orders by it); it is set again when it is promoted.
+    activatedAt: row.state === 'staged' ? null : row.activated_at,
     retiredAt: row.retired_at,
     purgeAfter: row.purge_after,
     privateKeyDeletedAt: row.private_key_deleted_at,

@@ -60,6 +60,7 @@ describe.skipIf(!RUN)('DKIM selector staging (integration)', () => {
     const staged = (await listDkimSelectors(domain.id)).find((selector) => selector.state === 'staged');
     expect(staged).toBeDefined();
     expect(staged!.hasPrivateKey).toBe(true);
+    expect(staged!.activatedAt).toBeNull();
     // No TXT record for a .test name: the new key waits.
     expect(staged!.dnsVerifiedAt).toBeNull();
     expect(await robinSignsWith('due.staging.test')).toBe('old');
@@ -77,6 +78,7 @@ describe.skipIf(!RUN)('DKIM selector staging (integration)', () => {
 
     const promoted = await promoteStagedSelector(staged!.id);
     expect(promoted).toMatchObject({ selector: staged!.selector, state: 'active' });
+    expect(promoted!.activatedAt).toBeInstanceOf(Date);
     expect(await robinSignsWith('due.staging.test')).toBe(staged!.selector);
     const old = (await listDkimSelectors(domain.id)).find((selector) => selector.selector === 'old');
     expect(old).toMatchObject({ state: 'retired' });
