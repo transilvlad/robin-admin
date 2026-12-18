@@ -25,6 +25,7 @@ import {
   renderClamdConfig,
   renderFreshclamConfig,
   saveClamavManagedConfig,
+  scanTimeoutMs,
 } from './clamav.js';
 
 const VERSION = 'ClamAV 1.0.0/27000/Mon Sep 7 10:00:00 2026';
@@ -96,6 +97,19 @@ const EARLY_INSTANCE = {
   logVerbose: false, maxThreads: 12, virusEvent: '', localSocket: '', maxFileSize: '25M', maxScanSize: '100M', scanArchive: true,
   maxRecursion: 17, localSocketMode: '666', readTimeoutSeconds: 120, notifyClamdOnUpdate: true,
 };
+
+describe('scanTimeoutMs', () => {
+  it('waits for a scan beyond the time clamd may spend on it, which is longer than its read timeout', () => {
+    const clamd = normalizeClamdConfig({});
+    expect(clamd.maxScanTimeMs).toBeGreaterThan(clamd.readTimeoutSeconds * 1000);
+    expect(scanTimeoutMs(clamd)).toBe(clamd.maxScanTimeMs + 10_000);
+    expect(scanTimeoutMs(normalizeClamdConfig({ maxScanTimeMs: 120000 }))).toBe(130_000);
+  });
+
+  it('waits as for a command when clamd has no scan time limit', () => {
+    expect(scanTimeoutMs(normalizeClamdConfig({ maxScanTimeMs: 0, readTimeoutSeconds: 30 }))).toBe(30_000);
+  });
+});
 
 describe('renderClamdConfig', () => {
   it('leaves clamd listening on every address unless one is set', () => {

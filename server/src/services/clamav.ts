@@ -474,7 +474,24 @@ export function clamdEndpointOf(service: Pick<FleetService, 'apiUrl' | 'metricsU
   return null;
 }
 
-async function openClamdSocket(serviceId: string): Promise<{ socket: Socket; config: ClamavConfigState }> {
+// What clamd is given beyond its MaxScanTime to answer a scan: reading the
+// stream, and replying.
+const SCAN_ANSWER_MARGIN_MS = 10_000;
+
+/** How long to wait for a command's answer: up to clamd's own read timeout. */
+function commandTimeoutMs(clamd: ClamdManagedConfig): number {
+  return Math.max(clamd.readTimeoutSeconds, 5) * 1000;
+}
+
+/**
+ * How long to wait for a scan's answer: clamd may scan for up to its
+ * MaxScanTime, then answers. Without a scan time limit, as for a command.
+ */
+export function scanTimeoutMs(clamd: ClamdManagedConfig): number {
+  return clamd.maxScanTimeMs > 0 ? clamd.maxScanTimeMs + SCAN_ANSWER_MARGIN_MS : commandTimeoutMs(clamd);
+}
+
+async function openClamdSocket(serviceId: string, timeoutFor = commandTimeoutMs): Promise<{ socket: Socket; config: ClamavConfigState }> {
   const [service, config] = await Promise.all([getResolvedService(serviceId), getClamavConfigState(serviceId)]);
   const endpoint = clamdEndpointOf(service);
   if (!endpoint) {
@@ -484,7 +501,7 @@ async function openClamdSocket(serviceId: string): Promise<{ socket: Socket; con
   return await new Promise((resolve, reject) => {
     const socket = new Socket();
     let settled = false;
-    const timeoutMs = Math.max(config.clamd.readTimeoutSeconds, 5) * 1000;
+    const timeoutMs = timeoutFor(config.clamd);
 
     const finish = (callback: () => void) => {
       if (settled) {
@@ -780,7 +797,7 @@ export async function getClamavRawStats(serviceId: string): Promise<string> {
 export async function scanBufferWithClamd(serviceId: string, buffer: Buffer, fileName: string): Promise<ClamavScanResult> {
   const service = await getResolvedService(serviceId);
   const startedAt = Date.now();
-  const { socket } = await openClamdSocket(serviceId);
+  const { socket } = await openClamdSocket(serviceId, scanTimeoutMs);
 
   const rawResponse = await new Promise<string>((resolve, reject) => {
     const chunks: Buffer[] = [];
