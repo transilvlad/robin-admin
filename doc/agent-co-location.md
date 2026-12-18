@@ -153,6 +153,26 @@ lines of each managed `.cf` file with `postconf -e`. `ROBIN_AGENT_APPLY_ONLY=1`
 stages the files and skips postconf/reload (for a metrics/logs-only agent, or
 where something else reloads).
 
+ClamAV reads `clamd.conf` and `freshclam.conf` only at start. Once
+`clamd --version` and `freshclam --version`, which read them first, accept the
+files in every container, the agent restarts each container in turn and starts
+the next only once clamd answers in the last, within five minutes: on its local
+socket and, on the TCP port its `clamd.conf` gives, on each address it listens
+on in that container, as `/proc/net/tcp` shows them. A name such as a shared
+alias can answer from another container, so it is not asked, and clamd that
+cannot listen on one address keeps serving on the others, so it needs a listener
+for each `TCPAddr`. Until its restart, clamd is asked where its previous
+`clamd.conf` has it listen, so a change of port or socket rolls out too. A
+container is restarted only while clamd answers in it, so one still fetching its
+first signatures is left alone, and while it answers in another of the service's
+running containers, if it has others. One that does not answer stops the
+rollout: the previous files go back, and the containers already restarted start
+on them again, the one that did not answer first and each other only once it
+answers. The status message carries what clamd or `clamdscan` said. The same
+files are tried again after five minutes, then after twice as long each time, up
+to an hour, unless the config changes. clamd on a host is left for you to
+restart.
+
 When a service's exec prefix is `docker exec <container>` (or `podman exec`),
 the agent also copies each rendered file into the container at the per-type
 config dir (`docker cp`) before validating and reloading, since the service reads

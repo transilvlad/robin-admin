@@ -180,7 +180,7 @@ export function ClamavConfigPage() {
     <PerFileConfigPage
       title="ClamAV Config"
       icon={appIcons.clamavConfig}
-      description="Managed clamd.conf and freshclam.conf for the antivirus service."
+      description="Managed clamd.conf and freshclam.conf for the antivirus service. The config agent checks a saved config, then restarts each container in turn to load it."
       files={files}
       scopeId={scopeId}
       scopes={scopes}
@@ -195,7 +195,7 @@ export function ClamavConfigPage() {
       headerActions={
         <>
           <Button variant="secondary" onClick={() => void load()}><RefreshCw className="h-4 w-4" />Refresh</Button>
-          {canReload && <Button variant="secondary" onClick={handleReload} isLoading={isReloading} aria-label="Reload signatures" title="clamd reloads its signature database; it reads clamd.conf only at start, so restart it to apply config changes"><RotateCw className="h-4 w-4" />Reload signatures</Button>}
+          {canReload && <Button variant="secondary" onClick={handleReload} isLoading={isReloading} aria-label="Reload signatures" title="clamd reloads its signature database. It reads clamd.conf only at start: the config agent restarts it to apply a saved config"><RotateCw className="h-4 w-4" />Reload signatures</Button>}
         </>
       }
     />

@@ -120,8 +120,10 @@ in each before reloading any, and restores every container when one rejects the
 config. Reloads run in each running replica and report every one that fails.
 A replica whose container does not exist is skipped, so the entry can stay
 when its profile is off; a stopped one gets the files without running
-anything, and loads them when it starts. Collectors, probes and every other
-command use the first entry.
+anything, and loads them when it starts. A service that reads its config only
+at start, ClamAV, is restarted one container at a time, each once the last
+answers again, so scanning goes on. Collectors, probes and every other command
+use the first entry.
 
 ### 3. Kubernetes
 

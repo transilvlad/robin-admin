@@ -31,6 +31,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -84,6 +85,15 @@ type state struct {
 	// AppliedFiles lists each service's managed files, so files dropped from
 	// its manifest can be deleted.
 	AppliedFiles map[string][]string `json:"appliedFiles,omitempty"`
+	// RestartBackoff holds, per service, the config whose restart failed and
+	// when to try it again, so a container is not restarted every cycle.
+	RestartBackoff map[string]restartBackoff `json:"restartBackoff,omitempty"`
+}
+
+type restartBackoff struct {
+	Sha   string        `json:"sha"`
+	Wait  time.Duration `json:"wait"`
+	Until time.Time     `json:"until"`
 }
 
 func loadConfig() (config, error) {
@@ -205,23 +215,29 @@ func prefixArgv(prefix string, argv []string) []string {
 	return append(full, argv...)
 }
 
-// replicaState reports whether a replica's container exists and is running.
-// A replica reached any other way, such as over ssh, is taken to be running.
-func replicaState(ctx context.Context, prefix string) (exists, running bool, err error) {
+// containerInfo is the state of the container an exec prefix runs in.
+type containerInfo struct {
+	exists, running bool
+}
+
+// containerState reports whether the container an exec prefix runs in exists
+// and is running. A prefix reached any other way, such as over ssh, is taken
+// to be running.
+func containerState(ctx context.Context, prefix string) (containerInfo, error) {
 	cli, container := containerExecTarget(prefix)
 	if container == "" {
-		return true, true, nil
+		return containerInfo{exists: true, running: true}, nil
 	}
 	out, err := runContainerCommand(ctx, []string{cli, "inspect", "--type", "container", "--format", "{{.State.Running}}", container})
 	if err != nil {
 		// A replica that is not deployed, such as one whose Compose profile is
 		// off, is skipped rather than failing everything else.
 		if strings.Contains(strings.ToLower(string(out)), "no such") {
-			return false, false, nil
+			return containerInfo{}, nil
 		}
-		return false, false, fmt.Errorf("%s inspect %s: %w: %s", cli, container, err, strings.TrimSpace(truncate(out, 200)))
+		return containerInfo{}, fmt.Errorf("%s inspect %s: %w: %s", cli, container, err, strings.TrimSpace(truncate(out, 200)))
 	}
-	return true, strings.TrimSpace(string(out)) == "true", nil
+	return containerInfo{exists: true, running: strings.TrimSpace(string(out)) == "true"}, nil
 }
 
 // prefixName names an exec prefix in messages: its container, or the prefix.
@@ -552,14 +568,124 @@ type applyRecipe struct {
 	postconf bool
 	validate [][]string
 	reload   [][]string
+	// restart: the service reads its config only at start, so each container
+	// is restarted in turn, and the next only once ready answers in the last.
+	restart bool
+	// ready returns the command that answers once the service does, given
+	// the readyFile a container runs on; with nil, from that file in the
+	// container.
+	readyFile string
+	ready     func(conf []byte) []string
 }
+
+// clamdPing pings clamd on its local socket, then on each address it listens
+// on for TCP, given as arguments: the local socket, the port, then the
+// addresses clamd.conf names, none for all. Only listeners in the container's
+// own network count, read from /proc/net/tcp: a name such as a shared alias can
+// answer from another container. clamd that cannot listen on one address
+// serves on the others, so it needs a listener for each. clamdscan, which comes
+// with clamd, pings, so the check needs no other tool.
+const clamdPing = `set -e
+local=$1 port=$2
+shift 2
+if [ -z "$local" ] && [ -z "$port" ]; then
+	echo "clamd.conf has no LocalSocket or TCPSocket" >&2
+	exit 1
+fi
+conf=$(mktemp)
+trap 'rm -f "$conf"' EXIT
+if [ -n "$local" ]; then
+	printf 'LocalSocket %s\n' "$local" > "$conf"
+	clamdscan --config-file="$conf" --ping 1
+fi
+[ -n "$port" ] || exit 0
+net=${PROC_NET:-/proc/net}
+listening=$(awk -v port="$(printf ':%04X' "$port")" '$4 == "0A" && substr($2, length($2) - 4) == port { print $2 }' "$net/tcp" "$net/tcp6" 2>/dev/null || true)
+want=$#
+[ "$want" -gt 0 ] || want=1
+got=$(printf '%s\n' "$listening" | grep -c . || true)
+if [ "$got" -lt "$want" ]; then
+	echo "clamd listens on TCP port $port on $got of $want address(es) in this container" >&2
+	exit 1
+fi
+for listener in $listening; do
+	address=${listener%:*}
+	if [ ${#address} -eq 8 ]; then
+		address=$(printf '%d.%d.%d.%d' $(echo "$address" | sed 's/\(..\)\(..\)\(..\)\(..\)/0x\4 0x\3 0x\2 0x\1/'))
+		[ "$address" != 0.0.0.0 ] || address=127.0.0.1
+	else
+		address=$(echo "$address" | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/g; s/\(....\)/\1:/g; s/:$//')
+		case $address in *[!0:]*) ;; *) address=::1 ;; esac
+	fi
+	printf 'TCPSocket %s\nTCPAddr %s\n' "$port" "$address" > "$conf"
+	clamdscan --config-file="$conf" --ping 1
+done`
+
+// clamdPingFile is clamdPing reading where to ping from the clamd.conf given
+// as $1.
+const clamdPingFile = `f=$1
+set -- "$(awk '$1 == "LocalSocket" { print $2; exit }' "$f")" "$(awk '$1 == "TCPSocket" { print $2; exit }' "$f")" $(awk '$1 == "TCPAddr" { print $2 }' "$f")
+` + clamdPing
+
+// pingClamd pings clamd where a clamd.conf has it listen. Before a restart
+// clamd still listens where its previous config said, so the agent pings
+// from the config a container runs on; with nil, from its clamd.conf.
+func pingClamd(conf []byte) []string {
+	if conf == nil {
+		return []string{"sh", "-c", clamdPingFile, "clamd-ping", "/etc/clamav/clamd.conf"}
+	}
+	local, port, addresses := clamdListeners(conf)
+	return append([]string{"sh", "-c", clamdPing, "clamd-ping", local, port}, addresses...)
+}
+
+// clamdListeners reads where a clamd.conf has clamd listen, as clamd does:
+// the first LocalSocket and TCPSocket, and every TCPAddr.
+func clamdListeners(conf []byte) (local, port string, addresses []string) {
+	for _, line := range strings.Split(string(conf), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch {
+		case fields[0] == "LocalSocket" && local == "":
+			local = fields[1]
+		case fields[0] == "TCPSocket" && port == "":
+			port = fields[1]
+		case fields[0] == "TCPAddr":
+			addresses = append(addresses, fields[1])
+		}
+	}
+	return local, port, addresses
+}
+
+// applyTargetTimeout is the time each container, or host, of a service has to
+// take its files and check and reload them, and again to have the previous
+// ones put back. Tests shorten it.
+var applyTargetTimeout = 30 * time.Second
+
+// restartTimeout bounds how long a restarted container has to answer its
+// ready command: clamd loads its signatures again first.
+var restartTimeout = 5 * time.Minute
+
+// readyInterval is the wait between ready checks. Tests shorten it.
+var readyInterval = 2 * time.Second
+
+// After a failed restart the same config waits restartRetryMin before it is
+// tried again, doubling up to restartRetryMax: a clamd that is still fetching
+// its signatures, or that a config keeps from starting, is left alone.
+var (
+	restartRetryMin = 5 * time.Minute
+	restartRetryMax = time.Hour
+)
 
 var applyRecipes = map[string]applyRecipe{
 	"dovecot": {targetDir: "/etc/dovecot/conf.d", validate: [][]string{{"doveconf", "-n"}}, reload: [][]string{{"doveadm", "reload"}}},
 	"rspamd":  {targetDir: "/etc/rspamd/local.d", validate: [][]string{{"rspamadm", "configtest"}}, reload: [][]string{{"rspamadm", "control", "reload"}}},
 	"postfix": {targetDir: "/etc/postfix", postconf: true, validate: [][]string{{"postfix", "check"}}, reload: [][]string{{"postfix", "reload"}}},
-	"clamav":  {targetDir: "/etc/clamav"},
-	"robin":   {targetDir: "/usr/local/robin/cfg"},
+	// clamd and freshclam refuse to start on an option they do not know, and
+	// --version reads the config first.
+	"clamav": {targetDir: "/etc/clamav", validate: [][]string{{"clamd", "--version"}, {"freshclam", "--version"}}, restart: true, readyFile: "clamd.conf", ready: pingClamd},
+	"robin":  {targetDir: "/usr/local/robin/cfg"},
 }
 
 func agentGet(ctx context.Context, client *http.Client, url string, s state, out any) (int, error) {
@@ -589,11 +715,20 @@ type applyResult struct {
 	message     string
 	files       int
 	applied     []string // the managed file names now in place
+	// restartFailed: a container was, or would have been, restarted and did
+	// not answer, so the same config waits before it is tried again.
+	restartFailed bool
 }
 
 func applyService(parent context.Context, client *http.Client, c config, s state, svc ownedService) applyResult {
-	// Each replica copies, validates and reloads in turn, so each gets the time one has.
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second*time.Duration(1+len(c.execReplicas[svc.ServiceID])))
+	// Each replica copies, validates and reloads in turn, so each gets the time
+	// one has, and, when a restart loads the config, the time to answer before
+	// it and to start again after.
+	perTarget := applyTargetTimeout
+	if applyRecipes[svc.ServiceType].restart {
+		perTarget += 2 * restartTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, perTarget*time.Duration(1+len(c.execReplicas[svc.ServiceID])))
 	defer cancel()
 	base := c.adminURL + "/api/fleet/agent/services/" + url.PathEscape(svc.ServiceID)
 
@@ -608,6 +743,9 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	}
 	if man.Sha256 != "" && s.LastApplied[svc.ServiceID] == man.Sha256 {
 		return applyResult{manifestSha: man.Sha256} // already applied
+	}
+	if b, ok := s.RestartBackoff[svc.ServiceID]; ok && b.Sha == man.Sha256 && time.Now().Before(b.Until) {
+		return applyResult{manifestSha: man.Sha256} // waits after a failed restart
 	}
 
 	recipe, ok := applyRecipes[man.ServiceType]
@@ -635,20 +773,24 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	tx := &applyTx{}
 	for i, prefix := range prefixes {
 		target := &applyTarget{name: prefixName(prefix), running: true, execArgv: func(argv []string) []string { return prefixArgv(prefix, argv) }}
-		if i > 0 {
-			exists, running, err := replicaState(ctx, prefix)
-			if err != nil {
+		if cli, container := containerExecTarget(prefix); container != "" && !c.applyOnly {
+			info, err := containerState(ctx, prefix)
+			switch {
+			case err != nil:
 				return applyResult{manifestSha: man.Sha256, status: "failed", message: err.Error()}
-			}
-			if !exists {
+			case !info.exists && i == 0:
+				return applyResult{manifestSha: man.Sha256, status: "failed", message: "container " + container + " does not exist"}
+			case !info.running && i == 0:
+				return applyResult{manifestSha: man.Sha256, status: "failed", message: "container " + container + " is not running"}
+			case !info.exists:
 				continue
 			}
-			target.running = running
-		}
-		if cli, container := containerExecTarget(prefix); container != "" && !c.applyOnly {
-			target.cli, target.container = cli, container
+			target.cli, target.container, target.running = cli, container, info.running
 		}
 		tx.targets = append(tx.targets, target)
+	}
+	for _, t := range tx.targets {
+		t.restart = recipe.restart && t.container != "" && t.running
 	}
 	copyIn := slices.ContainsFunc(tx.targets, func(t *applyTarget) bool { return t.container != "" })
 	readyDirs := map[string]bool{}
@@ -704,6 +846,14 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		}
 		if err := tx.backup(ctx, target, destPath); err != nil {
 			return failed("backup failed: " + err.Error())
+		}
+		if f.rel == recipe.readyFile {
+			for _, t := range tx.targets {
+				t.newConf = []byte(f.content)
+				if file := tx.backups[len(tx.backups)-1].inContainer[t.container]; file.existed {
+					t.previousConf = file.content
+				}
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return failed("mkdir failed: " + err.Error())
@@ -806,7 +956,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	running := slices.DeleteFunc(slices.Clone(tx.targets), func(t *applyTarget) bool { return !t.running })
 	stepFailed := func(t *applyTarget, step string, err error) applyResult {
 		message := applyStepError(step, man.ServiceType, err)
-		if t != tx.targets[0] {
+		if t.name != prefixName(prefixes[0]) {
 			message = t.name + ": " + message
 		}
 		return failed(message)
@@ -831,28 +981,218 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			continue
 		}
 		for _, t := range running {
-			if _, err := runApplyCommand(ctx, t.execArgv(cmd)); err != nil {
-				return stepFailed(t, cmd[0], err)
+			if out, err := runApplyCommand(ctx, t.execArgv(cmd)); err != nil {
+				return stepFailed(t, cmd[0], commandError(out, err))
 			}
 		}
 	}
-	message := fmt.Sprintf("%s applied and reloaded", summary)
-	if len(recipe.reload) == 0 {
-		// clamd and Robin read these files only at start.
+
+	// One container at a time, so a service with replicas keeps answering. A
+	// container that does not come back stops the rollout: the previous config
+	// goes back, and the containers already restarted start on it again.
+	var ready func(*applyTarget) []string
+	if recipe.ready != nil {
+		ready = func(t *applyTarget) []string { return recipe.ready(t.runsOn()) }
+	}
+	var restarted []*applyTarget
+	var names []string
+	for _, t := range tx.targets {
+		if !t.restart {
+			continue
+		}
+		unanswered := t
+		err := readyToRestart(ctx, tx.targets, t, ready)
+		if err == nil {
+			t.onNewConf = true
+			err = restartTarget(ctx, t, ready)
+		} else {
+			unanswered = nil // not restarted
+		}
+		if err != nil {
+			message := t.name + ": " + err.Error()
+			if note := tx.rollback(); note != "" {
+				message += "; " + note
+			}
+			if note := restartAgain(parent, unanswered, restarted, tx.targets, ready); note != "" {
+				message += "; " + note
+			}
+			return applyResult{manifestSha: man.Sha256, status: "failed", message: message, restartFailed: true}
+		}
+		restarted = append(restarted, t)
+		names = append(names, t.name)
+	}
+
+	var message string
+	switch {
+	case len(recipe.reload) > 0:
+		message = fmt.Sprintf("%s applied and reloaded", summary)
+	case len(restarted) > 0:
+		message = fmt.Sprintf("%s applied; restarted %s", summary, strings.Join(names, ", "))
+	default:
+		// clamd on a host, and Robin, read these files only at start.
 		message = fmt.Sprintf("%s written; restart %s to load them", summary, man.ServiceType)
 	}
-	if len(tx.targets) > 1 {
-		names := make([]string, 0, len(tx.targets)-1)
-		for _, t := range tx.targets[1:] {
-			if t.running {
-				names = append(names, t.name)
-			} else {
-				names = append(names, t.name+" (stopped)")
-			}
+	var also []string
+	for _, t := range tx.targets[1:] {
+		switch {
+		case !t.running:
+			also = append(also, t.name+" (stopped)")
+		case !slices.Contains(restarted, t):
+			also = append(also, t.name)
 		}
-		message += "; also in " + strings.Join(names, ", ")
+	}
+	if len(also) > 0 {
+		message += "; also in " + strings.Join(also, ", ")
 	}
 	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: message, files: written, applied: applied}
+}
+
+// restartTarget restarts a target's container and waits until ready answers
+// in it.
+func restartTarget(ctx context.Context, t *applyTarget, ready func(*applyTarget) []string) error {
+	if _, err := runContainerCommand(ctx, []string{t.cli, "restart", t.container}); err != nil {
+		return fmt.Errorf("%s restart failed: %v", t.cli, err)
+	}
+	if err := waitReady(ctx, t, ready); err != nil {
+		return fmt.Errorf("no answer after a restart: %w", err)
+	}
+	return nil
+}
+
+// waitReady waits until ready answers in a target, for up to restartTimeout.
+func waitReady(parent context.Context, t *applyTarget, ready func(*applyTarget) []string) error {
+	if ready == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, restartTimeout)
+	defer cancel()
+	var last error
+	for {
+		out, err := runApplyCommand(ctx, t.execArgv(ready(t)))
+		if err == nil {
+			return nil
+		}
+		// The deadline cuts the last check short: report why the one before failed.
+		if last == nil || ctx.Err() == nil {
+			last = commandError(out, err)
+		}
+		select {
+		case <-ctx.Done():
+			if parent.Err() != nil {
+				return fmt.Errorf("the apply ran out of time waiting: %v", last)
+			}
+			return fmt.Errorf("none within %s: %v", restartTimeout, last)
+		case <-time.After(readyInterval):
+		}
+	}
+}
+
+// readyToRestart checks that restarting a target leaves the service
+// answering: the target answers now, so it is not still starting, such as a
+// clamd fetching its first signatures, and so does another running container
+// of the service, if it has others.
+func readyToRestart(ctx context.Context, targets []*applyTarget, t *applyTarget, ready func(*applyTarget) []string) error {
+	if ready == nil {
+		return nil
+	}
+	if err := waitReady(ctx, t, ready); err != nil {
+		return fmt.Errorf("not restarted, as it does not answer yet: %w", err)
+	}
+	var others []string
+	var last error
+	for _, other := range targets {
+		if other == t || other.container == "" || !other.running {
+			continue
+		}
+		out, err := runApplyCommand(ctx, other.execArgv(ready(other)))
+		if err == nil {
+			return nil
+		}
+		others = append(others, other.name)
+		last = commandError(out, err)
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	return fmt.Errorf("not restarted, as no other container answers (%s: %v)", strings.Join(others, ", "), last)
+}
+
+// restartAgain starts on the restored config the containers a failed rollout
+// restarted, and returns a note for the status message. The one that failed
+// goes first: it does not answer, so restarting it costs nothing. The others
+// answer on the new config; each restarts only once the service answers
+// without it, so none is left without a container answering.
+func restartAgain(parent context.Context, failed *applyTarget, restarted, targets []*applyTarget, ready func(*applyTarget) []string) string {
+	order := slices.Clone(restarted)
+	slices.Reverse(order)
+	if failed != nil {
+		order = append([]*applyTarget{failed}, order...)
+	}
+	var done, notes []string
+	for i, t := range order {
+		if parent.Err() != nil {
+			notes = append(notes, "the agent stopped before restarting "+joinNames(order[i:]))
+			break
+		}
+		if t.restoreFailed {
+			notes = append(notes, t.name+" not restarted, as its previous config is not all back")
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*restartTimeout+30*time.Second)
+		var err error
+		if t != failed {
+			err = readyToRestart(ctx, targets, t, ready)
+		}
+		if err == nil {
+			t.onNewConf = false
+			err = restartTarget(ctx, t, ready)
+		}
+		cancel()
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("could not restart %s (%v)", t.name, err))
+			if rest := order[i+1:]; len(rest) > 0 {
+				notes = append(notes, joinNames(rest)+" left running the new config")
+			}
+			break
+		}
+		done = append(done, t.name)
+	}
+	if len(done) > 0 {
+		notes = append([]string{"restarted " + strings.Join(done, ", ") + " on it"}, notes...)
+	}
+	return strings.Join(notes, "; ")
+}
+
+func joinNames(targets []*applyTarget) string {
+	names := make([]string, len(targets))
+	for i, t := range targets {
+		names[i] = t.name
+	}
+	return strings.Join(names, ", ")
+}
+
+// secretValue is a value after a name such as password, secret or token,
+// which a config check can quote from the line it refuses.
+var secretValue = regexp.MustCompile(`(?i)([\w.-]*(?:pass(?:word|wd|phrase)?|secret|token|credential)[\w.-]*["']?\s*(?:[=:]\s*|\s+))("[^"]*"|'[^']*'|[^\s,;}]+)`)
+
+// commandError adds to a failed command's error what it printed, which says
+// why, such as the option a config check refused. It goes to Admin in the
+// status message, so values that look like secrets are left out.
+func commandError(out []byte, err error) error {
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, secretValue.ReplaceAllString(line, "${1}<redacted>"))
+		}
+	}
+	reason := strings.Join(lines, " / ")
+	if reason == "" {
+		return err
+	}
+	if runes := []rune(reason); len(runes) > 300 {
+		reason = string(runes[:300]) + "..."
+	}
+	return fmt.Errorf("%w: %s", err, reason)
 }
 
 func applyStepError(step, serviceType string, err error) string {
@@ -1216,8 +1556,23 @@ func syncConfig(ctx context.Context, client *http.Client, c config, s *state, se
 		if result.status == "" {
 			continue // config unchanged
 		}
+		if result.restartFailed {
+			if s.RestartBackoff == nil {
+				s.RestartBackoff = map[string]restartBackoff{}
+			}
+			wait := restartRetryMin
+			if b := s.RestartBackoff[svc.ServiceID]; b.Sha == result.manifestSha && b.Wait > 0 {
+				wait = min(2*b.Wait, restartRetryMax)
+			}
+			s.RestartBackoff[svc.ServiceID] = restartBackoff{Sha: result.manifestSha, Wait: wait, Until: time.Now().Add(wait)}
+			result.message += fmt.Sprintf("; tried again in %s unless the config changes", wait)
+			if err := saveState(c.statePath, *s); err != nil {
+				log.Printf("robin-agent: warning: could not persist state: %v", err)
+			}
+		}
 		postStatus(client, c, *s, svc.ServiceID, result, started, time.Now())
 		if result.status == "succeeded" {
+			delete(s.RestartBackoff, svc.ServiceID)
 			s.LastApplied[svc.ServiceID] = result.manifestSha
 			if s.AppliedFiles == nil {
 				s.AppliedFiles = map[string][]string{}

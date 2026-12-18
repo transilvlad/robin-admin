@@ -59,12 +59,29 @@ type applyTarget struct {
 	cli, container string // set when files are copied into a container
 	// running is false for a replica whose container is stopped: it takes the
 	// files and loads them when it starts, so nothing is run in it.
-	running  bool
-	execArgv func([]string) []string
+	running bool
+	// restart: the container is restarted to load the config.
+	restart bool
+	// restoreFailed: a rollback could not put all of its config back.
+	restoreFailed bool
+	execArgv      func([]string) []string
 	// postconf holds main.cf values to restore: "key=value" to set again, or a
 	// bare key that was unset before and is removed again.
 	postconf  []string
 	postconfX []string
+	// The file the service's ready check reads, as the container had it and
+	// as applied: it runs on the new one once restarted for it. Nil when not
+	// known, or not applied.
+	previousConf, newConf []byte
+	onNewConf             bool
+}
+
+// runsOn returns the ready file the container's service runs on.
+func (t *applyTarget) runsOn() []byte {
+	if t.onNewConf {
+		return t.newConf
+	}
+	return t.previousConf
 }
 
 // applyTx records what an apply changes, so a failed validation or reload
@@ -171,10 +188,11 @@ func (t *applyTarget) rememberPostconf(ctx context.Context, keys []string) error
 }
 
 // rollback restores every changed file and main.cf value. It runs on its own
-// timeout because the apply's context may be what ran out. It returns a note
-// for the status message.
+// timeout, as the apply's context may be what ran out, with the time the apply
+// gives each target to take the files. It returns a note for the status
+// message.
 func (tx *applyTx) rollback() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), applyTargetTimeout*time.Duration(max(1, len(tx.targets))))
 	defer cancel()
 	var failed []string
 	for i := len(tx.backups) - 1; i >= 0; i-- {
@@ -190,11 +208,13 @@ func (tx *applyTx) rollback() string {
 		}
 		if len(t.postconf) > 0 {
 			if _, err := runApplyCommand(ctx, t.execArgv(append([]string{"postconf", "-e"}, t.postconf...))); err != nil {
+				t.restoreFailed = true
 				failed = append(failed, fmt.Sprintf("%s (%v)", mainCf, err))
 			}
 		}
 		if len(t.postconfX) > 0 {
 			if _, err := runApplyCommand(ctx, t.execArgv(append([]string{"postconf", "-X"}, t.postconfX...))); err != nil {
+				t.restoreFailed = true
 				failed = append(failed, fmt.Sprintf("%s (%v)", mainCf, err))
 			}
 		}
@@ -209,7 +229,36 @@ func (tx *applyTx) rollback() string {
 	return "previous config restored"
 }
 
+// restore puts a file back where the agent stages it and in each container,
+// each from its own copy, so one failing does not keep the others back.
 func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
+	var failed []string
+	if err := tx.restoreStaged(b); err != nil {
+		failed = append(failed, err.Error())
+	}
+	for _, t := range tx.targets {
+		if b.dest == "" || t.container == "" {
+			continue
+		}
+		var err error
+		if file := b.inContainer[t.container]; file.existed {
+			err = writeContainerFile(ctx, t.cli, t.container, b.dest, file)
+		} else {
+			err = removeInContainer(ctx, t.cli, t.container, b.dest)
+		}
+		if err != nil {
+			t.restoreFailed = true
+			failed = append(failed, fmt.Sprintf("%s: %v", t.container, err))
+		}
+	}
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// restoreStaged puts back the agent's own copy of a file.
+func (tx *applyTx) restoreStaged(b fileBackup) error {
 	if !b.existed {
 		if err := os.Remove(b.target); err != nil && !os.IsNotExist(err) {
 			return err
@@ -222,27 +271,6 @@ func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
 		if err := os.Chmod(b.target, b.mode); err != nil {
 			return err
 		}
-	}
-	if b.dest == "" {
-		return nil
-	}
-	var failed []string
-	for _, t := range tx.targets {
-		if t.container == "" {
-			continue
-		}
-		var err error
-		if file := b.inContainer[t.container]; file.existed {
-			err = writeContainerFile(ctx, t.cli, t.container, b.dest, file)
-		} else {
-			err = removeInContainer(ctx, t.cli, t.container, b.dest)
-		}
-		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", t.container, err))
-		}
-	}
-	if len(failed) > 0 {
-		return errors.New(strings.Join(failed, "; "))
 	}
 	return nil
 }

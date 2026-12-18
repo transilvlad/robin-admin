@@ -274,8 +274,8 @@ func runCommand(parent context.Context, c config, cmd agentCommand) (string, err
 	var wg sync.WaitGroup
 	for i, prefix := range replicas {
 		wg.Go(func() {
-			_, running, err := replicaState(ctx, prefix)
-			if err == nil && running {
+			info, err := containerState(ctx, prefix)
+			if err == nil && info.running {
 				outputs[i], err = runSteps(ctx, prefix, argvs)
 			}
 			// A replica not deployed or stopped loads its config when it starts.
