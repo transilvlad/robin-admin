@@ -150,11 +150,13 @@ type containerHost struct {
 	ids    map[string]string
 	files  map[string]string
 	ran    []string
+	// users is each container's configured user, for inspect's {{.Config.User}}.
+	users map[string]string
 }
 
 func fakeContainers(t *testing.T, states map[string]string) *containerHost {
 	t.Helper()
-	host := &containerHost{states: states, ids: map[string]string{}, files: map[string]string{}}
+	host := &containerHost{states: states, ids: map[string]string{}, files: map[string]string{}, users: map[string]string{}}
 	previous := runContainerCommand
 	runContainerCommand = func(_ context.Context, argv []string) ([]byte, error) {
 		switch argv[1] {
@@ -164,12 +166,20 @@ func fakeContainers(t *testing.T, states map[string]string) *containerHost {
 			if !ok {
 				return []byte("Error: No such container: " + container), errors.New("exit status 1")
 			}
+			if slices.Contains(argv, "{{.Config.User}}") {
+				return []byte(host.users[container] + "\n"), nil
+			}
 			id := host.ids[container]
 			if id == "" {
 				id = container + "-1"
 			}
 			return []byte(id + " " + strconv.FormatBool(state == "running") + "\n"), nil
 		case "cp":
+			archive := ""
+			if argv[2] == "-a" {
+				archive = "-a "
+				argv = append(argv[:2:2], argv[3:]...)
+			}
 			if argv[3] == "-" {
 				content, ok := host.files[argv[2]]
 				if !ok {
@@ -182,7 +192,7 @@ func fakeContainers(t *testing.T, states map[string]string) *containerHost {
 			}
 			content, _ := os.ReadFile(argv[2])
 			host.files[argv[3]] = string(content)
-			host.ran = append(host.ran, "cp "+argv[3]+" "+strings.TrimSpace(string(content)))
+			host.ran = append(host.ran, "cp "+archive+argv[3]+" "+strings.TrimSpace(string(content)))
 		case "exec":
 			if len(argv) == 6 && argv[3] == "rm" {
 				delete(host.files, argv[2]+":"+argv[5])

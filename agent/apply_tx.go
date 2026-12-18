@@ -79,7 +79,10 @@ type applyTarget struct {
 	restart bool
 	// restoreFailed: a rollback could not put all of its config back.
 	restoreFailed bool
-	execArgv      func([]string) []string
+	// keyOwner: who Robin runs as in the container, once a DKIM key was
+	// copied in for it, so a restored key is Robin's again.
+	keyOwner *fileOwner
+	execArgv func([]string) []string
 	// postconf holds main.cf values to restore: "key=value" to set again, or a
 	// bare key that was unset before and is removed again.
 	postconf  []string
@@ -270,7 +273,11 @@ func (tx *applyTx) restore(ctx context.Context, b fileBackup) error {
 		}
 		var err error
 		if file := b.inContainer[t.container]; file.existed {
-			err = writeContainerFile(ctx, t.cli, t.container, b.dest, file)
+			var owner *fileOwner
+			if isPrivateKeyFile(b.dest) {
+				owner = t.keyOwner
+			}
+			err = writeContainerFile(ctx, t.cli, t.container, b.dest, file, owner)
 		} else {
 			err = removeInContainer(ctx, t.cli, t.container, b.dest)
 		}
@@ -303,8 +310,9 @@ func (tx *applyTx) restoreStaged(b fileBackup) error {
 	return nil
 }
 
-// writeContainerFile puts a file's earlier content and mode back in a container.
-func writeContainerFile(ctx context.Context, cli, container, dest string, file containerFile) error {
+// writeContainerFile puts a file's earlier content and mode back in a
+// container, for owner when not nil and not root.
+func writeContainerFile(ctx context.Context, cli, container, dest string, file containerFile, owner *fileOwner) error {
 	staged, err := os.CreateTemp("", "robin-agent-restore-")
 	if err != nil {
 		return err
@@ -321,7 +329,14 @@ func writeContainerFile(ctx context.Context, cli, container, dest string, file c
 	if err := os.Chmod(staged.Name(), file.mode); err != nil {
 		return err
 	}
-	_, err = runContainerCommand(ctx, []string{cli, "cp", staged.Name(), container + ":" + dest})
+	argv := []string{cli, "cp", staged.Name(), container + ":" + dest}
+	if owner != nil && !owner.isRoot() {
+		if err := chownFile(staged.Name(), owner.uid, owner.gid); err != nil {
+			return err
+		}
+		argv = []string{cli, "cp", "-a", staged.Name(), container + ":" + dest}
+	}
+	_, err = runContainerCommand(ctx, argv)
 	return err
 }
 

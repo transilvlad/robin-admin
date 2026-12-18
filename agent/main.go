@@ -738,6 +738,9 @@ type applyResult struct {
 	// restartFailed: a container was, or would have been, restarted and did
 	// not answer, so the same config waits before it is tried again.
 	restartFailed bool
+	// stagedOnly: the files were only staged under the managed root, so the
+	// service does not have them yet.
+	stagedOnly bool
 }
 
 // stagesOnly reports whether the agent only stages a service's config under
@@ -843,6 +846,8 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	}
 	copyIn := slices.ContainsFunc(tx.targets, func(t *applyTarget) bool { return t.container != "" })
 	readyDirs := map[string]bool{}
+	// Who Robin runs as on this host, found once the first key is written.
+	var hostKeyOwner *fileOwner
 	failed := func(message string) applyResult {
 		if note := tx.rollback(); note != "" {
 			message += "; " + note
@@ -910,10 +915,36 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return failed("mkdir failed: " + err.Error())
 		}
-		if err := os.WriteFile(target, []byte(f.content), 0o644); err != nil {
+		robinKey := isRobinKeyFile(man.ServiceType, f.rel)
+		mode := os.FileMode(0o644)
+		if robinKey {
+			mode = 0o600
+		}
+		if err := os.WriteFile(target, []byte(f.content), mode); err != nil {
 			return failed("write failed: " + err.Error())
 		}
-		if !copyIn && isPrivateKeyFile(f.rel) {
+		switch {
+		case robinKey:
+			// WriteFile keeps the mode of a file that was there.
+			if err := os.Chmod(target, 0o600); err != nil {
+				return failed("restricting " + f.rel + " failed: " + err.Error())
+			}
+			// Staged files are the agent's own; copied ones are given to
+			// Robin's user as they go into its container.
+			if copyIn || stagesOnly {
+				break
+			}
+			if hostKeyOwner == nil {
+				owner, err := hostRobinKeyOwner(ctx, svc.ServiceID)
+				if err != nil {
+					return failed(err.Error())
+				}
+				hostKeyOwner = &owner
+			}
+			if err := placeRobinKeyOnHost(target, *hostKeyOwner); err != nil {
+				return failed(err.Error())
+			}
+		case !copyIn && isPrivateKeyFile(f.rel):
 			restrictPrivateKey(target)
 		}
 		for _, t := range tx.targets {
@@ -927,6 +958,12 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 					return failed(err.Error())
 				}
 				readyDirs[t.container+":"+dir] = true
+			}
+			if robinKey {
+				if err := copyRobinKeyIn(ctx, t, target, destPath, svc.ServiceID); err != nil {
+					return failed(err.Error())
+				}
+				continue
 			}
 			dest := t.container + ":" + destPath
 			if _, err := runContainerCommand(ctx, []string{t.cli, "cp", target, dest}); err != nil {
@@ -1003,7 +1040,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		summary += fmt.Sprintf(" written, %d removed", removed)
 	}
 	if stagesOnly {
-		return applyResult{manifestSha: man.Sha256, status: "succeeded", message: fmt.Sprintf("%s staged under %s (reload skipped: apply-only)", summary, recipe.targetDir), files: written, applied: applied}
+		return applyResult{manifestSha: man.Sha256, status: "succeeded", message: fmt.Sprintf("%s staged under %s (reload skipped: apply-only)", summary, recipe.targetDir), files: written, applied: applied, stagedOnly: true}
 	}
 
 	// Each step runs on every running target before the next, so a config one
@@ -1333,6 +1370,16 @@ func postconfSettings(content string) []string {
 	return out
 }
 
+// statusMetadata tells Robin Admin what an apply did. stagedOnly marks files
+// that only reached the managed root, so a DKIM key there is not delivered.
+func statusMetadata(result applyResult) map[string]any {
+	metadata := map[string]any{"message": result.message}
+	if result.stagedOnly {
+		metadata["stagedOnly"] = true
+	}
+	return metadata
+}
+
 func postStatus(client *http.Client, c config, s state, serviceID string, result applyResult, started, finished time.Time) {
 	body := map[string]any{
 		"applyStartedAt":  started.UTC().Format(time.RFC3339),
@@ -1340,7 +1387,7 @@ func postStatus(client *http.Client, c config, s state, serviceID string, result
 		"applyStatus":     result.status,
 		"manifestSha256":  result.manifestSha,
 		"agentVersion":    agentVersion,
-		"metadata":        map[string]any{"message": result.message},
+		"metadata":        statusMetadata(result),
 	}
 	if result.status == "succeeded" {
 		body["appliedSha256"] = result.manifestSha
