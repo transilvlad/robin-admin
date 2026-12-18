@@ -151,14 +151,20 @@ Config apply writes rendered files under `ROBIN_AGENT_MANAGED_ROOT` (per-type
 dir) then validates + reloads; for Postfix it first applies the `key = value`
 lines of each managed `.cf` file with `postconf -e`. `ROBIN_AGENT_APPLY_ONLY=1`
 stages the files and skips postconf/reload (for a metrics/logs-only agent, or
-where something else reloads).
+where something else reloads); services listed in `ROBIN_AGENT_APPLY_SERVICES`
+are applied in full all the same.
 
 ClamAV reads `clamd.conf` and `freshclam.conf` only at start. Once
 `clamd --version` and `freshclam --version`, which read them first, accept the
-files in every container, the agent restarts each container in turn and starts
-the next only once clamd answers in the last, within five minutes: on its local
-socket and, on the TCP port its `clamd.conf` gives, on each address it listens
-on in that container, as `/proc/net/tcp` shows them. A name such as a shared
+files in every container, the agent restarts, in turn, each container in
+which the apply changes a file, and starts the next only once clamd answers in
+the last, within five minutes. A container that has every file already is not
+restarted, so an apply that changes nothing restarts nothing. With a single
+running container, clamd does not scan while it restarts, a minute or so as it
+loads its signatures; the apply result says so, and replicas keep scanning
+going. clamd is asked on its local socket and, on the TCP port its
+`clamd.conf` gives, on each address it listens on in that container, as
+`/proc/net/tcp` shows them. A name such as a shared
 alias can answer from another container, so it is not asked, and clamd that
 cannot listen on one address keeps serving on the others, so it needs a listener
 for each `TCPAddr`. Until its restart, clamd is asked where its previous
@@ -186,7 +192,9 @@ remotely: mount the service's config dir at `ROBIN_AGENT_MANAGED_ROOT` instead.
 A failed apply puts back each file as that container had it, including one its
 image ships, such as `clamd.conf`. The agent records each container's ID: one
 recreated since, for an image upgrade say, is back on its image's config, so the
-next sync gives it the config again and reloads or restarts only it. A stopped
+next sync copies the config into every running container again and validates
+and reloads it in each; of ClamAV's containers, which load it by restarting,
+only those that did not have every file, such as the recreated one, restart. A stopped
 container that missed `postconf` changes is not recorded, so it gets them once
 it runs. An agent upgraded from a release that kept no IDs gives every
 container its config again once. Each `docker` or `podman` call has 30 seconds,
@@ -282,7 +290,7 @@ Set the variables in the parent project's environment or `.env` file and use
 |---|---|---|---|---|
 | Dovecot | agent | agent (apply-only) | agent | `docker exec suite-dovecot …`; logs from `/logs/dovecot` |
 | Rspamd | direct | agent (apply-only) | direct | `docker exec suite-rspamd …` for config reloads |
-| ClamAV | direct (dial clamd) | agent (apply-only) | **agent** | root-owned log from `/logs/clamav` |
+| ClamAV | direct (dial clamd) | **agent** (checked, then restarted in turn) | **agent** | root-owned log from `/logs/clamav` |
 | PostgreSQL | direct (DSN) | direct | **agent** | root-owned logs from `/logs/postgres` |
 | Redis | direct (DSN) | direct | **agent** | `docker logs suite-redis` via `ROBIN_AGENT_REDIS_LOG_CONTAINER` |
 | Robin | direct | direct | direct | none |

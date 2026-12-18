@@ -53,6 +53,8 @@ type config struct {
 	probes          []probe
 	managedRoot     string
 	applyOnly       bool
+	// applyServices are applied in full even when applyOnly stages the rest.
+	applyServices   map[string]bool
 	redisAddr       string
 	clamavAddr      string
 	rspamdURL       string
@@ -136,6 +138,16 @@ func loadConfig() (config, error) {
 	// hosts where a separate mechanism reloads the service, or for dev where
 	// the service tooling isn't present.
 	c.applyOnly = os.Getenv("ROBIN_AGENT_APPLY_ONLY") == "1" || os.Getenv("ROBIN_AGENT_APPLY_ONLY") == "true"
+	// ROBIN_AGENT_APPLY_SERVICES: comma-separated service IDs applied in full
+	// (copied in, validated, reloaded or restarted) even with apply-only on.
+	for _, id := range strings.Split(os.Getenv("ROBIN_AGENT_APPLY_SERVICES"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			if c.applyServices == nil {
+				c.applyServices = map[string]bool{}
+			}
+			c.applyServices[id] = true
+		}
+	}
 	c.redisAddr = os.Getenv("ROBIN_AGENT_REDIS_ADDR")
 	if c.redisAddr == "" {
 		c.redisAddr = "127.0.0.1:6379"
@@ -728,6 +740,12 @@ type applyResult struct {
 	restartFailed bool
 }
 
+// stagesOnly reports whether the agent only stages a service's config under
+// the managed root: nothing is copied into a container, validated or reloaded.
+func (c config) stagesOnly(serviceID string) bool {
+	return c.applyOnly && !c.applyServices[serviceID]
+}
+
 func applyService(parent context.Context, client *http.Client, c config, s state, svc ownedService) applyResult {
 	// Each replica copies, validates and reloads in turn, so each gets the time
 	// one has, and, when a restart loads the config, the time to answer before
@@ -761,14 +779,15 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		return applyResult{manifestSha: man.Sha256}
 	}
 
+	stagesOnly := c.stagesOnly(svc.ServiceID)
 	// Over ssh the agent can run commands on the service's host but has no way
 	// to put files there; refuse rather than report files it never delivered.
 	prefixes := append([]string{c.execPrefix[svc.ServiceID]}, c.execReplicas[svc.ServiceID]...)
-	if slices.ContainsFunc(prefixes, isSSHPrefix) && !c.applyOnly {
+	if slices.ContainsFunc(prefixes, isSSHPrefix) && !stagesOnly {
 		return applyResult{manifestSha: man.Sha256, status: "failed", message: "config files cannot be delivered over ssh; run the agent on the service's host or next to its container"}
 	}
 	unchanged := man.Sha256 != "" && s.LastApplied[svc.ServiceID] == man.Sha256
-	if unchanged && (c.applyOnly || !slices.ContainsFunc(prefixes, func(p string) bool { _, container := containerExecTarget(p); return container != "" })) {
+	if unchanged && (stagesOnly || !slices.ContainsFunc(prefixes, func(p string) bool { _, container := containerExecTarget(p); return container != "" })) {
 		return applyResult{manifestSha: man.Sha256} // already applied
 	}
 
@@ -776,7 +795,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	// container's filesystem, not the agent's, so each file is also copied in,
 	// and into each replica's container. Apply-only (staging) mode leaves the
 	// containers alone.
-	if c.applyOnly {
+	if stagesOnly {
 		prefixes = prefixes[:1]
 	}
 	tx := &applyTx{}
@@ -785,7 +804,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	var recreated []string
 	for i, prefix := range prefixes {
 		target := &applyTarget{name: prefixName(prefix), running: true, execArgv: func(argv []string) []string { return prefixArgv(prefix, argv) }}
-		if cli, container := containerExecTarget(prefix); container != "" && !c.applyOnly {
+		if cli, container := containerExecTarget(prefix); container != "" && !stagesOnly {
 			info, err := containerState(ctx, prefix)
 			// An unchanged config waits for a container that is down: one
 			// recreated meanwhile is given it again once it runs.
@@ -810,20 +829,17 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 				continue
 			}
 			target.cli, target.container, target.running, target.id = cli, container, info.running, info.id
+			// A container recreated since the last apply is back on its
+			// image's config: the files go into every running container
+			// again, and each one that did not have them all restarts.
 			if s.AppliedContainers[svc.ServiceID][container] != info.id {
 				recreated = append(recreated, container)
-				target.recreated = true
 			}
 		}
 		tx.targets = append(tx.targets, target)
 	}
 	if unchanged && len(recreated) == 0 {
 		return applyResult{manifestSha: man.Sha256} // already applied
-	}
-	// An unchanged config is applied again only to the containers that lost
-	// it, so only they restart.
-	for _, t := range tx.targets {
-		t.restart = recipe.restart && t.container != "" && t.running && (!unchanged || t.recreated)
 	}
 	copyIn := slices.ContainsFunc(tx.targets, func(t *applyTarget) bool { return t.container != "" })
 	readyDirs := map[string]bool{}
@@ -879,6 +895,9 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		}
 		if err := tx.backup(ctx, target, destPath); err != nil {
 			return failed("backup failed: " + err.Error())
+		}
+		if recipe.restart {
+			tx.restartWhere(func(had containerFile) bool { return !had.existed || !bytes.Equal(had.content, []byte(f.content)) })
 		}
 		if f.rel == recipe.readyFile {
 			for _, t := range tx.targets {
@@ -944,6 +963,9 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			tx.backups = tx.backups[:len(tx.backups)-1] // already gone; nothing to restore
 			continue
 		}
+		if recipe.restart {
+			tx.restartWhere(func(had containerFile) bool { return had.existed })
+		}
 		if err := os.Remove(target); err != nil {
 			return failed("remove failed: " + err.Error())
 		}
@@ -980,7 +1002,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	if removed > 0 {
 		summary += fmt.Sprintf(" written, %d removed", removed)
 	}
-	if c.applyOnly {
+	if stagesOnly {
 		return applyResult{manifestSha: man.Sha256, status: "succeeded", message: fmt.Sprintf("%s staged under %s (reload skipped: apply-only)", summary, recipe.targetDir), files: written, applied: applied}
 	}
 
@@ -1059,8 +1081,13 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	switch {
 	case len(recipe.reload) > 0:
 		message = fmt.Sprintf("%s applied and reloaded", summary)
+	case len(restarted) == 1 && len(running) == 1:
+		// No other container answered meanwhile.
+		message = fmt.Sprintf("%s applied; restarted %s, the only one running, so %s did not answer while it restarted; run a replica to keep it answering", summary, names[0], man.ServiceType)
 	case len(restarted) > 0:
 		message = fmt.Sprintf("%s applied; restarted %s", summary, strings.Join(names, ", "))
+	case recipe.restart && copyIn:
+		message = fmt.Sprintf("%s applied; every running container had them already, so none restarted", summary)
 	default:
 		// clamd on a host, and Robin, read these files only at start.
 		message = fmt.Sprintf("%s written; restart %s to load them", summary, man.ServiceType)

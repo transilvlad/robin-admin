@@ -530,3 +530,20 @@ func TestApplyConfigLoopStopsWithTheAgent(t *testing.T) {
 		t.Fatal("applyConfigLoop kept running after the agent stopped")
 	}
 }
+
+func TestApplyServicesAreAppliedInFullWhileTheRestOnlyStage(t *testing.T) {
+	t.Setenv("ROBIN_ADMIN_URL", "http://admin")
+	t.Setenv("ROBIN_AGENT_APPLY_ONLY", "1")
+	t.Setenv("ROBIN_AGENT_APPLY_SERVICES", " suite-clamav ,,rspamd")
+	c, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.stagesOnly("suite-clamav") || c.stagesOnly("rspamd") || !c.stagesOnly("suite-dovecot") {
+		t.Fatalf("applyServices = %v; want suite-clamav and rspamd applied, the rest staged", c.applyServices)
+	}
+	t.Setenv("ROBIN_AGENT_APPLY_ONLY", "")
+	if c, _ := loadConfig(); c.stagesOnly("suite-dovecot") {
+		t.Fatal("a service stages only, without apply-only")
+	}
+}

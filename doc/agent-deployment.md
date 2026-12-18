@@ -122,7 +122,9 @@ A replica whose container does not exist is skipped, so the entry can stay
 when its profile is off; a stopped one gets the files without running
 anything, and loads them when it starts. A service that reads its config only
 at start, ClamAV, is restarted one container at a time, each once the last
-answers again, so scanning goes on. Collectors, probes and every other command
+answers again, and only a container whose files the apply changes, so with
+replicas scanning goes on. With one running container clamd does not scan
+while it restarts, and the apply result says so. Collectors, probes and every other command
 use the first entry.
 
 ### 3. Kubernetes
@@ -169,6 +171,7 @@ If robin-admin itself uses a self-signed certificate on an internal network, add
 | `ROBIN_AGENT_PROBE` | Comma list of `type=host:port` to TCP-probe for discovery. |
 | `ROBIN_AGENT_MANAGED_ROOT` | Prefix for written config (default `/`; point at a staging dir to preview). |
 | `ROBIN_AGENT_APPLY_ONLY` | `1` = deliver config but skip validate+reload (staging model). |
+| `ROBIN_AGENT_APPLY_SERVICES` | Comma list of service IDs applied in full even with `ROBIN_AGENT_APPLY_ONLY=1` (the suite applies `suite-clamav`). |
 | `ROBIN_AGENT_EXEC_PREFIX` | Comma list of `serviceId=prefix` prepended to a service's commands (e.g. `mail=docker exec mail`, `mx1=ssh mx1`). A service listed again names a replica; see [Replicas](#replicas). |
 | `ROBIN_AGENT_<TYPE>_LOG_{UNIT,FILE,DIR,GLOB,CONTAINER,CONTAINER_LABEL,FILTER}` | Override a type's source. `CONTAINER` accepts exact names and `*`/`?` glob patterns separated by `;` (or `,`); `CONTAINER_LABEL` optionally filters by a Docker label selector. json-file logs are read directly when the path is accessible. See [Docker fragment safeguards](logs.md#fleet-agent-processing-and-health) for redaction and recovery limits. |
 | `ROBIN_AGENT_LOG_<SERVICE_ID>_{UNIT,FILE,DIR,GLOB,CONTAINER,CONTAINER_LABEL,FILTER}` | The same for one service (id upper-cased, other characters as `_`), taking precedence over the type-level value. `FILTER` remains a simple substring include. |

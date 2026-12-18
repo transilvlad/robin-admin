@@ -196,7 +196,7 @@ func serviceReports(c config, services []ownedService, has func(serviceID, tool 
 		out[svc.ServiceID] = serviceReport{
 			Access:       access,
 			FileDelivery: delivery,
-			ApplyOnly:    c.applyOnly,
+			ApplyOnly:    c.stagesOnly(svc.ServiceID),
 			Actions:      serviceActions(c, svc, has),
 		}
 	}

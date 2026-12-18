@@ -180,7 +180,7 @@ export function ClamavConfigPage() {
     <PerFileConfigPage
       title="ClamAV Config"
       icon={appIcons.clamavConfig}
-      description="Managed clamd.conf and freshclam.conf for the antivirus service. The config agent checks a saved config, then restarts each container in turn to load it."
+      description="Managed clamd.conf and freshclam.conf for the antivirus service. The config agent checks a saved config, then restarts, in turn, each container in which it changes a file. A service with a single container does not scan while it restarts."
       files={files}
       scopeId={scopeId}
       scopes={scopes}

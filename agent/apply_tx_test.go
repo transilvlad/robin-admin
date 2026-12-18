@@ -793,7 +793,7 @@ func TestApplyGivesAStoppedReplicaTheFilesWithoutRunningAnythingInIt(t *testing.
 	s := state{AgentID: "a1", Credential: "cred", LastApplied: map[string]string{}}
 	result := applyService(context.Background(), srv.Client(), clamavReplicaConfig(srv.URL, t.TempDir()), s, ownedService{ServiceID: "cl1", ServiceType: "clamav"})
 
-	if result.status != "succeeded" || result.message != "1 file(s) applied; restarted suite-clamav; also in suite-clamav-2 (stopped)" {
+	if result.status != "succeeded" || result.message != "1 file(s) applied; restarted suite-clamav, the only one running, so clamav did not answer while it restarted; run a replica to keep it answering; also in suite-clamav-2 (stopped)" {
 		t.Fatalf("applyService = %+v; want succeeded, naming the stopped replica", result)
 	}
 	// It starts on the files it has.
@@ -814,6 +814,9 @@ func TestApplyGivesARecreatedContainerItsConfigAgainAndRestartsOnlyIt(t *testing
 	srv := manifestServer(t, "cl1", "clamav", map[string]string{"clamd.conf": "MaxThreads 4"})
 	host := fakeContainers(t, map[string]string{"suite-clamav": "running", "suite-clamav-2": "running"})
 	host.ids["suite-clamav-2"] = "suite-clamav-2-new"
+	// The primary has the config; the recreated replica is on its image's.
+	host.files["suite-clamav:/etc/clamav/clamd.conf"] = "MaxThreads 4"
+	host.files["suite-clamav-2:/etc/clamav/clamd.conf"] = "MaxThreads 1"
 	clamdReady(t, host, nil)
 
 	s := state{AgentID: "a1", Credential: "cred", LastApplied: map[string]string{"cl1": "m"},
@@ -828,6 +831,26 @@ func TestApplyGivesARecreatedContainerItsConfigAgainAndRestartsOnlyIt(t *testing
 	}
 	if result.containers["suite-clamav-2"] != "suite-clamav-2-new" {
 		t.Fatalf("containers = %v; want the new container's ID recorded", result.containers)
+	}
+}
+
+func TestClamavApplyRestartsNoContainerThatHasTheConfigAlready(t *testing.T) {
+	// A new manifest whose clamd.conf each container has already, such as
+	// one that changes only how the server stores it.
+	srv := manifestServer(t, "cl1", "clamav", map[string]string{"clamd.conf": "MaxThreads 4"})
+	host := fakeContainers(t, map[string]string{"suite-clamav": "running", "suite-clamav-2": "running"})
+	host.files["suite-clamav:/etc/clamav/clamd.conf"] = "MaxThreads 4"
+	host.files["suite-clamav-2:/etc/clamav/clamd.conf"] = "MaxThreads 4"
+	clamdReady(t, host, nil)
+
+	s := state{AgentID: "a1", Credential: "cred", LastApplied: map[string]string{"cl1": "older"}}
+	result := applyService(context.Background(), srv.Client(), clamavReplicaConfig(srv.URL, t.TempDir()), s, ownedService{ServiceID: "cl1", ServiceType: "clamav"})
+
+	if result.status != "succeeded" || result.message != "1 file(s) applied; every running container had them already, so none restarted; also in suite-clamav-2" {
+		t.Fatalf("applyService = %+v; want nothing restarted", result)
+	}
+	if restarts := restartsIn(host); len(restarts) != 0 {
+		t.Fatalf("restarted %v; want none", restarts)
 	}
 }
 
@@ -880,7 +903,7 @@ func TestApplyWaitsForAContainerThatIsDownWhileItsConfigIsUnchanged(t *testing.T
 	// The replica runs again; the primary is still down.
 	host.states["suite-clamav-2"] = "running"
 	result := applyService(context.Background(), srv.Client(), c, s, ownedService{ServiceID: "cl1", ServiceType: "clamav"})
-	if result.status != "succeeded" || result.message != "1 file(s) applied; restarted suite-clamav-2; suite-clamav-2 recreated since the last apply" {
+	if result.status != "succeeded" || result.message != "1 file(s) applied; restarted suite-clamav-2, the only one running, so clamav did not answer while it restarted; run a replica to keep it answering; suite-clamav-2 recreated since the last apply" {
 		t.Fatalf("applyService = %+v; want the running replica given its config", result)
 	}
 	if _, ok := host.files["suite-clamav:/etc/clamav/clamd.conf"]; ok {
@@ -953,6 +976,30 @@ func TestContainerCommandsAreCutOffWhenTheRuntimeHangs(t *testing.T) {
 	}
 	if took := time.Since(started); took > 5*time.Second {
 		t.Fatalf("took %s; want it cut off", took)
+	}
+}
+
+func TestApplyOnlyStagesEveryServiceButThoseListedToApply(t *testing.T) {
+	root := t.TempDir()
+	clamav := manifestServer(t, "cl1", "clamav", map[string]string{"clamd.conf": "MaxThreads 4"})
+	host := fakeContainers(t, map[string]string{"suite-clamav": "running", "suite-rspamd": "running"})
+	clamdReady(t, host, nil)
+	c := config{adminURL: clamav.URL, managedRoot: root, applyOnly: true, applyServices: map[string]bool{"cl1": true},
+		execPrefix: map[string]string{"cl1": "docker exec suite-clamav", "rs1": "docker exec suite-rspamd"}}
+	s := state{AgentID: "a1", Credential: "cred", LastApplied: map[string]string{}}
+
+	if result := applyService(context.Background(), clamav.Client(), c, s, ownedService{ServiceID: "cl1", ServiceType: "clamav"}); result.message != "1 file(s) applied; restarted suite-clamav, the only one running, so clamav did not answer while it restarted; run a replica to keep it answering" {
+		t.Fatalf("listed service: %+v; want it applied", result)
+	}
+	rspamd := manifestServer(t, "rs1", "rspamd", map[string]string{"logging.inc": "level = info;"})
+	c.adminURL = rspamd.URL
+	host.ran = nil
+	if result := applyService(context.Background(), rspamd.Client(), c, s, ownedService{ServiceID: "rs1", ServiceType: "rspamd"}); !strings.Contains(result.message, "staged under /etc/rspamd/local.d") || len(host.ran) != 0 {
+		t.Fatalf("other service: %+v, ran %q; want it only staged", result, host.ran)
+	}
+	reports := serviceReports(c, []ownedService{{ServiceID: "cl1"}, {ServiceID: "rs1"}}, func(string, string) bool { return false })
+	if reports["cl1"].ApplyOnly || !reports["rs1"].ApplyOnly {
+		t.Fatalf("reports = %+v; want only rs1 reported apply-only", reports)
 	}
 }
 

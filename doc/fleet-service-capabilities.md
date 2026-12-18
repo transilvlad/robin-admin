@@ -45,14 +45,23 @@ the button or the card goes away.
   delivered by the config agent to `local.d/dkim/`, with the selector map in
   `dkim_signing.conf`.
 - **ClamAV** reads `clamd.conf` only at start, so the config agent checks a
-  saved config with clamd and freshclam, then restarts each container in turn;
-  clamd on a host needs restarting by hand. The Reload button reloads the
+  saved config with clamd and freshclam, then restarts, in turn, each container
+  in which it changes a file; with only one container running, clamd does not
+  scan during its restart, so run replicas where that matters. clamd on a host
+  needs restarting by hand. The Reload button reloads the
   signature database. The agent replaces `clamd.conf` and `freshclam.conf`
   whole. The official image appends its `CLAMD_CONF_*` settings at each start,
   and clamd keeps the first value of an option, so ClamAV Config's values win;
   its `FRESHCLAM_CHECKS` sets freshclam's checks per day. Keep Max stream size
   above Robin's message size limit: Robin streams the message with its
   Received header, and the Robin ClamAV page warns when there is no room.
+  Report what a limit stopped (`AlertExceedsMax`) and Report encrypted files
+  (`AlertEncrypted`) are off by default, as in clamd, so an upgrade rejects no
+  mail it accepted before. In production, turn on Report what a limit stopped
+  once the limits suit your mail, so a file too large or too deep to scan is
+  not passed as clean. Turn on Report encrypted files only where policy
+  forbids mail clamd cannot scan: it rejects password-protected archives,
+  which many organizations receive legitimately.
 - **Dovecot** sessions, user and quota counts come from `doveadm` through an
   agent; OpenMetrics carries counters only.
 - **Postfix** exporter mode reports queue depth only: no deferral age, queue

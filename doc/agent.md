@@ -85,7 +85,8 @@ optional [SSH gate](host-security.md#enable-the-gate) needs `CAP_NET_ADMIN`.
 - **A service has no data:** check its responsibility assignments, collector
   settings, and the agent's access to tools, sockets, and log files.
 - **Configuration is written but not active:** check validation and reload
-  results, writable mounts, and whether `ROBIN_AGENT_APPLY_ONLY` is enabled.
+  results, writable mounts, and whether `ROBIN_AGENT_APPLY_ONLY` is enabled
+  without the service in `ROBIN_AGENT_APPLY_SERVICES`.
 - **An operation is unavailable:** check the agent's reported capabilities and
   the [per-service requirements](agent-deployment.md#per-service-co-location-requirements).
   Tools must be available through the configured execution prefix.

@@ -89,6 +89,8 @@ services:
       - ROBIN_AGENT_STATE=/var/lib/robin-agent/state.json
       - ROBIN_AGENT_MANAGED_ROOT=/tmp/managed
       - ROBIN_AGENT_APPLY_ONLY=1
+      # ClamAV Config is applied: checked, then each clamd restarted in turn.
+      - ROBIN_AGENT_APPLY_SERVICES=suite-clamav
       - ROBIN_AGENT_DOVECOT_LOG_FILE=/logs/dovecot/dovecot.log
       - ROBIN_AGENT_CYRUS_LOG_FILE=/logs/cyrus/cyrus.log
       - ROBIN_AGENT_CLAMAV_LOG_FILE=/logs/clamav/clamd.log

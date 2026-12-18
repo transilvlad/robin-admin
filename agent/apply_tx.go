@@ -74,9 +74,7 @@ type applyTarget struct {
 	// running is false for a replica whose container is stopped: it takes the
 	// files and loads them when it starts, so nothing is run in it.
 	running bool
-	// recreated: the container is not the one the config was last copied into.
-	recreated bool
-	id        string // the container's ID, which changes when it is recreated
+	id      string // the container's ID, which changes when it is recreated
 	// restart: the container is restarted to load the config.
 	restart bool
 	// restoreFailed: a rollback could not put all of its config back.
@@ -202,6 +200,19 @@ func (t *applyTarget) rememberPostconf(ctx context.Context, keys []string) error
 		}
 	}
 	return nil
+}
+
+// restartWhere marks for a restart each running container whose copy of the
+// file last backed up, as changed says, the apply changes: a container that
+// has every file already, such as a replica beside a recreated one, keeps
+// running.
+func (tx *applyTx) restartWhere(changed func(had containerFile) bool) {
+	b := tx.backups[len(tx.backups)-1]
+	for _, t := range tx.targets {
+		if t.container != "" && t.running && changed(b.inContainer[t.container]) {
+			t.restart = true
+		}
+	}
 }
 
 // rollback restores every changed file and main.cf value. It runs on its own
