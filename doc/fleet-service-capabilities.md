@@ -48,7 +48,9 @@ the button or the card goes away.
   restart. The Reload button reloads the signature database. The config agent
   replaces `clamd.conf` and `freshclam.conf` whole. The official image appends
   its `CLAMD_CONF_*` settings at start, and clamd keeps the first value of an
-  option, so set those limits in ClamAV Config instead.
+  option, so set those limits in ClamAV Config instead; its `FRESHCLAM_CHECKS`
+  sets freshclam's checks per day. Keep Max stream size above Robin's message
+  size limit: Robin streams the message with its Received header.
 - **Dovecot** sessions, user and quota counts come from `doveadm` through an
   agent; OpenMetrics carries counters only.
 - **Postfix** exporter mode reports queue depth only: no deferral age, queue

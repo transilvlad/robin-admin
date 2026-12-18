@@ -18,6 +18,7 @@ import {
   buildClamavSnapshotFromRaw,
   clamdConfigFromLayers,
   clamdEndpointOf,
+  freshclamConfigFromLayers,
   getClamavConfigState,
   normalizeClamdConfig,
   normalizeFreshclamConfig,
@@ -81,8 +82,20 @@ describe('clamdEndpointOf', () => {
   });
 });
 
-// Saved in full by a release that put NotifyClamd in clamd.conf.
-const LEGACY_BASE = { tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true, maxThreads: 6 };
+// Saved in full by a release that put NotifyClamd in clamd.conf, with that
+// release's defaults but for the 6 threads an admin chose.
+const LEGACY_BASE = {
+  tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true, maxFileSize: '25M', maxRecursion: 17,
+  maxFiles: 10000, maxThreads: 6, readTimeoutSeconds: 120, maxScanTimeMs: 120000,
+};
+
+// An instance saved in full by one of the first releases, which sent no
+// maxScanTimeMs, as such a database still holds it.
+const EARLY_INSTANCE = {
+  user: 'clamav', logFile: '/var/log/clamav/clamd.log', tcpAddr: 'antivirus-backend', tcpPort: 3310, maxFiles: 10000,
+  logVerbose: false, maxThreads: 12, virusEvent: '', localSocket: '', maxFileSize: '25M', maxScanSize: '100M', scanArchive: true,
+  maxRecursion: 17, localSocketMode: '666', readTimeoutSeconds: 120, notifyClamdOnUpdate: true,
+};
 
 describe('renderClamdConfig', () => {
   it('leaves clamd listening on every address unless one is set', () => {
@@ -93,6 +106,32 @@ describe('renderClamdConfig', () => {
   it('gives clamd the local socket the official image waits for', () => {
     expect(renderClamdConfig(normalizeClamdConfig({}))).toMatch(/^LocalSocket \/tmp\/clamd\.sock$/m);
     expect(renderClamdConfig(normalizeClamdConfig({ localSocket: '' }))).not.toMatch(/^LocalSocket/m);
+  });
+
+  it('renders the limits a mail scanner needs by default', () => {
+    const rendered = renderClamdConfig(normalizeClamdConfig({}));
+    for (const line of ['StreamMaxLength 25M', 'MaxThreads 4', 'MaxQueue 16',
+      'ReadTimeout 15', 'CommandReadTimeout 5', 'MaxScanTime 20000', 'ConcurrentDatabaseReload yes', 'LogRotate yes']) {
+      expect(rendered.split('\n')).toContain(line);
+    }
+  });
+
+  it('keeps clamd\'s defaults for the alerts that reject mail it passed before, so an upgrade rejects none', () => {
+    // Saved by a release without these options, as on an upgrade.
+    const upgraded = renderClamdConfig(clamdConfigFromLayers({ maxThreads: 4 })).split('\n');
+    expect(upgraded).toContain('AlertExceedsMax no');
+    expect(upgraded).toContain('AlertEncrypted no');
+    expect(upgraded).toContain('HeuristicAlerts yes');
+    const chosen = renderClamdConfig(clamdConfigFromLayers({ alertExceedsMax: true, alertEncrypted: true })).split('\n');
+    expect(chosen).toEqual(expect.arrayContaining(['AlertExceedsMax yes', 'AlertEncrypted yes']));
+  });
+
+  it('gives the defaults saved by releases no clamd started with today\'s, keeping what an admin chose', () => {
+    const legacy = clamdConfigFromLayers({ ...LEGACY_BASE, maxThreads: 12, maxFiles: 500, maxScanSize: '200M' });
+    expect(legacy).toMatchObject({ maxThreads: 4, readTimeoutSeconds: 15, maxFiles: 500, maxScanSize: '200M' });
+    expect(clamdConfigFromLayers({ maxThreads: 12 }).maxThreads).toBe(12);
+    expect(freshclamConfigFromLayers({ daemon: true, checks: 12 }).checks).toBe(24);
+    expect(freshclamConfigFromLayers({ checks: 12 }).checks).toBe(12);
   });
 
   it('replaces the listener defaults of values saved while clamd could not start with them', () => {
@@ -109,19 +148,42 @@ describe('renderClamdConfig', () => {
     expect(clamdConfigFromLayers({}, LEGACY_BASE)).toMatchObject({ tcpAddr: '', localSocket: '/tmp/clamd.sock' });
   });
 
+  it('takes a save from the first releases, which sent no maxScanTimeMs, for a full one', () => {
+    const early = clamdConfigFromLayers({}, EARLY_INSTANCE);
+    expect(early).toMatchObject({ tcpAddr: '', localSocket: '/tmp/clamd.sock', maxThreads: 4, readTimeoutSeconds: 15, maxScanSize: '100M' });
+    const rendered = renderClamdConfig(early).split('\n');
+    expect(rendered).toContain('LocalSocket /tmp/clamd.sock');
+    expect(rendered.some((line) => line.startsWith('TCPAddr'))).toBe(false);
+    // Without one of the fields every release sent, it is an override.
+    const { maxThreads: _, ...partial } = EARLY_INSTANCE;
+    expect(clamdConfigFromLayers({}, partial)).toMatchObject({ tcpAddr: 'antivirus-backend', localSocket: '' });
+  });
+
   it('keeps an instance\'s override that matches an old default: the instance chose it', () => {
-    const instance = clamdConfigFromLayers(LEGACY_BASE, { tcpAddr: 'antivirus-backend' });
-    expect(instance).toMatchObject({ tcpAddr: 'antivirus-backend', localSocket: '/tmp/clamd.sock' });
+    const instance = clamdConfigFromLayers(LEGACY_BASE, { tcpAddr: 'antivirus-backend', maxThreads: 12 });
+    expect(instance).toMatchObject({ tcpAddr: 'antivirus-backend', localSocket: '/tmp/clamd.sock', maxThreads: 12, readTimeoutSeconds: 15 });
+    expect(freshclamConfigFromLayers({ daemon: true, checks: 6 }, { checks: 12 }).checks).toBe(12);
     // Changing the marker alone does not make an override a full save.
     expect(clamdConfigFromLayers(LEGACY_BASE, { tcpAddr: 'antivirus-backend', notifyClamdOnUpdate: false })).toMatchObject({ tcpAddr: 'antivirus-backend' });
   });
 
   it('stores an instance\'s choice of an old default, which its base was saved with', async () => {
     store.clear();
-    store.set('default/robin-admin.clamd.json', LEGACY_BASE);
-    await saveClamavManagedConfig('clamav-2', { clamd: { tcpAddr: 'antivirus-backend' } as never });
-    expect((await getClamavConfigState('clamav-2')).clamd).toMatchObject({ tcpAddr: 'antivirus-backend', maxThreads: 6 });
-    expect((await getClamavConfigState('default')).clamd.tcpAddr).toBe('');
+    store.set('default/robin-admin.clamd.json', { ...LEGACY_BASE, maxThreads: 12 });
+    await saveClamavManagedConfig('clamav-2', { clamd: { tcpAddr: 'antivirus-backend', maxThreads: 12 } as never });
+    expect((await getClamavConfigState('clamav-2')).clamd).toMatchObject({ tcpAddr: 'antivirus-backend', maxThreads: 12 });
+    expect((await getClamavConfigState('default')).clamd).toMatchObject({ tcpAddr: '', maxThreads: 4 });
+  });
+
+  it('refuses a size clamd would not start with, and writes a size\'s suffix as clamd reads it', async () => {
+    store.clear();
+    for (const streamMaxLength of ['25MB', '25 M', '1.5M', 'M']) {
+      await expect(saveClamavManagedConfig('default', { clamd: { streamMaxLength } as never })).rejects.toThrow(/StreamMaxLength must be a whole number/);
+    }
+    await expect(saveClamavManagedConfig('default', { freshclam: { logFileMaxSize: '10 MB' } as never })).rejects.toThrow(/freshclam LogFileMaxSize/);
+    expect(store.size).toBe(0);
+    const saved = await saveClamavManagedConfig('default', { clamd: { streamMaxLength: '30m', maxFileSize: '52428800' } as never });
+    expect(saved.clamd).toMatchObject({ streamMaxLength: '30M', maxFileSize: '52428800' });
   });
 
   it('leaves out NotifyClamd, a freshclam option clamd refuses to start with', () => {
@@ -131,7 +193,7 @@ describe('renderClamdConfig', () => {
   });
 
   it('leaves out LogFile when no log file is set, rather than give it no value', () => {
-    expect(renderClamdConfig(normalizeClamdConfig({ logFile: '' }))).not.toMatch(/^LogFile/m);
+    expect(renderClamdConfig(normalizeClamdConfig({ logFile: '' }))).not.toMatch(/^LogFile /m);
   });
 });
 

@@ -36,14 +36,27 @@ export interface ClamdManagedConfig {
   maxFiles: number;
   scanArchive: boolean;
   maxThreads: number;
+  maxQueue: number;
+  maxConnectionQueueLength: number;
   readTimeoutSeconds: number;
+  commandReadTimeoutSeconds: number;
+  sendBufTimeoutMs: number;
+  concurrentDatabaseReload: boolean;
   user: string;
   logFile: string;
   logVerbose: boolean;
+  logTime: boolean;
+  logRotate: boolean;
+  logFileMaxSize: string;
   virusEvent: string;
+  /** The largest stream, such as a whole message, clamd takes. */
+  streamMaxLength: string;
+  /** Report what a limit stopped clamd scanning instead of passing it as clean. */
+  alertExceedsMax: boolean;
   // Detection tuning
   detectPua: boolean;
   heuristicAlerts: boolean;
+  alertEncrypted: boolean;
   scanPdf: boolean;
   scanHtml: boolean;
   scanOle2: boolean;
@@ -55,6 +68,8 @@ export interface FreshclamManagedConfig {
   databaseMirror: string[];
   privateMirror: string[];
   updateLogFile: string;
+  logRotate: boolean;
+  logFileMaxSize: string;
   databaseOwner: string;
   notifyClamd: string;
   connectTimeoutSeconds: number;
@@ -120,6 +135,10 @@ export interface ClamavScanResult {
   scannedAt: string;
 }
 
+// Mail scanning defaults: bounded work per scan and per connection. Options
+// that make clamd report mail it used to pass keep clamd's own defaults, so an
+// upgrade rejects no mail an install accepted before; production docs and the
+// form recommend turning them on.
 const DEFAULT_CLAMD_CONFIG: ClamdManagedConfig = {
   tcpAddr: '',
   tcpPort: 3310,
@@ -128,29 +147,44 @@ const DEFAULT_CLAMD_CONFIG: ClamdManagedConfig = {
   localSocket: '/tmp/clamd.sock',
   localSocketMode: '666',
   maxScanSize: '100M',
-  maxFileSize: '25M',
-  maxRecursion: 17,
-  maxFiles: 10000,
+  maxFileSize: '50M',
+  maxRecursion: 16,
+  maxFiles: 1000,
   scanArchive: true,
-  maxThreads: 12,
-  readTimeoutSeconds: 120,
+  maxThreads: 4,
+  maxQueue: 16,
+  maxConnectionQueueLength: 16,
+  readTimeoutSeconds: 15,
+  commandReadTimeoutSeconds: 5,
+  sendBufTimeoutMs: 500,
+  concurrentDatabaseReload: true,
   user: 'clamav',
   logFile: '/var/log/clamav/clamd.log',
   logVerbose: false,
+  logTime: true,
+  logRotate: true,
+  logFileMaxSize: '10M',
   virusEvent: '',
+  // Above the suite's 20 MiB message limit: Robin streams the message with
+  // the Received header it adds after checking that limit.
+  streamMaxLength: '25M',
+  alertExceedsMax: false,
   detectPua: false,
   heuristicAlerts: true,
+  alertEncrypted: false,
   scanPdf: true,
   scanHtml: true,
   scanOle2: true,
-  maxScanTimeMs: 120000,
+  maxScanTimeMs: 20000,
 };
 
 const DEFAULT_FRESHCLAM_CONFIG: FreshclamManagedConfig = {
-  checks: 12,
+  checks: 24,
   databaseMirror: ['database.clamav.net'],
   privateMirror: [],
   updateLogFile: '/var/log/clamav/freshclam.log',
+  logRotate: true,
+  logFileMaxSize: '10M',
   databaseOwner: 'clamav',
   notifyClamd: '/etc/clamav/clamd.conf',
   connectTimeoutSeconds: 30,
@@ -169,6 +203,20 @@ function normalizeOptionalInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
+function normalizeSize(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.trim() ? value.trim().toUpperCase() : fallback;
+}
+
+// clamd and freshclam read a size as a whole number with an optional K, M or G,
+// and refuse to start on any other.
+function checkSizes(sizes: Record<string, string>): void {
+  for (const [option, value] of Object.entries(sizes)) {
+    if (!/^\d+[KMG]?$/.test(value)) {
+      throw new Error(`${option} must be a whole number with an optional K, M or G, such as 25M, not ${JSON.stringify(value)}`);
+    }
+  }
+}
+
 export function normalizeClamdConfig(value: unknown): ClamdManagedConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ...DEFAULT_CLAMD_CONFIG };
@@ -180,19 +228,30 @@ export function normalizeClamdConfig(value: unknown): ClamdManagedConfig {
     tcpPort: normalizeInteger(source.tcpPort, DEFAULT_CLAMD_CONFIG.tcpPort),
     localSocket: typeof source.localSocket === 'string' ? source.localSocket : DEFAULT_CLAMD_CONFIG.localSocket,
     localSocketMode: typeof source.localSocketMode === 'string' && source.localSocketMode.trim() ? source.localSocketMode.trim() : DEFAULT_CLAMD_CONFIG.localSocketMode,
-    maxScanSize: typeof source.maxScanSize === 'string' && source.maxScanSize.trim() ? source.maxScanSize.trim() : DEFAULT_CLAMD_CONFIG.maxScanSize,
-    maxFileSize: typeof source.maxFileSize === 'string' && source.maxFileSize.trim() ? source.maxFileSize.trim() : DEFAULT_CLAMD_CONFIG.maxFileSize,
+    maxScanSize: normalizeSize(source.maxScanSize, DEFAULT_CLAMD_CONFIG.maxScanSize),
+    maxFileSize: normalizeSize(source.maxFileSize, DEFAULT_CLAMD_CONFIG.maxFileSize),
     maxRecursion: normalizeInteger(source.maxRecursion, DEFAULT_CLAMD_CONFIG.maxRecursion),
     maxFiles: normalizeInteger(source.maxFiles, DEFAULT_CLAMD_CONFIG.maxFiles),
     scanArchive: typeof source.scanArchive === 'boolean' ? source.scanArchive : DEFAULT_CLAMD_CONFIG.scanArchive,
     maxThreads: normalizeInteger(source.maxThreads, DEFAULT_CLAMD_CONFIG.maxThreads),
+    maxQueue: normalizeInteger(source.maxQueue, DEFAULT_CLAMD_CONFIG.maxQueue),
+    maxConnectionQueueLength: normalizeInteger(source.maxConnectionQueueLength, DEFAULT_CLAMD_CONFIG.maxConnectionQueueLength),
     readTimeoutSeconds: normalizeInteger(source.readTimeoutSeconds, DEFAULT_CLAMD_CONFIG.readTimeoutSeconds),
+    commandReadTimeoutSeconds: normalizeInteger(source.commandReadTimeoutSeconds, DEFAULT_CLAMD_CONFIG.commandReadTimeoutSeconds),
+    sendBufTimeoutMs: normalizeInteger(source.sendBufTimeoutMs, DEFAULT_CLAMD_CONFIG.sendBufTimeoutMs),
+    concurrentDatabaseReload: typeof source.concurrentDatabaseReload === 'boolean' ? source.concurrentDatabaseReload : DEFAULT_CLAMD_CONFIG.concurrentDatabaseReload,
     user: typeof source.user === 'string' && source.user.trim() ? source.user.trim() : DEFAULT_CLAMD_CONFIG.user,
     logFile: typeof source.logFile === 'string' ? source.logFile : DEFAULT_CLAMD_CONFIG.logFile,
     logVerbose: typeof source.logVerbose === 'boolean' ? source.logVerbose : DEFAULT_CLAMD_CONFIG.logVerbose,
+    logTime: typeof source.logTime === 'boolean' ? source.logTime : DEFAULT_CLAMD_CONFIG.logTime,
+    logRotate: typeof source.logRotate === 'boolean' ? source.logRotate : DEFAULT_CLAMD_CONFIG.logRotate,
+    logFileMaxSize: normalizeSize(source.logFileMaxSize, DEFAULT_CLAMD_CONFIG.logFileMaxSize),
     virusEvent: typeof source.virusEvent === 'string' ? source.virusEvent : DEFAULT_CLAMD_CONFIG.virusEvent,
+    streamMaxLength: normalizeSize(source.streamMaxLength, DEFAULT_CLAMD_CONFIG.streamMaxLength),
+    alertExceedsMax: typeof source.alertExceedsMax === 'boolean' ? source.alertExceedsMax : DEFAULT_CLAMD_CONFIG.alertExceedsMax,
     detectPua: typeof source.detectPua === 'boolean' ? source.detectPua : DEFAULT_CLAMD_CONFIG.detectPua,
     heuristicAlerts: typeof source.heuristicAlerts === 'boolean' ? source.heuristicAlerts : DEFAULT_CLAMD_CONFIG.heuristicAlerts,
+    alertEncrypted: typeof source.alertEncrypted === 'boolean' ? source.alertEncrypted : DEFAULT_CLAMD_CONFIG.alertEncrypted,
     scanPdf: typeof source.scanPdf === 'boolean' ? source.scanPdf : DEFAULT_CLAMD_CONFIG.scanPdf,
     scanHtml: typeof source.scanHtml === 'boolean' ? source.scanHtml : DEFAULT_CLAMD_CONFIG.scanHtml,
     scanOle2: typeof source.scanOle2 === 'boolean' ? source.scanOle2 : DEFAULT_CLAMD_CONFIG.scanOle2,
@@ -211,6 +270,8 @@ export function normalizeFreshclamConfig(value: unknown): FreshclamManagedConfig
     databaseMirror: Array.isArray(source.databaseMirror) ? source.databaseMirror.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '') : DEFAULT_FRESHCLAM_CONFIG.databaseMirror,
     privateMirror: Array.isArray(source.privateMirror) ? source.privateMirror.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '') : DEFAULT_FRESHCLAM_CONFIG.privateMirror,
     updateLogFile: typeof source.updateLogFile === 'string' ? source.updateLogFile : DEFAULT_FRESHCLAM_CONFIG.updateLogFile,
+    logRotate: typeof source.logRotate === 'boolean' ? source.logRotate : DEFAULT_FRESHCLAM_CONFIG.logRotate,
+    logFileMaxSize: normalizeSize(source.logFileMaxSize, DEFAULT_FRESHCLAM_CONFIG.logFileMaxSize),
     databaseOwner: typeof source.databaseOwner === 'string' && source.databaseOwner.trim() ? source.databaseOwner.trim() : DEFAULT_FRESHCLAM_CONFIG.databaseOwner,
     notifyClamd: typeof source.notifyClamd === 'string' ? source.notifyClamd : DEFAULT_FRESHCLAM_CONFIG.notifyClamd,
     connectTimeoutSeconds: normalizeInteger(source.connectTimeoutSeconds, DEFAULT_FRESHCLAM_CONFIG.connectTimeoutSeconds),
@@ -222,32 +283,50 @@ export function normalizeFreshclamConfig(value: unknown): FreshclamManagedConfig
   };
 }
 
-// The listener defaults saved by releases that put NotifyClamd in clamd.conf,
-// which clamd refuses, so no clamd ever ran with them: a TCPAddr of
-// antivirus-backend, which every replica's address answers to, and no local
-// socket. They give way to today's defaults; values an admin chose are kept.
+// The defaults saved by releases that put NotifyClamd in clamd.conf and Daemon
+// in freshclam.conf, options neither daemon starts with: no clamd or freshclam
+// ever ran with these values, so they give way to today's defaults. Values an
+// admin chose are kept. The TCPAddr, antivirus-backend, also answers with
+// every replica's address.
 const LEGACY_CLAMD_DEFAULTS: Record<string, unknown> = {
   tcpAddr: 'antivirus-backend',
   localSocket: '',
+  maxFileSize: '25M',
+  maxRecursion: 17,
+  maxFiles: 10000,
+  maxThreads: 12,
+  readTimeoutSeconds: 120,
+  maxScanTimeMs: 120000,
 };
+const LEGACY_FRESHCLAM_DEFAULTS: Record<string, unknown> = { checks: 12 };
 
 // Such a release saved the base, and an instance with no base under it, in
-// full: every field, with its marker field, gone since. An instance's override
-// holds only what an admin changed from the base, so its values are kept.
-function withoutLegacyDefaults(layer: Record<string, unknown>, marker: string, legacyDefaults: Record<string, unknown>): Record<string, unknown> {
-  if (!(marker in layer) || !Object.keys(legacyDefaults).every((key) => key in layer)) return layer;
+// full: its marker field, gone since, and every field its page sent. The first
+// releases sent no maxScanTimeMs, so a full save is told by the others. An
+// instance's override holds only what an admin changed from the base, so its
+// values are kept.
+const LEGACY_CLAMD_ALWAYS_SAVED = Object.keys(LEGACY_CLAMD_DEFAULTS).filter((key) => key !== 'maxScanTimeMs');
+
+function withoutLegacyDefaults(
+  layer: Record<string, unknown>,
+  marker: string,
+  legacyDefaults: Record<string, unknown>,
+  alwaysSaved = Object.keys(legacyDefaults),
+): Record<string, unknown> {
+  if (!(marker in layer) || !alwaysSaved.every((key) => key in layer)) return layer;
   return Object.fromEntries(Object.entries(layer).filter(([key, entry]) => !(key in legacyDefaults) || entry !== legacyDefaults[key]));
 }
 
 /** A scope's clamd values: the base with its override on top, each read as it was saved. */
 export function clamdConfigFromLayers(base: Record<string, unknown>, override: Record<string, unknown> = {}): ClamdManagedConfig {
-  const [baseLayer, overrideLayer] = [base, override].map((layer) => withoutLegacyDefaults(layer, 'notifyClamdOnUpdate', LEGACY_CLAMD_DEFAULTS));
+  const [baseLayer, overrideLayer] = [base, override].map((layer) => withoutLegacyDefaults(layer, 'notifyClamdOnUpdate', LEGACY_CLAMD_DEFAULTS, LEGACY_CLAMD_ALWAYS_SAVED));
   return normalizeClamdConfig(deepMerge(baseLayer, overrideLayer));
 }
 
-/** A scope's freshclam values: the base with its override on top. */
+/** A scope's freshclam values: the base with its override on top, each read as it was saved. */
 export function freshclamConfigFromLayers(base: Record<string, unknown>, override: Record<string, unknown> = {}): FreshclamManagedConfig {
-  return normalizeFreshclamConfig(deepMerge(base, override));
+  const [baseLayer, overrideLayer] = [base, override].map((layer) => withoutLegacyDefaults(layer, 'daemon', LEGACY_FRESHCLAM_DEFAULTS));
+  return normalizeFreshclamConfig(deepMerge(baseLayer, overrideLayer));
 }
 
 function parseMemoryValue(rawValue: string): number {
@@ -487,6 +566,13 @@ export async function saveClamavManagedConfig(
   const layers = await readClamavLayers(scope);
   const clamd = normalizeClamdConfig({ ...clamdConfigFromLayers(layers.clamd.base, layers.clamd.override), ...(payload.clamd ?? {}) });
   const freshclam = normalizeFreshclamConfig({ ...freshclamConfigFromLayers(layers.freshclam.base, layers.freshclam.override), ...(payload.freshclam ?? {}) });
+  checkSizes({
+    MaxScanSize: clamd.maxScanSize,
+    MaxFileSize: clamd.maxFileSize,
+    StreamMaxLength: clamd.streamMaxLength,
+    LogFileMaxSize: clamd.logFileMaxSize,
+  });
+  checkSizes({ 'freshclam LogFileMaxSize': freshclam.logFileMaxSize });
   // An instance stores what it changes from the base as the base reads, not
   // from defaults the base was saved with and no longer has.
   const clamdBase = clamdConfigFromLayers(layers.clamd.base) as unknown as Record<string, unknown>;
@@ -534,14 +620,25 @@ export function renderClamdConfig(config: ClamdManagedConfig): string {
     `MaxRecursion ${config.maxRecursion}`,
     `MaxFiles ${config.maxFiles}`,
     `ScanArchive ${config.scanArchive ? 'yes' : 'no'}`,
+    `StreamMaxLength ${config.streamMaxLength}`,
+    `AlertExceedsMax ${config.alertExceedsMax ? 'yes' : 'no'}`,
     `MaxThreads ${config.maxThreads}`,
+    `MaxQueue ${config.maxQueue}`,
+    `MaxConnectionQueueLength ${config.maxConnectionQueueLength}`,
     `ReadTimeout ${config.readTimeoutSeconds}`,
+    `CommandReadTimeout ${config.commandReadTimeoutSeconds}`,
+    `SendBufTimeout ${config.sendBufTimeoutMs}`,
+    `ConcurrentDatabaseReload ${config.concurrentDatabaseReload ? 'yes' : 'no'}`,
     `User ${config.user}`,
     config.logFile ? `LogFile ${config.logFile}` : '',
     `LogVerbose ${config.logVerbose ? 'yes' : 'no'}`,
+    `LogTime ${config.logTime ? 'yes' : 'no'}`,
+    `LogRotate ${config.logRotate ? 'yes' : 'no'}`,
+    `LogFileMaxSize ${config.logFileMaxSize}`,
     config.virusEvent ? `VirusEvent ${config.virusEvent}` : '',
     `DetectPUA ${config.detectPua ? 'yes' : 'no'}`,
     `HeuristicAlerts ${config.heuristicAlerts ? 'yes' : 'no'}`,
+    `AlertEncrypted ${config.alertEncrypted ? 'yes' : 'no'}`,
     `ScanPDF ${config.scanPdf ? 'yes' : 'no'}`,
     `ScanHTML ${config.scanHtml ? 'yes' : 'no'}`,
     `ScanOLE2 ${config.scanOle2 ? 'yes' : 'no'}`,
@@ -555,6 +652,8 @@ export function renderFreshclamConfig(config: FreshclamManagedConfig): string {
     `Checks ${config.checks}`,
     `DatabaseOwner ${config.databaseOwner}`,
     config.updateLogFile ? `UpdateLogFile ${config.updateLogFile}` : '',
+    `LogRotate ${config.logRotate ? 'yes' : 'no'}`,
+    `LogFileMaxSize ${config.logFileMaxSize}`,
     `ConnectTimeout ${config.connectTimeoutSeconds}`,
     `ReceiveTimeout ${config.receiveTimeoutSeconds}`,
     ...config.databaseMirror.map((entry) => `DatabaseMirror ${entry}`),

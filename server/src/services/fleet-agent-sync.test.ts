@@ -221,7 +221,10 @@ describe('fleet agent sync service', () => {
       {
         ownerId: 'default',
         fileName: 'robin-admin.clamd.json',
-        payloadJson: { tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', maxThreads: 12, notifyClamdOnUpdate: true },
+        payloadJson: {
+          tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true, maxFileSize: '25M',
+          maxRecursion: 17, maxFiles: 10000, maxThreads: 12, readTimeoutSeconds: 120, maxScanTimeMs: 120000,
+        },
         updatedEpoch: 300,
         sha256: 'a'.repeat(64),
       },
@@ -250,13 +253,14 @@ describe('fleet agent sync service', () => {
 
     const clamd = await fleetAgentSync.getManagedServiceConfigFile('suite-clamav', 'clamd.conf');
     expect(clamd?.payload).toMatch(/^TCPSocket 3310$/m);
-    expect(clamd?.payload).toMatch(/^MaxThreads 12$/m);
+    // 12 threads was the old default, saved with every config.
+    expect(clamd?.payload).toMatch(/^MaxThreads 4$/m);
     expect(clamd?.payload).toMatch(/^LocalSocket \/tmp\/clamd\.sock$/m);
     expect(clamd?.payload).not.toMatch(/TCPAddr|NotifyClamd/);
     expect(clamd?.etag).toBe(`"${clamd?.sha256}"`);
 
     const freshclam = await fleetAgentSync.getManagedServiceConfigFile('suite-clamav', 'freshclam.conf');
-    expect(freshclam?.payload).toMatch(/^Checks 12$/m);
+    expect(freshclam?.payload).toMatch(/^Checks 24$/m);
     expect(freshclam?.payload).not.toMatch(/Daemon/);
 
     const manifest = await fleetAgentSync.buildManagedServiceManifest('suite-clamav');
@@ -291,7 +295,10 @@ describe('fleet agent sync service', () => {
       {
         ownerId: 'default',
         fileName: 'robin-admin.clamd.json',
-        payloadJson: { tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true },
+        payloadJson: {
+          tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true, maxFileSize: '25M',
+          maxRecursion: 17, maxFiles: 10000, maxThreads: 12, readTimeoutSeconds: 120, maxScanTimeMs: 120000,
+        },
         updatedEpoch: 300,
         sha256: 'a'.repeat(64),
       },
