@@ -28,6 +28,10 @@ services:
       # Robin writes world-readable date-rotated logs, read from the mount below;
       # root-owned service logs are tailed by suite-admin-agent instead.
       - ROBIN_LOG_DIR=/mnt/logs/robin
+      # Robin reads its DKIM signing keys with the API key in this suite secret
+      # (made by Robin's .suite/init-secrets.sh); Robin Admin provisions the
+      # same key from it at start.
+      - ROBIN_DKIM_API_KEY_FILE=/run/secrets/robin_admin_dkim_api_key
       - 'MODULES_BOOTSTRAP_JSON=${MODULES_BOOTSTRAP_JSON:-[{"moduleSlug":"robin-tools","displayName":"Robin Tools","remoteScope":"robinTools","exposedModule":"./RobinToolsApp","remoteEntryUrl":"/modules/robin-tools/remoteEntry.js","remoteEntryPath":"/modules/robin-tools/remoteEntry.js","backendUrl":"http://tools-backend:3003","probeUrl":"http://tools-backend:3003/health","tier":"free","routeSlug":"robin-tools","assetBaseUrl":"http://tools-frontend:80"},{"moduleSlug":"robin-qa","displayName":"Robin QA","remoteScope":"robinQa","exposedModule":"./RobinQaApp","remoteEntryUrl":"/modules/robin-qa/remoteEntry.js","remoteEntryPath":"/modules/robin-qa/remoteEntry.js","backendUrl":"http://qa-backend:3002","probeUrl":"http://qa-backend:3002/health","tier":"paid","routeSlug":"robin-qa","iconName":"search","sortOrder":100,"metadata":{"imageUrl":"https://robinmta.com/static/robin-qa.jpg"},"assetBaseUrl":"http://qa-frontend:80"},{"moduleSlug":"robin-sheriff","displayName":"Robin Sheriff","remoteScope":"robinSheriff","exposedModule":"./RobinSheriffApp","remoteEntryUrl":"/modules/robin-sheriff/remoteEntry.js","remoteEntryPath":"/modules/robin-sheriff/remoteEntry.js","backendUrl":"http://sheriff-backend:3025/module","probeUrl":"http://sheriff-backend:3025/health","tier":"free","routeSlug":"robin-sheriff","iconName":"sheriff","sortOrder":10,"metadata":{"operatorConsole":true},"assetBaseUrl":"http://sheriff-frontend:80"}]}'
       # The co-located agent, pre-enrolled with a fixed credential.
       - 'FLEET_AGENTS_BOOTSTRAP_JSON=${FLEET_AGENTS_BOOTSTRAP_JSON:-[{"agentId":"suite-admin-agent","name":"Suite Agent","credential":"${SUITE_AGENT_CREDENTIAL:?Set SUITE_AGENT_CREDENTIAL to a unique high-entropy value}","os":"linux","arch":"amd64"}]}'
@@ -41,6 +45,16 @@ services:
       - type: bind
         source: ${ROBIN_LOG_MOUNT:-${SUITE_LOG_MOUNT:?Set SUITE_LOG_MOUNT to the absolute path of the suite log directory}/robin}
         target: /mnt/logs/robin
+        read_only: true
+        bind:
+          create_host_path: false
+      # Only that one secret, not the suite's secrets directory. It must exist
+      # before the suite starts: a native Docker Engine then refuses to start
+      # rather than create it (Docker Desktop creates a directory in its place,
+      # which init-secrets.sh refuses).
+      - type: bind
+        source: ${ROBIN_DKIM_API_KEY_MOUNT:-${SUITE_LOG_MOUNT:?Set SUITE_LOG_MOUNT to the absolute path of the suite log directory}/../.suite/secrets/robin_admin_dkim_api_key}
+        target: /run/secrets/robin_admin_dkim_api_key
         read_only: true
         bind:
           create_host_path: false

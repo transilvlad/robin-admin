@@ -4,7 +4,7 @@
 
 import crypto from 'crypto';
 import ipaddr from 'ipaddr.js';
-import { query } from '../connection.js';
+import { getClient, query } from '../connection.js';
 import type { AdminRole } from '../../types/index.js';
 
 export interface ApiKeyRecord {
@@ -171,6 +171,66 @@ export async function adminUidsByEmail(emails: string[]): Promise<Array<{ uid: s
   const result = await query<{ uid: string; email: string }>(
     'SELECT uid::text, lower(email) AS email FROM admins WHERE lower(email) = ANY($1::text[])', [emails]);
   return result.rows;
+}
+
+/**
+ * Keep one API key that an install provisions from a file (no admin creates
+ * it): the key named `name` with no creator holds `token`, with these role and
+ * scopes, and no other such key is left usable. Its prefix comes from the
+ * token's hash, so no part of the token is stored. Replicas starting together
+ * take turns.
+ */
+export async function provisionApiKey(data: {
+  name: string;
+  token: string;
+  role: AdminRole;
+  scopes: string[];
+}): Promise<'created' | 'updated' | 'unchanged'> {
+  const hash = hashSecret(data.token);
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`admin_api_keys:${data.name}`]);
+    const existing = await client.query<{ id: number; key_hash: string; role: AdminRole; scopes: string[]; revoked_at: Date | null; created_by: number | null; name: string }>(
+      `SELECT id, key_hash, role, scopes, revoked_at, created_by, name
+       FROM admin_api_keys
+       WHERE (name = $1 AND created_by IS NULL) OR key_hash = $2`,
+      [data.name, hash]
+    );
+    const match = existing.rows.find((row) => row.key_hash === hash);
+    if (match && (match.created_by !== null || match.name !== data.name)) {
+      throw new Error('the token is already the key of another API key');
+    }
+    const others = existing.rows.filter((row) => row !== match && row.revoked_at === null).map((row) => row.id);
+    if (others.length > 0) {
+      await client.query('UPDATE admin_api_keys SET revoked_at = CURRENT_TIMESTAMP WHERE id = ANY($1::int[])', [others]);
+    }
+    let outcome: 'created' | 'updated' | 'unchanged';
+    if (!match) {
+      await client.query(
+        `INSERT INTO admin_api_keys (name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by, expires_at)
+         VALUES ($1, $2, $3, $4, $5, '{}', NULL, NULL)`,
+        [data.name, `boot_${hash.slice(0, 12)}`, hash, data.role, data.scopes]
+      );
+      outcome = 'created';
+    } else if (match.revoked_at !== null || match.role !== data.role
+      || [...match.scopes].sort().join(',') !== [...data.scopes].sort().join(',')) {
+      await client.query(
+        'UPDATE admin_api_keys SET revoked_at = NULL, expires_at = NULL, role = $2, scopes = $3 WHERE id = $1',
+        [match.id, data.role, data.scopes]
+      );
+      outcome = 'updated';
+    } else {
+      outcome = others.length > 0 ? 'updated' : 'unchanged';
+    }
+    await client.query('COMMIT');
+    return outcome;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function getApiKeyByToken(token: string): Promise<ApiKeyWithHash | null> {

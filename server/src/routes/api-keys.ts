@@ -45,6 +45,8 @@ const VALID_SCOPES = new Set([
   'rspamd:write',
   'rspamd:scan',
   'audit:read',
+  // Reads the active DKIM signing key (GET /api/dkim/signing-key) and nothing else.
+  'dkim:read-key',
   'module-alerts:publish',
   'approvals:request',
   'api:read',

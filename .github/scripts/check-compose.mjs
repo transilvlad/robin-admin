@@ -27,6 +27,9 @@ const ENV = {
   SUITE_LOG_MOUNT: process.env.SUITE_LOG_MOUNT || process.cwd(),
 };
 
+// The one suite secret suite-admin reads: the API key Robin reads DKIM keys with.
+const DKIM_API_KEY = '/run/secrets/robin_admin_dkim_api_key';
+
 const problems = [];
 for (const [layout, files] of LAYOUTS) {
   const args = ['compose', ...files.flatMap(file => ['-f', file]), '--profile', '*', 'config', '--format', 'json'];
@@ -45,11 +48,23 @@ for (const [layout, files] of LAYOUTS) {
     }
   }
   if (layout === 'suite' || layout === 'suite+dev') {
-    for (const [name, target] of [['suite-admin-agent', '/logs'], ['suite-admin', '/mnt/logs/robin']]) {
+    for (const [name, target] of [['suite-admin-agent', '/logs'], ['suite-admin', '/mnt/logs/robin'], ['suite-admin', DKIM_API_KEY]]) {
       const mount = config.services[name]?.volumes?.find((volume) => volume.target === target);
       if (!mount?.read_only || mount.bind?.create_host_path !== false) {
         problems.push(`${layout}: ${name} ${target} must be a read-only bind without automatic host directory creation`);
       }
+    }
+    const environment = config.services['suite-admin']?.environment ?? {};
+    if (environment.ROBIN_DKIM_API_KEY_FILE !== DKIM_API_KEY) {
+      problems.push(`${layout}: suite-admin ROBIN_DKIM_API_KEY_FILE must name ${DKIM_API_KEY}`);
+    }
+    // Least privilege: suite-admin gets that one file, never the suite's other
+    // secrets (database superuser and replication passwords and the like).
+    const secretMounts = (config.services['suite-admin']?.volumes ?? [])
+      .filter((volume) => volume.type === 'bind' && /[\\/]\.suite[\\/]secrets(?:[\\/]|$)/.test(volume.source ?? ''))
+      .filter((volume) => volume.target !== DKIM_API_KEY);
+    if (secretMounts.length || config.services['suite-admin']?.secrets?.length) {
+      problems.push(`${layout}: suite-admin must mount no suite secret but ${DKIM_API_KEY}`);
     }
   }
 }
@@ -76,6 +91,7 @@ try {
   for (const [name, target, expected] of [
     ['suite-admin-agent', '/logs', logs],
     ['suite-admin', '/mnt/logs/robin', join(logs, 'robin')],
+    ['suite-admin', DKIM_API_KEY, join(fixture, '.suite', 'secrets', 'robin_admin_dkim_api_key')],
   ]) {
     const mount = config.services[name]?.volumes?.find((volume) => volume.target === target);
     if (!mount || resolve(mount.source) !== resolve(expected)) {

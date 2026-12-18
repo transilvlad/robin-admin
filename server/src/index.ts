@@ -69,6 +69,7 @@ import reportingRoutes from './routes/reporting.js';
 import apiKeyRoutes from './routes/api-keys.js';
 import ipJailRoutes from './routes/ip-jail.js';
 import rspamdRoutes from './routes/rspamd.js';
+import dkimRoutes from './routes/dkim.js';
 import clamavRoutes from './routes/clamav.js';
 import cyrusRoutes from './routes/cyrus.js';
 import dovecotRoutes from './routes/dovecot.js';
@@ -126,6 +127,7 @@ import {
 } from './services/modules.js';
 import * as Sentry from '@sentry/node';
 import { bootstrapFleetAgentsFromConfig } from './services/fleet-agent-bootstrap.js';
+import { bootstrapDkimKeyReaderFromFile } from './services/dkim-key-reader-bootstrap.js';
 import { bootstrapFleetServicesFromConfig } from './services/fleet-service-bootstrap.js';
 
 const app = express();
@@ -361,7 +363,9 @@ app.use(session({
 //
 // Rate limits run after the session so signed-in admins get their own bucket.
 const AGENT_CHANNEL_RATE_MULTIPLIER = 10;
-const INGEST_RATE_LIMIT_PATHS = ['/api/telemetry/write', '/api/telemetry/import', '/api/logs/ingest', '/api/logs/sentry'];
+// Robin reads its DKIM key for the mail it signs: limiting it like a browser
+// would defer mail.
+const INGEST_RATE_LIMIT_PATHS = ['/api/telemetry/write', '/api/telemetry/import', '/api/logs/ingest', '/api/logs/sentry', '/api/dkim/signing-key'];
 const isHighVolumeChannel = (req: Request) =>
   (req.originalUrl.startsWith('/api/fleet/agent/') && !req.originalUrl.startsWith('/api/fleet/agent/enroll'))
   || INGEST_RATE_LIMIT_PATHS.includes(req.originalUrl.split('?')[0]);
@@ -437,6 +441,7 @@ app.use('/api/security/ip-jail', ipJailRoutes);
 app.use('/api/security/ssh-access', sshAccessRoutes);
 app.use('/api/security', hostSecurityRoutes);
 app.use('/api/rspamd', rspamdRoutes);
+app.use('/api/dkim', dkimRoutes);
 app.use('/api/clamav', clamavRoutes);
 app.use('/api/cyrus', cyrusRoutes);
 app.use('/api/dovecot', dovecotRoutes);
@@ -591,6 +596,7 @@ async function start() {
     await bootstrapFleetAgentsFromConfig();
     // Services after agents: the axis wiring (agent/log/config) FKs to fleet_agents.
     await bootstrapFleetServicesFromConfig();
+    await bootstrapDkimKeyReaderFromFile();
 
     if (shuttingDown) return;
 

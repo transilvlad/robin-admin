@@ -28,13 +28,18 @@ export function dkimKeyFileName(key: DeliveredDkimKey): string {
 const SAFE_DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i;
 const SAFE_SELECTOR = /^[a-z0-9][a-z0-9_-]{0,62}$/i;
 
+/** Whether a value is a plain DNS name: letters, digits and inner hyphens, dot-separated. */
+export function isPlainDomainName(domain: string): boolean {
+  return domain.length <= 253 && SAFE_DOMAIN.test(domain);
+}
+
 /**
  * Whether a domain and selector make a plain file name. A key whose names
  * would not (a domain saved with a slash, say) is left out rather than make
  * the agent refuse the whole apply.
  */
 export function isDeliverableKeyName(domain: string, selector: string): boolean {
-  return domain.length <= 253 && SAFE_DOMAIN.test(domain) && SAFE_SELECTOR.test(selector);
+  return isPlainDomainName(domain) && SAFE_SELECTOR.test(selector);
 }
 
 function quote(value: string): string {

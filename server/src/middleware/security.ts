@@ -258,6 +258,9 @@ export function requiredScopeForRequest(req: Request): string {
   if (base.startsWith('/api/audit')) {
     return 'audit:read';
   }
+  if (base.startsWith('/api/dkim')) {
+    return 'dkim:read-key';
+  }
   if (base.startsWith('/api/dmarc') || base.startsWith('/api/tlsrpt') || base.startsWith('/api/forensic')) {
     return write && path === '/reports' ? 'reports:ingest' : 'reports:read';
   }
