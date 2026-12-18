@@ -373,29 +373,9 @@ async function migrateDkimSelectorsForStaging(client: PoolClient): Promise<void>
       ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ,
       DROP COLUMN IF EXISTS private_key_relpath
   `);
-  // The state CHECK was written inline by CREATE TABLE, so its name comes from
-  // the release that made the table. Replace every CHECK on the state column
-  // that does not list exactly the current states.
-  const checks = await client.query<{ name: string; def: string }>(
-    `SELECT conname AS name, pg_get_constraintdef(oid) AS def
-     FROM pg_constraint
-     WHERE conrelid = 'rspamd_dkim_selectors'::regclass AND contype = 'c'
-       AND pg_get_constraintdef(oid) ~ '\\mstate\\M'`
-  );
-  const matches = (def: string) => {
-    const listed = new Set(Array.from(def.matchAll(/'([^']*)'/g), (match) => match[1]));
-    return listed.size === DKIM_SELECTOR_STATES.length && DKIM_SELECTOR_STATES.every((state) => listed.has(state));
-  };
-  if (checks.rows.length === 1 && checks.rows[0].name === 'rspamd_dkim_selectors_state_check' && matches(checks.rows[0].def)) {
-    return;
-  }
-  for (const check of checks.rows) {
-    await client.query(`ALTER TABLE rspamd_dkim_selectors DROP CONSTRAINT ${quoteIdentifier(check.name)}`);
-  }
-  await client.query(
-    `ALTER TABLE rspamd_dkim_selectors ADD CONSTRAINT rspamd_dkim_selectors_state_check CHECK (state IN (${sqlList(DKIM_SELECTOR_STATES)}))`
-  );
-  logger.info('Refreshed DKIM selector state constraint', { states: DKIM_SELECTOR_STATES });
+  // CREATE TABLE wrote the state CHECK inline, so it has PostgreSQL's
+  // default name.
+  await syncTypeListConstraint(client, 'rspamd_dkim_selectors', 'rspamd_dkim_selectors_state_check', 'state', DKIM_SELECTOR_STATES);
 }
 
 /**

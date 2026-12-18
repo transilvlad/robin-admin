@@ -11,6 +11,8 @@
  *   domain and selector up itself, so it gets no map.
  */
 
+import { isMailDomain } from '../db/queries/mail-policy.js';
+
 export const DKIM_SIGNING_FILE = 'dkim_signing.conf';
 
 const KEY_FILE_DIR = 'dkim/';
@@ -25,13 +27,7 @@ export function dkimKeyFileName(key: DeliveredDkimKey): string {
   return `${KEY_FILE_DIR}${key.domain}.${key.selector}.key`;
 }
 
-const SAFE_DOMAIN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i;
 const SAFE_SELECTOR = /^[a-z0-9][a-z0-9_-]{0,62}$/i;
-
-/** Whether a value is a plain DNS name: letters, digits and inner hyphens, dot-separated. */
-export function isPlainDomainName(domain: string): boolean {
-  return domain.length <= 253 && SAFE_DOMAIN.test(domain);
-}
 
 /**
  * Whether a domain and selector make a plain file name. A key whose names
@@ -39,7 +35,7 @@ export function isPlainDomainName(domain: string): boolean {
  * the agent refuse the whole apply.
  */
 export function isDeliverableKeyName(domain: string, selector: string): boolean {
-  return isPlainDomainName(domain) && SAFE_SELECTOR.test(selector);
+  return isMailDomain(domain.toLowerCase()) && SAFE_SELECTOR.test(selector);
 }
 
 function quote(value: string): string {

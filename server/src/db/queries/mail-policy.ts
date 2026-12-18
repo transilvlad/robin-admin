@@ -15,10 +15,17 @@ export interface SenderGrant {
   grant_type: 'primary' | 'alias' | 'delegated';
 }
 
+const MAIL_DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** Whether a lower-case value is a fully qualified ASCII domain name. */
+export function isMailDomain(domain: string): boolean {
+  return domain.length <= 253 && MAIL_DOMAIN.test(domain);
+}
+
 export function normalizeMailDomain(value: unknown): string {
   if (typeof value !== 'string') throw new MailPolicyInputError('A domain is required');
   const domain = value.trim().toLowerCase();
-  if (domain.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(domain)) {
+  if (!isMailDomain(domain)) {
     throw new MailPolicyInputError('Use a fully qualified ASCII domain');
   }
   return domain;

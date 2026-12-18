@@ -628,8 +628,8 @@ export function RspamdDkimPage() {
                                 : selector.state === 'staged'
                                   ? 'Not signing yet: the active key signs until this one is promoted'
                                   : selector.hasPrivateKey
-                                  ? `Private key kept${selector.purgeAfter ? ` until ${new Date(selector.purgeAfter).toLocaleDateString()}` : ''}`
-                                  : 'Private key purged'}
+                                    ? `Private key kept${selector.purgeAfter ? ` until ${new Date(selector.purgeAfter).toLocaleDateString()}` : ''}`
+                                    : 'Private key purged'}
                             </div>
                           </div>
                           <div className="flex flex-wrap gap-2">

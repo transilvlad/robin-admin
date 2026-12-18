@@ -34,7 +34,9 @@ vi.mock('../middleware/audit.js', () => ({
 vi.mock('../db/queries/rspamd.js', async (importOriginal) => ({
   toPublicRspamdSettings: (await importOriginal<typeof import('../db/queries/rspamd.js')>()).toPublicRspamdSettings,
   createDkimDomain: vi.fn(),
-  DkimSelectorConflictError: class DkimSelectorConflictError extends Error {},
+  DkimRequestError: class DkimRequestError extends Error {
+    constructor(message: string, readonly status: number) { super(message); }
+  },
   getTrainingImport: vi.fn(),
   getTrainingSample: vi.fn(),
   listDkimDomains: vi.fn(async () => []),
@@ -43,9 +45,6 @@ vi.mock('../db/queries/rspamd.js', async (importOriginal) => ({
 
 vi.mock('../services/rspamd.js', () => ({
   RspamdNotConfiguredError: class RspamdNotConfiguredError extends Error {},
-  DkimRequestError: class DkimRequestError extends Error {
-    constructor(message: string, readonly status: number) { super(message); }
-  },
   checkDkimSelectorNow: vi.fn(),
   createOrRotateDkimKey: vi.fn(),
   listDkimSelectorsWithDelivery: vi.fn(async () => []),
@@ -305,13 +304,13 @@ describe('DKIM key staging routes', () => {
   });
 
   it('answers 409 when the key is not staged or another key is already staged', async () => {
-    mockPromoteAnyway.mockRejectedValueOnce(new rspamdService.DkimRequestError('Only a staged key can be promoted', 409));
+    const { DkimRequestError } = await import('../db/queries/rspamd.js');
+    mockPromoteAnyway.mockRejectedValueOnce(new DkimRequestError('Only a staged key can be promoted', 409));
     const promote = await requestJson('/rspamd/dkim/selectors/9/promote', { method: 'POST', body: JSON.stringify({ confirm: true }) });
     expect(promote.response.status).toBe(409);
     expect(promote.body).toEqual({ success: false, error: 'Only a staged key can be promoted' });
 
-    const { DkimSelectorConflictError } = await import('../db/queries/rspamd.js');
-    mockCreateOrRotate.mockRejectedValueOnce(new DkimSelectorConflictError('A new key is already staged for this domain. Promote or revoke it first.'));
+    mockCreateOrRotate.mockRejectedValueOnce(new DkimRequestError('A new key is already staged for this domain. Promote or revoke it first.', 409));
     const rotate = await requestJson('/rspamd/dkim/domains/7/rotate', { method: 'POST' });
     expect(rotate.response.status).toBe(409);
     expect(rotate.body.error).toContain('already staged');

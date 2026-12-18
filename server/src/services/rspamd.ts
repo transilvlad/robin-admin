@@ -47,6 +47,7 @@ import {
   deleteTrainingSample,
   finalizeTrainingImport,
   getActiveSelector,
+  DkimRequestError,
   getDkimSelector,
   getRspamdClassifierSettings,
   getDkimDomain,
@@ -1037,14 +1038,6 @@ export async function importDkimKey(
   const staged = await stageDkimMaterial(domainId, deriveDkimMaterialFromPrivateKey(selector, domain.signDomain, privateKeyPem));
   checkStagedSoon(domain.domain, domain.signDomain, staged);
   return staged;
-}
-
-/** A DKIM request that cannot be carried out, with the HTTP status to answer with. */
-export class DkimRequestError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-    this.name = 'DkimRequestError';
-  }
 }
 
 // The key is kept sealed in the database; the fleet agent, or Robin Admin's

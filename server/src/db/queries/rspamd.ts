@@ -887,10 +887,11 @@ export async function listSelectorNamesByPrefix(domainId: number, prefix: string
   return result.rows.map((row) => row.selector);
 }
 
-export class DkimSelectorConflictError extends Error {
-  constructor(message: string) {
+/** A DKIM request that cannot be carried out, with the HTTP status to answer with. */
+export class DkimRequestError extends Error {
+  constructor(message: string, readonly status: 400 | 404 | 409) {
     super(message);
-    this.name = 'DkimSelectorConflictError';
+    this.name = 'DkimRequestError';
   }
 }
 
@@ -927,10 +928,11 @@ export async function insertStagedSelector(input: {
     return mapSelector(result.rows[0]);
   } catch (error) {
     if ((error as { code?: string }).code === '23505') {
-      throw new DkimSelectorConflictError(
+      throw new DkimRequestError(
         (error as { constraint?: string }).constraint === 'rspamd_dkim_selectors_one_staged_per_domain'
           ? 'A new key is already staged for this domain. Promote or revoke it first.'
-          : `Selector '${input.selector}' already exists for this signing identity`
+          : `Selector '${input.selector}' already exists for this signing identity`,
+        409
       );
     }
     throw error;

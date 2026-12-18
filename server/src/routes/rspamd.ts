@@ -3,7 +3,7 @@ import {
   createDkimDomain,
   getTrainingImport,
   getTrainingSample,
-  DkimSelectorConflictError,
+  DkimRequestError,
   listDkimDomains,
   updateDkimDomain,
   toPublicRspamdSettings,
@@ -16,7 +16,6 @@ import {
   getRspamdScanHistoryDetail,
   checkDkimSelectorNow,
   createOrRotateDkimKey,
-  DkimRequestError,
   deleteTrainingSampleAndFile,
   fuzzyRspamdScan,
   getRspamdConfigState,
@@ -67,10 +66,6 @@ function sendRspamdError(res: Response, error: unknown, fallback: string, status
 function sendDkimError(res: Response, error: unknown, fallback: string): void {
   if (error instanceof DkimRequestError) {
     res.status(error.status).json({ success: false, error: error.message });
-    return;
-  }
-  if (error instanceof DkimSelectorConflictError) {
-    res.status(409).json({ success: false, error: error.message });
     return;
   }
   throw error instanceof Error ? error : new Error(fallback);
@@ -675,7 +670,7 @@ router.post('/dkim/domains/:id/import', async (req: Request, res: Response) => {
     });
     res.json({ success: true, data: selector });
   } catch (error) {
-    if (error instanceof DkimRequestError || error instanceof DkimSelectorConflictError) {
+    if (error instanceof DkimRequestError) {
       sendDkimError(res, error, 'Failed to import DKIM key');
       return;
     }

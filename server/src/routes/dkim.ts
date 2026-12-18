@@ -10,7 +10,7 @@ import { getActiveDkimSigningKeyForDomain } from '../db/queries/rspamd.js';
 import { decryptStoredSecret } from '../db/queries/secret-crypto.js';
 import { hasApiKeyScope } from '../middleware/security.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
-import { isPlainDomainName } from '../services/rspamd-dkim-delivery.js';
+import { isMailDomain } from '../db/queries/mail-policy.js';
 import { DKIM_KEY_READER_SCOPE } from '../services/dkim-key-reader-bootstrap.js';
 import { logger } from '../logger.js';
 
@@ -58,7 +58,7 @@ router.use((_req: Request, res: Response, next: NextFunction) => {
 
 router.get('/signing-key', requireKeyReader, async (req: Request, res: Response) => {
   const raw = typeof req.query.domain === 'string' ? req.query.domain.trim().toLowerCase() : '';
-  if (!isPlainDomainName(raw)) {
+  if (!isMailDomain(raw)) {
     res.status(400).json({ success: false, error: 'domain must be a domain name' });
     return;
   }

@@ -44,6 +44,7 @@ import {
   type DeliveredDkimKey,
 } from './rspamd-dkim-delivery.js';
 import { logger } from '../logger.js';
+import { commandAgentFor } from './agent-commands.js';
 import type { FleetServiceType } from './service-types.js';
 
 export type ManagedConfigPayloadKind = 'json' | 'text';
@@ -436,10 +437,10 @@ export async function buildManagedServiceManifest(
   serviceId: string
 ): Promise<ManagedServiceConfigManifest | null> {
   const snapshot = await loadManagedServiceSnapshot(serviceId);
-  if (!snapshot) {
-    return null;
-  }
+  return snapshot ? manifestOf(snapshot) : null;
+}
 
+function manifestOf(snapshot: ManagedServiceSnapshot): ManagedServiceConfigManifest {
   const files = snapshot.files.map((file) => ({
     fileName: file.fileName,
     payloadKind: file.payloadKind,
@@ -495,11 +496,6 @@ export async function getManagedServiceConfigFile(
   return file ?? null;
 }
 
-/** The agent that applies a service's config files, if one does. */
-function configAgentOf(service: FleetService): string | null {
-  return service.configAgentId ?? (service.collectionMode === 'agent' ? service.agentId : null);
-}
-
 // An agent in apply-only mode stages files under its managed root and leaves
 // the service alone: files staged there are not where Robin reads them.
 function appliedOnlyAsStaging(status: FleetServiceSyncStatus): boolean {
@@ -528,17 +524,16 @@ export interface DkimKeyDelivery {
  */
 export async function checkRobinDkimKeyDelivery(key: { signDomain: string; selector: string }): Promise<DkimKeyDelivery> {
   const fileName = dkimKeyFileName({ domain: key.signDomain.toLowerCase(), selector: key.selector });
-  const robins = (await getEnabledFleetServices('robin')).filter((service) => configAgentOf(service) !== null);
+  const robins = (await getEnabledFleetServices('robin')).filter((service) => commandAgentFor(service, 'config') !== null);
   const pending: string[] = [];
   let signers = 0;
   for (const service of robins) {
     const snapshot = await loadManagedServiceSnapshot(service.serviceId);
     if (!snapshot || !robinSignsDkim(snapshot.files)) continue;
     signers += 1;
-    const manifest = await buildManagedServiceManifest(service.serviceId);
+    const manifest = manifestOf(snapshot);
     const status = snapshot.syncStatus;
-    const applied = manifest !== null
-      && manifest.files.some((file) => file.fileName === fileName)
+    const applied = manifest.files.some((file) => file.fileName === fileName)
       && status !== null
       && status.lastApplyStatus === 'succeeded'
       && status.lastAppliedSha256 === manifest.sha256
