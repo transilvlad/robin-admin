@@ -12,6 +12,16 @@ import {
 } from '../db/queries/fleet-agent-sync.js';
 import { getFleetServiceById, getFleetServiceSoftwareVersion, type FleetService } from '../db/queries/fleet-services.js';
 import {
+  CLAMD_CONF_FILE,
+  CLAMD_VALUES_FILE,
+  FRESHCLAM_CONF_FILE,
+  FRESHCLAM_VALUES_FILE,
+  clamdConfigFromLayers,
+  freshclamConfigFromLayers,
+  renderClamdConfig,
+  renderFreshclamConfig,
+} from './clamav.js';
+import {
   MANAGED_CONF_FILE as DOVECOT_MANAGED_CONF_FILE,
   MANAGED_VALUES_FILE as DOVECOT_MANAGED_VALUES_FILE,
   dovecotConfigVersionOf,
@@ -163,6 +173,46 @@ function toResolvedFile(
   };
 }
 
+/** A file's rows: the 'default' scope's, the base, and the service's own, its override. */
+interface ConfigLayers {
+  base?: ManagedConfigStoreEntry;
+  override?: ManagedConfigStoreEntry;
+}
+
+/** Each file's layers, from rows scoped to ('default' OR this serviceId). */
+function groupLayers(service: FleetService, rows: ManagedConfigStoreEntry[]): Map<string, ConfigLayers> {
+  const grouped = new Map<string, ConfigLayers>();
+  for (const row of rows) {
+    const entry = grouped.get(row.fileName) ?? {};
+    if (row.ownerId === 'default') {
+      entry.base = row;
+    } else if (row.ownerId === service.serviceId) {
+      entry.override = row;
+    }
+    grouped.set(row.fileName, entry);
+  }
+  return grouped;
+}
+
+/** A file served from its layers, with how it resolved and when it last changed. */
+function toLayeredFile(
+  service: FleetService,
+  fileName: string,
+  layers: ConfigLayers,
+  payload: Record<string, unknown> | string,
+  payloadKind: ManagedConfigPayloadKind
+): ResolvedManagedConfigEntry {
+  const source: ManagedConfigSource = layers.base && layers.override ? 'merged' : layers.override ? 'override' : 'default';
+  const updatedEpoch = Math.max(layers.base?.updatedEpoch ?? 0, layers.override?.updatedEpoch ?? 0);
+  return toResolvedFile(service, fileName, payload, payloadKind, source, updatedEpoch);
+}
+
+/** A file with its text replaced, and its hash and ETag with it. */
+function withText(file: ResolvedManagedConfigEntry, content: string): ResolvedManagedConfigEntry {
+  const sha256 = hashString(content);
+  return { ...file, payload: content, sha256, etag: toStrongEtag(sha256) };
+}
+
 // Generic override layering for every service type. Rows come from the store
 // scoped to ('default' OR this serviceId); the 'default' row is the base and the
 // serviceId row is the per-service override. JSON payloads deep-merge; text
@@ -173,46 +223,16 @@ function resolveLayeredEntries(
   service: FleetService,
   rows: ManagedConfigStoreEntry[]
 ): ResolvedManagedConfigEntry[] {
-  const grouped = new Map<string, {
-    base?: ManagedConfigStoreEntry;
-    override?: ManagedConfigStoreEntry;
-  }>();
-
-  for (const row of rows) {
-    const entry = grouped.get(row.fileName) ?? {};
-    if (row.ownerId === 'default') {
-      entry.base = row;
-    } else if (row.ownerId === service.serviceId) {
-      entry.override = row;
-    }
-    grouped.set(row.fileName, entry);
-  }
-
-  return Array.from(grouped.entries())
+  return Array.from(groupLayers(service, rows).entries())
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([fileName, pair]) => {
-      const updatedEpoch = Math.max(pair.base?.updatedEpoch ?? 0, pair.override?.updatedEpoch ?? 0);
-      const sample = pair.override ?? pair.base;
+    .map(([fileName, layers]) => {
+      const sample = layers.override ?? layers.base;
       const sampleText = sample ? maybeResolveTextPayload(fileName, sample.payloadJson) : null;
-
       if (sampleText !== null) {
-        if (pair.base && pair.override) {
-          const overrideText = maybeResolveTextPayload(fileName, pair.override.payloadJson) ?? sampleText;
-          return toResolvedFile(service, fileName, overrideText, 'text', 'merged', updatedEpoch);
-        }
-        const source: ManagedConfigSource = pair.override ? 'override' : 'default';
-        return toResolvedFile(service, fileName, sampleText, 'text', source, updatedEpoch);
+        return toLayeredFile(service, fileName, layers, sampleText, 'text');
       }
-
-      const basePayload = normalizeObjectPayload(pair.base?.payloadJson);
-      const overridePayload = normalizeObjectPayload(pair.override?.payloadJson);
-      if (pair.base && pair.override) {
-        return toResolvedFile(service, fileName, deepMerge(basePayload, overridePayload), 'json', 'merged', updatedEpoch);
-      }
-      if (pair.override) {
-        return toResolvedFile(service, fileName, overridePayload, 'json', 'override', updatedEpoch);
-      }
-      return toResolvedFile(service, fileName, basePayload, 'json', 'default', updatedEpoch);
+      const payload = deepMerge(normalizeObjectPayload(layers.base?.payloadJson), normalizeObjectPayload(layers.override?.payloadJson));
+      return toLayeredFile(service, fileName, layers, payload, 'json');
     });
 }
 
@@ -231,9 +251,33 @@ async function renderForReportedDovecotVersion(
   if (!detected) return files;
   const content = renderDovecotConfig({ ...normalizeDovecotConfig(values.payload), dovecotVersion: detected });
   if (content === files[index].payload) return files;
-  const sha256 = hashString(content);
   const next = [...files];
-  next[index] = { ...files[index], payload: content, sha256, etag: toStrongEtag(sha256) };
+  next[index] = withText(files[index], content);
+  return next;
+}
+
+// clamd.conf and freshclam.conf are rendered from the saved values, read layer
+// by layer as the ClamAV Config page reads them. The rendered files an older
+// release saved beside them are not served: they can hold an option clamd or
+// freshclam refuses to start with.
+function renderClamavFromValues(
+  service: FleetService,
+  rows: ManagedConfigStoreEntry[],
+  files: ResolvedManagedConfigEntry[]
+): ResolvedManagedConfigEntry[] {
+  const layered = groupLayers(service, rows);
+  const renderers: [string, string, (base: Record<string, unknown>, override: Record<string, unknown>) => string][] = [
+    [CLAMD_CONF_FILE, CLAMD_VALUES_FILE, (base, override) => renderClamdConfig(clamdConfigFromLayers(base, override))],
+    [FRESHCLAM_CONF_FILE, FRESHCLAM_VALUES_FILE, (base, override) => renderFreshclamConfig(freshclamConfigFromLayers(base, override))],
+  ];
+  let next = files;
+  for (const [confFile, valuesFile, render] of renderers) {
+    const values = layered.get(valuesFile);
+    if (!values) continue;
+    const content = render(normalizeObjectPayload(values.base?.payloadJson), normalizeObjectPayload(values.override?.payloadJson));
+    next = [...next.filter((file) => file.fileName !== confFile), toLayeredFile(service, confFile, values, content, 'text')]
+      .sort((left, right) => left.fileName.localeCompare(right.fileName));
+  }
   return next;
 }
 
@@ -270,7 +314,7 @@ async function withDkimSigningKeys(
 
   const content = `${files[index].payload as string}${renderDkimDomainBlock(delivered)}`;
   const next = [...files];
-  next[index] = toResolvedFile(service, DKIM_SIGNING_FILE, content, 'text', files[index].source, updatedEpoch);
+  next[index] = withText(files[index], content);
   return [...next, ...keyFiles];
 }
 
@@ -306,7 +350,9 @@ async function loadManagedServiceSnapshot(serviceId: string): Promise<ManagedSer
     ? await renderForReportedDovecotVersion(service, resolved)
     : service.serviceType === 'rspamd'
       ? await withDkimSigningKeys(service, resolved)
-      : resolved;
+      : service.serviceType === 'clamav'
+        ? renderClamavFromValues(service, rows, resolved)
+        : resolved;
 
   return {
     service,

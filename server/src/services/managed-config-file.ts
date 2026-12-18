@@ -158,6 +158,21 @@ async function readRawPayload(
   return isRecord(stored) ? stored : {};
 }
 
+/** A scope's stored payloads: the base's, and the scope's own override delta (empty for the base scope). */
+export async function readPayloadLayers(
+  table: ConfigStoreTable,
+  ownerCol: ConfigStoreOwnerColumn,
+  ownerId: string | null | undefined,
+  fileName: string,
+): Promise<{ base: Record<string, unknown>; override: Record<string, unknown> }> {
+  const scope = scopeOf(ownerId);
+  const [base, override] = await Promise.all([
+    readRawPayload(table, ownerCol, BASE_SCOPE, fileName),
+    scope === BASE_SCOPE ? {} : readRawPayload(table, ownerCol, scope, fileName),
+  ]);
+  return { base, override };
+}
+
 /** Effective raw payload for a scope = base ⊕ this scope's override delta. */
 export async function readLayeredPayload(
   table: ConfigStoreTable,
@@ -165,23 +180,27 @@ export async function readLayeredPayload(
   ownerId: string | null | undefined,
   fileName: string,
 ): Promise<Record<string, unknown>> {
-  const scope = scopeOf(ownerId);
-  const base = await readRawPayload(table, ownerCol, BASE_SCOPE, fileName);
-  if (scope === BASE_SCOPE) return base;
-  return deepMerge(base, await readRawPayload(table, ownerCol, scope, fileName));
+  const { base, override } = await readPayloadLayers(table, ownerCol, ownerId, fileName);
+  return deepMerge(base, override);
 }
 
-/** Store a scope's effective object: base scope stores full, instance stores delta. */
+/**
+ * Store a scope's effective object: base scope stores full, instance stores
+ * delta. `base` is what the delta is taken against when it differs from the
+ * stored base, such as a base read with defaults it no longer keeps.
+ */
 export async function writeLayeredPayload(
   table: ConfigStoreTable,
   ownerCol: ConfigStoreOwnerColumn,
   ownerId: string | null | undefined,
   fileName: string,
   effective: Record<string, unknown>,
+  base?: Record<string, unknown>,
 ): Promise<void> {
   const scope = scopeOf(ownerId);
-  const base = await readRawPayload(table, ownerCol, BASE_SCOPE, fileName);
-  const toStore = scope === BASE_SCOPE ? effective : extractDelta(base, effective);
+  const toStore = scope === BASE_SCOPE
+    ? effective
+    : extractDelta(base ?? await readRawPayload(table, ownerCol, BASE_SCOPE, fileName), effective);
   await upsertConfigStorePayload(table, ownerCol, scope, fileName, toStore);
 }
 

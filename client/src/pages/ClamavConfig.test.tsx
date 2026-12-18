@@ -32,9 +32,9 @@ vi.mock('../components/fleet/PageServiceSelector', () => ({
 vi.mock('../constants/appIcons', () => ({ appIcons: new Proxy({}, { get: () => () => null }) }));
 
 const CLAMD = {
-  tcpAddr: 'antivirus-backend',
+  tcpAddr: '',
   tcpPort: 3310,
-  localSocket: '',
+  localSocket: '/tmp/clamd.sock',
   localSocketMode: '666',
   maxScanSize: '100M',
   maxFileSize: '25M',
@@ -47,12 +47,9 @@ const CLAMD = {
   logFile: '/var/log/clamav/clamd.log',
   logVerbose: false,
   virusEvent: '',
-  notifyClamdOnUpdate: true,
 };
 
 const FRESHCLAM = {
-  enabled: true,
-  daemon: true,
   checks: 12,
   databaseMirror: ['database.clamav.net'],
   privateMirror: [],
@@ -71,7 +68,7 @@ describe('ClamavConfigPage', () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
-    getConfig.mockResolvedValue({ data: { serviceId: 'cl1', serviceName: 'CL', clamd: CLAMD, freshclam: FRESHCLAM } });
+    getConfig.mockResolvedValue({ data: { serviceId: 'cl1', serviceName: 'CL', endpoint: { host: 'antivirus-backend', port: 3310 }, clamd: CLAMD, freshclam: FRESHCLAM } });
     getStatus.mockResolvedValue({ data: {
       serviceId: 'cl1',
       serviceName: 'CL',
@@ -82,7 +79,7 @@ describe('ClamavConfigPage', () => {
       statusText: null,
       rawStats: '',
     } });
-    getRenderedConfig.mockResolvedValue({ data: { clamd: 'TCPAddr antivirus-backend', freshclam: 'DatabaseMirror database.clamav.net' } });
+    getRenderedConfig.mockResolvedValue({ data: { clamd: 'TCPSocket 3310', freshclam: 'DatabaseMirror database.clamav.net' } });
   });
 
   it('renders the ClamD and FreshClam config form loaded from the API', async () => {
@@ -91,7 +88,7 @@ describe('ClamavConfigPage', () => {
     expect(await screen.findByText('ClamAV Config')).toBeInTheDocument();
     await waitFor(() => expect(getConfig).toHaveBeenCalledWith('cl1'));
     // A managed clamd value from the API is reflected in an input.
-    expect(await screen.findByDisplayValue('antivirus-backend')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('clamav')).toBeInTheDocument();
     await waitFor(() => expect(getRenderedConfig).toHaveBeenCalledWith('cl1'));
   });
 });

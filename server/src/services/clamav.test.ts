@@ -4,8 +4,27 @@ import { describe, it, expect, vi } from 'vitest';
 // mock the DB layer clamav.ts imports so importing the module is side-effect free.
 vi.mock('../db/queries/fleet-services.js', () => ({ getFleetServiceById: vi.fn() }));
 vi.mock('../db/queries/service-metrics.js', () => ({ getMetricsFleetServiceById: vi.fn() }));
+vi.mock('../db/connection.js', () => ({ query: vi.fn() }));
+const store = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('../db/queries/config-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../db/queries/config-store.js')>(),
+  getConfigStorePayload: vi.fn(async (_table: string, _column: string, owner: string, file: string) => store.get(`${owner}/${file}`) ?? null),
+  upsertConfigStorePayload: vi.fn(async (_table: string, _column: string, owner: string, file: string, payload: unknown) => {
+    store.set(`${owner}/${file}`, payload);
+  }),
+}));
 
-import { buildClamavSnapshotFromRaw, clamdEndpointOf } from './clamav.js';
+import {
+  buildClamavSnapshotFromRaw,
+  clamdConfigFromLayers,
+  clamdEndpointOf,
+  getClamavConfigState,
+  normalizeClamdConfig,
+  normalizeFreshclamConfig,
+  renderClamdConfig,
+  renderFreshclamConfig,
+  saveClamavManagedConfig,
+} from './clamav.js';
 
 const VERSION = 'ClamAV 1.0.0/27000/Mon Sep 7 10:00:00 2026';
 const STATS = [
@@ -59,5 +78,79 @@ describe('clamdEndpointOf', () => {
 
   it('returns null when the service has no address', () => {
     expect(clamdEndpointOf({ apiUrl: null, metricsUrl: '  ' })).toBeNull();
+  });
+});
+
+// Saved in full by a release that put NotifyClamd in clamd.conf.
+const LEGACY_BASE = { tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true, maxThreads: 6 };
+
+describe('renderClamdConfig', () => {
+  it('leaves clamd listening on every address unless one is set', () => {
+    expect(renderClamdConfig(normalizeClamdConfig({}))).not.toMatch(/^TCPAddr/m);
+    expect(renderClamdConfig(normalizeClamdConfig({ tcpAddr: '10.0.0.5' }))).toMatch(/^TCPAddr 10\.0\.0\.5$/m);
+  });
+
+  it('gives clamd the local socket the official image waits for', () => {
+    expect(renderClamdConfig(normalizeClamdConfig({}))).toMatch(/^LocalSocket \/tmp\/clamd\.sock$/m);
+    expect(renderClamdConfig(normalizeClamdConfig({ localSocket: '' }))).not.toMatch(/^LocalSocket/m);
+  });
+
+  it('replaces the listener defaults of values saved while clamd could not start with them', () => {
+    // Saved with NotifyClamd, which clamd refused: antivirus-backend answers
+    // with every replica's address, and the image's start script waits for a socket.
+    const legacy = clamdConfigFromLayers(LEGACY_BASE);
+    expect(legacy).toMatchObject({ tcpAddr: '', localSocket: '/tmp/clamd.sock', maxThreads: 6 });
+
+    const chosen = clamdConfigFromLayers({ ...LEGACY_BASE, tcpAddr: '10.0.0.5', localSocket: '/run/clamav/clamd.sock' });
+    expect(chosen).toMatchObject({ tcpAddr: '10.0.0.5', localSocket: '/run/clamav/clamd.sock' });
+
+    expect(clamdConfigFromLayers({ tcpAddr: 'antivirus-backend', localSocket: '' })).toMatchObject({ tcpAddr: 'antivirus-backend', localSocket: '' });
+    // An instance saved in full with no base under it.
+    expect(clamdConfigFromLayers({}, LEGACY_BASE)).toMatchObject({ tcpAddr: '', localSocket: '/tmp/clamd.sock' });
+  });
+
+  it('keeps an instance\'s override that matches an old default: the instance chose it', () => {
+    const instance = clamdConfigFromLayers(LEGACY_BASE, { tcpAddr: 'antivirus-backend' });
+    expect(instance).toMatchObject({ tcpAddr: 'antivirus-backend', localSocket: '/tmp/clamd.sock' });
+    // Changing the marker alone does not make an override a full save.
+    expect(clamdConfigFromLayers(LEGACY_BASE, { tcpAddr: 'antivirus-backend', notifyClamdOnUpdate: false })).toMatchObject({ tcpAddr: 'antivirus-backend' });
+  });
+
+  it('stores an instance\'s choice of an old default, which its base was saved with', async () => {
+    store.clear();
+    store.set('default/robin-admin.clamd.json', LEGACY_BASE);
+    await saveClamavManagedConfig('clamav-2', { clamd: { tcpAddr: 'antivirus-backend' } as never });
+    expect((await getClamavConfigState('clamav-2')).clamd).toMatchObject({ tcpAddr: 'antivirus-backend', maxThreads: 6 });
+    expect((await getClamavConfigState('default')).clamd.tcpAddr).toBe('');
+  });
+
+  it('leaves out NotifyClamd, a freshclam option clamd refuses to start with', () => {
+    const rendered = renderClamdConfig(normalizeClamdConfig({ notifyClamdOnUpdate: true }));
+    expect(rendered).not.toMatch(/NotifyClamd/);
+    expect(rendered).toMatch(/^TCPSocket 3310$/m);
+  });
+
+  it('leaves out LogFile when no log file is set, rather than give it no value', () => {
+    expect(renderClamdConfig(normalizeClamdConfig({ logFile: '' }))).not.toMatch(/^LogFile/m);
+  });
+});
+
+describe('renderFreshclamConfig', () => {
+  it('leaves out Daemon, which freshclam refuses to start with', () => {
+    const rendered = renderFreshclamConfig(normalizeFreshclamConfig({ enabled: false, daemon: true }));
+    expect(rendered).not.toMatch(/^(Daemon|Foreground) /m);
+    expect(rendered).toMatch(/^NotifyClamd \/etc\/clamav\/clamd\.conf$/m);
+  });
+
+  it('leaves out UpdateLogFile when no log file is set, rather than give it no value', () => {
+    expect(renderFreshclamConfig(normalizeFreshclamConfig({ updateLogFile: '' }))).not.toMatch(/^UpdateLogFile/m);
+  });
+});
+
+describe('saveClamavManagedConfig', () => {
+  it('stores only the values: the fleet agent is served the files rendered from them', async () => {
+    store.clear();
+    await saveClamavManagedConfig('clamav-2', { clamd: { maxThreads: 8 } as never });
+    expect([...store.keys()].sort()).toEqual(['clamav-2/robin-admin.clamd.json', 'clamav-2/robin-admin.freshclam.json']);
   });
 });

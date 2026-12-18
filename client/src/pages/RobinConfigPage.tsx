@@ -356,11 +356,12 @@ export function RobinConfigPage() {
       const response = await clamavApi.getConfig(serviceId);
       const nextConfig = response.data ?? null;
       setLinkedClamavConfig(nextConfig);
-      if (nextConfig?.clamd) {
+      const endpoint = nextConfig?.endpoint;
+      if (endpoint) {
         setEditedConfig((current) => current ? ({
           ...current,
-          host: nextConfig.clamd.tcpAddr,
-          port: nextConfig.clamd.tcpPort,
+          host: endpoint.host,
+          port: endpoint.port,
         }) : current);
         setHasChanges(true);
       }
@@ -401,10 +402,7 @@ export function RobinConfigPage() {
             clamavServices={clamavServices}
             linkedServiceId={clamavLink}
             onLinkedServiceChange={handleClamavLinkChange}
-            linkedEndpoint={linkedClamavConfig ? {
-              host: linkedClamavConfig.clamd.tcpAddr,
-              port: linkedClamavConfig.clamd.tcpPort,
-            } : null}
+            linkedEndpoint={linkedClamavConfig?.endpoint ?? null}
             linkInherited={clamavLinkInherited}
           />
         );

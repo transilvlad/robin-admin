@@ -26,6 +26,7 @@ vi.mock('../db/queries/fleet-agent-sync.js', () => ({
   listRobinConfigStoreEntriesForService: vi.fn(),
   listRspamdConfigStoreEntriesForService: vi.fn(),
   listDovecotConfigStoreEntriesForService: vi.fn(),
+  listClamavConfigStoreEntriesForService: vi.fn(),
 }));
 
 const mockGetFleetServiceById = vi.mocked(fleetServices.getFleetServiceById);
@@ -33,6 +34,7 @@ const mockGetFleetServiceSyncStatus = vi.mocked(fleetAgentQueries.getFleetServic
 const mockListRobinConfigStoreEntriesForService = vi.mocked(fleetAgentQueries.listRobinConfigStoreEntriesForService);
 const mockListRspamdConfigStoreEntriesForService = vi.mocked(fleetAgentQueries.listRspamdConfigStoreEntriesForService);
 const mockListDovecotConfigStoreEntriesForService = vi.mocked(fleetAgentQueries.listDovecotConfigStoreEntriesForService);
+const mockListClamavConfigStoreEntriesForService = vi.mocked(fleetAgentQueries.listClamavConfigStoreEntriesForService);
 const mockGetFleetServiceSoftwareVersion = vi.mocked(fleetServices.getFleetServiceSoftwareVersion);
 const mockListActiveDkimSigningKeys = vi.mocked(rspamdQueries.listActiveDkimSigningKeys);
 
@@ -211,5 +213,107 @@ describe('fleet agent sync service', () => {
     expect(file?.payload).not.toContain('disable_plaintext_auth');
     expect(file?.sha256).not.toBe(unknown?.sha256);
     expect(file?.etag).toBe(`"${file?.sha256}"`);
+  });
+
+  it('serves clamd.conf and freshclam.conf rendered from their values, not as an older release saved them', async () => {
+    mockGetFleetServiceById.mockResolvedValue(buildService({ serviceId: 'suite-clamav', serviceType: 'clamav' }));
+    mockListClamavConfigStoreEntriesForService.mockResolvedValue([
+      {
+        ownerId: 'default',
+        fileName: 'robin-admin.clamd.json',
+        payloadJson: { tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', maxThreads: 12, notifyClamdOnUpdate: true },
+        updatedEpoch: 300,
+        sha256: 'a'.repeat(64),
+      },
+      {
+        ownerId: 'default',
+        fileName: 'clamd.conf',
+        payloadJson: { content: 'TCPAddr antivirus-backend\nTCPSocket 3310\nMaxThreads 12\nNotifyClamd yes', managedBy: 'robin-admin' },
+        updatedEpoch: 300,
+        sha256: 'b'.repeat(64),
+      },
+      {
+        ownerId: 'default',
+        fileName: 'robin-admin.freshclam.json',
+        payloadJson: { checks: 12, daemon: true },
+        updatedEpoch: 300,
+        sha256: 'c'.repeat(64),
+      },
+      {
+        ownerId: 'default',
+        fileName: 'freshclam.conf',
+        payloadJson: { content: 'Checks 12\nDaemon yes', managedBy: 'robin-admin' },
+        updatedEpoch: 300,
+        sha256: 'd'.repeat(64),
+      },
+    ]);
+
+    const clamd = await fleetAgentSync.getManagedServiceConfigFile('suite-clamav', 'clamd.conf');
+    expect(clamd?.payload).toMatch(/^TCPSocket 3310$/m);
+    expect(clamd?.payload).toMatch(/^MaxThreads 12$/m);
+    expect(clamd?.payload).toMatch(/^LocalSocket \/tmp\/clamd\.sock$/m);
+    expect(clamd?.payload).not.toMatch(/TCPAddr|NotifyClamd/);
+    expect(clamd?.etag).toBe(`"${clamd?.sha256}"`);
+
+    const freshclam = await fleetAgentSync.getManagedServiceConfigFile('suite-clamav', 'freshclam.conf');
+    expect(freshclam?.payload).toMatch(/^Checks 12$/m);
+    expect(freshclam?.payload).not.toMatch(/Daemon/);
+
+    const manifest = await fleetAgentSync.buildManagedServiceManifest('suite-clamav');
+    expect(manifest?.files.find((file) => file.fileName === 'clamd.conf')?.sha256).toBe(clamd?.sha256);
+  });
+
+  it('serves clamd.conf and freshclam.conf from their values alone, as Robin Admin saves them', async () => {
+    mockGetFleetServiceById.mockResolvedValue(buildService({ serviceId: 'suite-clamav-2', serviceType: 'clamav' }));
+    mockListClamavConfigStoreEntriesForService.mockResolvedValue([
+      { ownerId: 'default', fileName: 'robin-admin.clamd.json', payloadJson: { maxThreads: 6 }, updatedEpoch: 300, sha256: 'a'.repeat(64) },
+      { ownerId: 'suite-clamav-2', fileName: 'robin-admin.clamd.json', payloadJson: { maxThreads: 8 }, updatedEpoch: 400, sha256: 'b'.repeat(64) },
+      { ownerId: 'default', fileName: 'robin-admin.freshclam.json', payloadJson: { checks: 6 }, updatedEpoch: 300, sha256: 'c'.repeat(64) },
+    ]);
+
+    const manifest = await fleetAgentSync.buildManagedServiceManifest('suite-clamav-2');
+    expect(manifest?.files.map((file) => [file.fileName, file.source])).toEqual([
+      ['clamd.conf', 'merged'],
+      ['freshclam.conf', 'default'],
+      ['robin-admin.clamd.json', 'merged'],
+      ['robin-admin.freshclam.json', 'default'],
+    ]);
+    const clamd = await fleetAgentSync.getManagedServiceConfigFile('suite-clamav-2', 'clamd.conf');
+    expect(clamd?.payload).toMatch(/^MaxThreads 8$/m);
+    expect(clamd?.updatedAt).toBe(new Date(400 * 1000).toISOString());
+    expect(clamd?.etag).toBe(`"${clamd?.sha256}"`);
+    expect((await fleetAgentSync.getManagedServiceConfigFile('suite-clamav-2', 'freshclam.conf'))?.payload).toMatch(/^Checks 6$/m);
+  });
+
+  it('keeps an instance\'s ClamAV override that matches a default its base was saved with', async () => {
+    mockGetFleetServiceById.mockResolvedValue(buildService({ serviceId: 'suite-clamav-2', serviceType: 'clamav' }));
+    mockListClamavConfigStoreEntriesForService.mockResolvedValue([
+      {
+        ownerId: 'default',
+        fileName: 'robin-admin.clamd.json',
+        payloadJson: { tcpAddr: 'antivirus-backend', tcpPort: 3310, localSocket: '', notifyClamdOnUpdate: true },
+        updatedEpoch: 300,
+        sha256: 'a'.repeat(64),
+      },
+      {
+        ownerId: 'suite-clamav-2',
+        fileName: 'robin-admin.clamd.json',
+        payloadJson: { tcpAddr: 'antivirus-backend' },
+        updatedEpoch: 400,
+        sha256: 'b'.repeat(64),
+      },
+      {
+        ownerId: 'suite-clamav-2',
+        fileName: 'clamd.conf',
+        payloadJson: { content: 'TCPAddr antivirus-backend\nTCPSocket 3310\nNotifyClamd yes', managedBy: 'robin-admin' },
+        updatedEpoch: 400,
+        sha256: 'c'.repeat(64),
+      },
+    ]);
+
+    const clamd = await fleetAgentSync.getManagedServiceConfigFile('suite-clamav-2', 'clamd.conf');
+    expect(clamd?.payload).toMatch(/^TCPAddr antivirus-backend$/m);
+    expect(clamd?.payload).toMatch(/^LocalSocket \/tmp\/clamd\.sock$/m);
+    expect(clamd?.payload).not.toMatch(/NotifyClamd/);
   });
 });

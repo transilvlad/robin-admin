@@ -2,12 +2,12 @@ import { Socket } from 'node:net';
 import {
   CLAMAV_CONFIG_STORE_TABLE,
   deleteConfigStoreEntry,
-  upsertConfigStorePayload,
 } from '../db/queries/config-store.js';
 import { getFleetServiceById, type FleetService } from '../db/queries/fleet-services.js';
+import { deepMerge } from '../db/queries/config-layering.js';
 import {
   listConfigStoreOwners,
-  readLayeredPayload,
+  readPayloadLayers,
   writeLayeredPayload,
 } from './managed-config-file.js';
 
@@ -19,12 +19,13 @@ const DEFAULT_SCOPE_NAME = 'Default (base)';
 // The managed values (drive the form) are stored as `.json` metadata — the fleet
 // agent skips those. The rendered `clamd.conf`/`freshclam.conf` are the real
 // config files the agent writes onto the service host.
-const CLAMD_VALUES_FILE = 'robin-admin.clamd.json';
-const FRESHCLAM_VALUES_FILE = 'robin-admin.freshclam.json';
-const CLAMD_CONF_FILE = 'clamd.conf';
-const FRESHCLAM_CONF_FILE = 'freshclam.conf';
+export const CLAMD_VALUES_FILE = 'robin-admin.clamd.json';
+export const FRESHCLAM_VALUES_FILE = 'robin-admin.freshclam.json';
+export const CLAMD_CONF_FILE = 'clamd.conf';
+export const FRESHCLAM_CONF_FILE = 'freshclam.conf';
 
 export interface ClamdManagedConfig {
+  /** Where clamd listens; blank for every address. Clients use the service's address. */
   tcpAddr: string;
   tcpPort: number;
   localSocket: string;
@@ -40,7 +41,6 @@ export interface ClamdManagedConfig {
   logFile: string;
   logVerbose: boolean;
   virusEvent: string;
-  notifyClamdOnUpdate: boolean;
   // Detection tuning
   detectPua: boolean;
   heuristicAlerts: boolean;
@@ -51,8 +51,6 @@ export interface ClamdManagedConfig {
 }
 
 export interface FreshclamManagedConfig {
-  enabled: boolean;
-  daemon: boolean;
   checks: number;
   databaseMirror: string[];
   privateMirror: string[];
@@ -70,6 +68,8 @@ export interface FreshclamManagedConfig {
 export interface ClamavConfigState {
   serviceId: string | null;
   serviceName: string | null;
+  /** Where clients such as Robin reach this service's clamd, from its fleet address. */
+  endpoint: { host: string; port: number } | null;
   clamd: ClamdManagedConfig;
   freshclam: FreshclamManagedConfig;
 }
@@ -121,9 +121,11 @@ export interface ClamavScanResult {
 }
 
 const DEFAULT_CLAMD_CONFIG: ClamdManagedConfig = {
-  tcpAddr: 'antivirus-backend',
+  tcpAddr: '',
   tcpPort: 3310,
-  localSocket: '',
+  // The official image's start script waits for this socket, and exits when
+  // clamd has none.
+  localSocket: '/tmp/clamd.sock',
   localSocketMode: '666',
   maxScanSize: '100M',
   maxFileSize: '25M',
@@ -136,7 +138,6 @@ const DEFAULT_CLAMD_CONFIG: ClamdManagedConfig = {
   logFile: '/var/log/clamav/clamd.log',
   logVerbose: false,
   virusEvent: '',
-  notifyClamdOnUpdate: true,
   detectPua: false,
   heuristicAlerts: true,
   scanPdf: true,
@@ -146,8 +147,6 @@ const DEFAULT_CLAMD_CONFIG: ClamdManagedConfig = {
 };
 
 const DEFAULT_FRESHCLAM_CONFIG: FreshclamManagedConfig = {
-  enabled: true,
-  daemon: true,
   checks: 12,
   databaseMirror: ['database.clamav.net'],
   privateMirror: [],
@@ -170,14 +169,14 @@ function normalizeOptionalInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
-function normalizeClamdConfig(value: unknown): ClamdManagedConfig {
+export function normalizeClamdConfig(value: unknown): ClamdManagedConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ...DEFAULT_CLAMD_CONFIG };
   }
 
   const source = value as Partial<ClamdManagedConfig>;
   return {
-    tcpAddr: typeof source.tcpAddr === 'string' && source.tcpAddr.trim() ? source.tcpAddr.trim() : DEFAULT_CLAMD_CONFIG.tcpAddr,
+    tcpAddr: typeof source.tcpAddr === 'string' ? source.tcpAddr.trim() : DEFAULT_CLAMD_CONFIG.tcpAddr,
     tcpPort: normalizeInteger(source.tcpPort, DEFAULT_CLAMD_CONFIG.tcpPort),
     localSocket: typeof source.localSocket === 'string' ? source.localSocket : DEFAULT_CLAMD_CONFIG.localSocket,
     localSocketMode: typeof source.localSocketMode === 'string' && source.localSocketMode.trim() ? source.localSocketMode.trim() : DEFAULT_CLAMD_CONFIG.localSocketMode,
@@ -192,7 +191,6 @@ function normalizeClamdConfig(value: unknown): ClamdManagedConfig {
     logFile: typeof source.logFile === 'string' ? source.logFile : DEFAULT_CLAMD_CONFIG.logFile,
     logVerbose: typeof source.logVerbose === 'boolean' ? source.logVerbose : DEFAULT_CLAMD_CONFIG.logVerbose,
     virusEvent: typeof source.virusEvent === 'string' ? source.virusEvent : DEFAULT_CLAMD_CONFIG.virusEvent,
-    notifyClamdOnUpdate: typeof source.notifyClamdOnUpdate === 'boolean' ? source.notifyClamdOnUpdate : DEFAULT_CLAMD_CONFIG.notifyClamdOnUpdate,
     detectPua: typeof source.detectPua === 'boolean' ? source.detectPua : DEFAULT_CLAMD_CONFIG.detectPua,
     heuristicAlerts: typeof source.heuristicAlerts === 'boolean' ? source.heuristicAlerts : DEFAULT_CLAMD_CONFIG.heuristicAlerts,
     scanPdf: typeof source.scanPdf === 'boolean' ? source.scanPdf : DEFAULT_CLAMD_CONFIG.scanPdf,
@@ -202,15 +200,13 @@ function normalizeClamdConfig(value: unknown): ClamdManagedConfig {
   };
 }
 
-function normalizeFreshclamConfig(value: unknown): FreshclamManagedConfig {
+export function normalizeFreshclamConfig(value: unknown): FreshclamManagedConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ...DEFAULT_FRESHCLAM_CONFIG };
   }
 
   const source = value as Partial<FreshclamManagedConfig>;
   return {
-    enabled: typeof source.enabled === 'boolean' ? source.enabled : DEFAULT_FRESHCLAM_CONFIG.enabled,
-    daemon: typeof source.daemon === 'boolean' ? source.daemon : DEFAULT_FRESHCLAM_CONFIG.daemon,
     checks: normalizeInteger(source.checks, DEFAULT_FRESHCLAM_CONFIG.checks),
     databaseMirror: Array.isArray(source.databaseMirror) ? source.databaseMirror.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '') : DEFAULT_FRESHCLAM_CONFIG.databaseMirror,
     privateMirror: Array.isArray(source.privateMirror) ? source.privateMirror.filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '') : DEFAULT_FRESHCLAM_CONFIG.privateMirror,
@@ -224,6 +220,34 @@ function normalizeFreshclamConfig(value: unknown): FreshclamManagedConfig {
     httpProxyUsername: typeof source.httpProxyUsername === 'string' ? source.httpProxyUsername : DEFAULT_FRESHCLAM_CONFIG.httpProxyUsername,
     httpProxyPassword: typeof source.httpProxyPassword === 'string' ? source.httpProxyPassword : DEFAULT_FRESHCLAM_CONFIG.httpProxyPassword,
   };
+}
+
+// The listener defaults saved by releases that put NotifyClamd in clamd.conf,
+// which clamd refuses, so no clamd ever ran with them: a TCPAddr of
+// antivirus-backend, which every replica's address answers to, and no local
+// socket. They give way to today's defaults; values an admin chose are kept.
+const LEGACY_CLAMD_DEFAULTS: Record<string, unknown> = {
+  tcpAddr: 'antivirus-backend',
+  localSocket: '',
+};
+
+// Such a release saved the base, and an instance with no base under it, in
+// full: every field, with its marker field, gone since. An instance's override
+// holds only what an admin changed from the base, so its values are kept.
+function withoutLegacyDefaults(layer: Record<string, unknown>, marker: string, legacyDefaults: Record<string, unknown>): Record<string, unknown> {
+  if (!(marker in layer) || !Object.keys(legacyDefaults).every((key) => key in layer)) return layer;
+  return Object.fromEntries(Object.entries(layer).filter(([key, entry]) => !(key in legacyDefaults) || entry !== legacyDefaults[key]));
+}
+
+/** A scope's clamd values: the base with its override on top, each read as it was saved. */
+export function clamdConfigFromLayers(base: Record<string, unknown>, override: Record<string, unknown> = {}): ClamdManagedConfig {
+  const [baseLayer, overrideLayer] = [base, override].map((layer) => withoutLegacyDefaults(layer, 'notifyClamdOnUpdate', LEGACY_CLAMD_DEFAULTS));
+  return normalizeClamdConfig(deepMerge(baseLayer, overrideLayer));
+}
+
+/** A scope's freshclam values: the base with its override on top. */
+export function freshclamConfigFromLayers(base: Record<string, unknown>, override: Record<string, unknown> = {}): FreshclamManagedConfig {
+  return normalizeFreshclamConfig(deepMerge(base, override));
 }
 
 function parseMemoryValue(rawValue: string): number {
@@ -424,29 +448,29 @@ async function sendSimpleCommand(serviceId: string, command: 'PING' | 'VERSION' 
   });
 }
 
-// Display name for a scope: base, a registered instance, or (freeform Save-As,
-// no fleet row yet) the scope id itself.
-async function resolveScopeName(serviceId: string): Promise<string> {
-  if (serviceId === DEFAULT_SCOPE_ID) return DEFAULT_SCOPE_NAME;
-  const service = await getFleetServiceById(serviceId);
-  return service?.name ?? serviceId;
+// 'default' is the shared base; an instance scope layers its clamd/freshclam
+// override deltas on top (deep-merged), decoupled from fleet_services rows.
+async function readClamavLayers(scope: string) {
+  const [clamd, freshclam] = await Promise.all([
+    readPayloadLayers(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, CLAMD_VALUES_FILE),
+    readPayloadLayers(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, FRESHCLAM_VALUES_FILE),
+  ]);
+  return { clamd, freshclam };
 }
 
 export async function getClamavConfigState(serviceId?: string): Promise<ClamavConfigState> {
-  // 'default' is the shared base; an instance scope layers its clamd/freshclam
-  // override deltas on top (deep-merged), decoupled from fleet_services rows.
   const scope = (serviceId ?? '').trim() || DEFAULT_SCOPE_ID;
-  const [serviceName, clamdPayload, freshclamPayload] = await Promise.all([
-    resolveScopeName(scope),
-    readLayeredPayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, CLAMD_VALUES_FILE),
-    readLayeredPayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, FRESHCLAM_VALUES_FILE),
+  const [service, layers] = await Promise.all([
+    scope === DEFAULT_SCOPE_ID ? null : getFleetServiceById(scope),
+    readClamavLayers(scope),
   ]);
 
   return {
     serviceId: scope,
-    serviceName,
-    clamd: normalizeClamdConfig(clamdPayload),
-    freshclam: normalizeFreshclamConfig(freshclamPayload),
+    serviceName: scope === DEFAULT_SCOPE_ID ? DEFAULT_SCOPE_NAME : service?.name ?? scope,
+    endpoint: service ? clamdEndpointOf(service) : null,
+    clamd: clamdConfigFromLayers(layers.clamd.base, layers.clamd.override),
+    freshclam: freshclamConfigFromLayers(layers.freshclam.base, layers.freshclam.override),
   };
 }
 
@@ -460,29 +484,28 @@ export async function saveClamavManagedConfig(
   payload: Partial<ClamavConfigState>
 ): Promise<ClamavConfigState> {
   const scope = (serviceId ?? '').trim() || DEFAULT_SCOPE_ID;
-  const current = await getClamavConfigState(scope);
-  const clamd = normalizeClamdConfig({ ...current.clamd, ...(payload.clamd ?? {}) });
-  const freshclam = normalizeFreshclamConfig({ ...current.freshclam, ...(payload.freshclam ?? {}) });
+  const layers = await readClamavLayers(scope);
+  const clamd = normalizeClamdConfig({ ...clamdConfigFromLayers(layers.clamd.base, layers.clamd.override), ...(payload.clamd ?? {}) });
+  const freshclam = normalizeFreshclamConfig({ ...freshclamConfigFromLayers(layers.freshclam.base, layers.freshclam.override), ...(payload.freshclam ?? {}) });
+  // An instance stores what it changes from the base as the base reads, not
+  // from defaults the base was saved with and no longer has.
+  const clamdBase = clamdConfigFromLayers(layers.clamd.base) as unknown as Record<string, unknown>;
+  const freshclamBase = freshclamConfigFromLayers(layers.freshclam.base) as unknown as Record<string, unknown>;
 
+  // Base scope stores full, instance stores only the delta. The fleet agent
+  // is served clamd.conf and freshclam.conf rendered from these values.
   await Promise.all([
-    // Managed values — base scope stores full, instance stores only the delta.
-    writeLayeredPayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, CLAMD_VALUES_FILE, clamd as unknown as Record<string, unknown>),
-    writeLayeredPayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, FRESHCLAM_VALUES_FILE, freshclam as unknown as Record<string, unknown>),
-    // Rendered config (full effective) — what the fleet agent writes + reloads.
-    upsertConfigStorePayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, CLAMD_CONF_FILE, {
-      content: renderClamdConfig(clamd),
-      managedBy: 'robin-admin',
-    }),
-    upsertConfigStorePayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, FRESHCLAM_CONF_FILE, {
-      content: renderFreshclamConfig(freshclam),
-      managedBy: 'robin-admin',
-    }),
+    writeLayeredPayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, CLAMD_VALUES_FILE, clamd as unknown as Record<string, unknown>, clamdBase),
+    writeLayeredPayload(CLAMAV_CONFIG_STORE_TABLE, 'service_id', scope, FRESHCLAM_VALUES_FILE, freshclam as unknown as Record<string, unknown>, freshclamBase),
   ]);
 
   return getClamavConfigState(scope);
 }
 
-/** Reset a scope's override for the clamd or freshclam config back to base. */
+/**
+ * Reset a scope's override for the clamd or freshclam config back to base,
+ * with the rendered file an older release saved beside its values.
+ */
 export async function resetClamavConfigFile(serviceId: string, key: string): Promise<ClamavConfigState> {
   const scope = (serviceId ?? '').trim();
   if (!scope || scope === DEFAULT_SCOPE_ID) {
@@ -498,9 +521,11 @@ export async function resetClamavConfigFile(serviceId: string, key: string): Pro
   return getClamavConfigState(scope);
 }
 
+// Only real clamd.conf and freshclam.conf options: either daemon refuses to
+// start on an option it does not know.
 export function renderClamdConfig(config: ClamdManagedConfig): string {
   const lines = [
-    `TCPAddr ${config.tcpAddr}`,
+    config.tcpAddr ? `TCPAddr ${config.tcpAddr}` : '',
     `TCPSocket ${config.tcpPort}`,
     config.localSocket ? `LocalSocket ${config.localSocket}` : '',
     config.localSocket ? `LocalSocketMode ${config.localSocketMode}` : '',
@@ -512,10 +537,9 @@ export function renderClamdConfig(config: ClamdManagedConfig): string {
     `MaxThreads ${config.maxThreads}`,
     `ReadTimeout ${config.readTimeoutSeconds}`,
     `User ${config.user}`,
-    `LogFile ${config.logFile}`,
+    config.logFile ? `LogFile ${config.logFile}` : '',
     `LogVerbose ${config.logVerbose ? 'yes' : 'no'}`,
     config.virusEvent ? `VirusEvent ${config.virusEvent}` : '',
-    `NotifyClamd ${config.notifyClamdOnUpdate ? 'yes' : 'no'}`,
     `DetectPUA ${config.detectPua ? 'yes' : 'no'}`,
     `HeuristicAlerts ${config.heuristicAlerts ? 'yes' : 'no'}`,
     `ScanPDF ${config.scanPdf ? 'yes' : 'no'}`,
@@ -530,9 +554,7 @@ export function renderFreshclamConfig(config: FreshclamManagedConfig): string {
   const lines = [
     `Checks ${config.checks}`,
     `DatabaseOwner ${config.databaseOwner}`,
-    `UpdateLogFile ${config.updateLogFile}`,
-    config.daemon ? 'Daemon yes' : 'Daemon no',
-    config.enabled ? '' : 'Foreground yes',
+    config.updateLogFile ? `UpdateLogFile ${config.updateLogFile}` : '',
     `ConnectTimeout ${config.connectTimeoutSeconds}`,
     `ReceiveTimeout ${config.receiveTimeoutSeconds}`,
     ...config.databaseMirror.map((entry) => `DatabaseMirror ${entry}`),

@@ -45,7 +45,10 @@ the button or the card goes away.
   delivered by the config agent to `local.d/dkim/`, with the selector map in
   `dkim_signing.conf`.
 - **ClamAV** reads `clamd.conf` only at start: a config change needs a clamd
-  restart. The Reload button reloads the signature database.
+  restart. The Reload button reloads the signature database. The config agent
+  replaces `clamd.conf` and `freshclam.conf` whole. The official image appends
+  its `CLAMD_CONF_*` settings at start, and clamd keeps the first value of an
+  option, so set those limits in ClamAV Config instead.
 - **Dovecot** sessions, user and quota counts come from `doveadm` through an
   agent; OpenMetrics carries counters only.
 - **Postfix** exporter mode reports queue depth only: no deferral age, queue

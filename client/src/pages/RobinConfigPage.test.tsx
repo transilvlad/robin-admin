@@ -75,6 +75,34 @@ describe('RobinConfigPage', () => {
     });
   });
 
+  it('fills the ClamAV host and port from the address of the service it links, not where clamd listens', async () => {
+    getFiles.mockResolvedValue({
+      data: [{ fileName: 'clamav.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' }],
+    });
+    getFile.mockResolvedValue({
+      data: {
+        fileName: 'clamav.json5',
+        base: { config: { enabled: true, host: 'localhost', port: 3310 }, updatedAt: '2024-01-01T00:00:00Z', sha256: 'base' },
+        override: null,
+      },
+    });
+    useServicesMock.mockReturnValue({
+      clamavServices: [{ serviceId: 'suite-clamav', name: 'Suite ClamAV' }],
+      robinServices: [],
+    });
+    getClamavConfig.mockResolvedValue({
+      data: { serviceId: 'suite-clamav', serviceName: 'Suite ClamAV', endpoint: { host: 'antivirus-backend', port: 3311 }, clamd: { tcpAddr: '', tcpPort: 3310 } },
+    });
+
+    render(<MemoryRouter><RobinConfigPage /></MemoryRouter>);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Linked ClamAV service' }), { target: { value: 'suite-clamav' } });
+
+    expect(await screen.findByDisplayValue('antivirus-backend')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('3311')).toBeInTheDocument();
+    expect(screen.getByText('antivirus-backend:3311')).toBeInTheDocument();
+    expect(getClamavConfig).toHaveBeenCalledWith('suite-clamav');
+  });
+
   it('does not mistake an old successful HTTP response for an applied configuration', async () => {
     reload.mockResolvedValueOnce({ data: { status: 'success' } });
     render(<MemoryRouter><RobinConfigPage /></MemoryRouter>);

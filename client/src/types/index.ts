@@ -548,7 +548,6 @@ export interface ClamdManagedConfig {
   logFile: string;
   logVerbose: boolean;
   virusEvent: string;
-  notifyClamdOnUpdate: boolean;
   detectPua: boolean;
   heuristicAlerts: boolean;
   scanPdf: boolean;
@@ -558,8 +557,6 @@ export interface ClamdManagedConfig {
 }
 
 export interface FreshclamManagedConfig {
-  enabled: boolean;
-  daemon: boolean;
   checks: number;
   databaseMirror: string[];
   privateMirror: string[];
@@ -577,6 +574,8 @@ export interface FreshclamManagedConfig {
 export interface ClamavConfigState {
   serviceId: string | null;
   serviceName: string | null;
+  /** Where clients such as Robin reach this service's clamd, from its fleet address. */
+  endpoint: { host: string; port: number } | null;
   clamd: ClamdManagedConfig;
   freshclam: FreshclamManagedConfig;
 }

@@ -73,7 +73,7 @@ export function ClamavConfigForm({
             </div>
           ) : linkedServiceId ? (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-900/40 dark:bg-amber-900/10 dark:text-amber-200">
-              This linked ClamAV service has no managed ClamD endpoint yet, so host and port cannot be auto-filled.
+              This linked ClamAV service has no address in Fleet yet, so host and port cannot be auto-filled.
             </div>
           ) : null}
 
