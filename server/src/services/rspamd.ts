@@ -40,7 +40,6 @@ import {
   type RspamdSettings,
   type TrainingImportJob,
   type TrainingSample,
-  activateNewSelector,
   createRspamdScanAction,
   createRspamdScanRun,
   createTrainingImport,
@@ -48,6 +47,7 @@ import {
   deleteTrainingSample,
   finalizeTrainingImport,
   getActiveSelector,
+  getDkimSelector,
   getRspamdClassifierSettings,
   getDkimDomain,
   getRspamdFileManagement,
@@ -57,12 +57,15 @@ import {
   getTrainingImport,
   getTrainingSample,
   getTrainingSampleByHash,
+  insertStagedSelector,
+  listDkimSelectors,
   listRspamdScanRuns,
   listDomainsDueForRotation,
   listPurgeableSelectors,
   listSelectorNamesByPrefix,
   listTrainingSamples,
   markSelectorKeyDeleted,
+  promoteStagedSelector,
   relabelTrainingSample,
   revokeSelector,
   updateRspamdClassifierSettings,
@@ -77,7 +80,9 @@ import { getFleetServiceById } from '../db/queries/fleet-services.js';
 import { encryptStoredSecret } from '../db/queries/secret-crypto.js';
 import { logger } from '../logger.js';
 import { runBackgroundTask } from './background-tasks.js';
+import { promoteIfReady, promoteReadyDkimSelectors } from './rspamd-dkim-staging.js';
 import { commandAgentFor, runAgentCommand } from './agent-commands.js';
+import { checkRobinDkimKeyDelivery } from './fleet-agent-sync.js';
 
 const execFileAsync = promisify(execFile);
 const EXEC_TIMEOUT_MS = 8000;
@@ -994,17 +999,28 @@ async function resolveSelectorForActivation(domainId: number, requestedSelector?
   return normalized;
 }
 
-export async function createOrRotateDkimKey(domainId: number, mode: 'initial' | 'rotate'): Promise<DkimSigningSelector> {
+/**
+ * Generate a key for a domain. It is staged: the domain's active key keeps
+ * signing until maintenance sees the new key's DNS record and finds it with
+ * every signer, then promotes it (see services/rspamd-dkim-staging.ts).
+ */
+export async function createOrRotateDkimKey(
+  domainId: number,
+  mode: 'initial' | 'rotate',
+  options: { checkSoon?: boolean } = {}
+): Promise<DkimSigningSelector> {
   const domain = await getDkimDomain(domainId);
-  if (!domain) throw new Error('DKIM domain not found');
+  if (!domain) throw new DkimRequestError('DKIM domain not found', 404);
 
   const current = await getActiveSelector(domainId);
   if (mode === 'initial' && current) {
-    throw new Error('This domain already has an active selector. Use rotate instead.');
+    throw new DkimRequestError('This domain already has an active selector. Use rotate instead.', 409);
   }
 
   const selector = await nextSelector(domainId);
-  return activateDkimMaterial(domainId, generateDkimMaterial(selector, domain.signDomain));
+  const staged = await stageDkimMaterial(domainId, generateDkimMaterial(selector, domain.signDomain));
+  if (options.checkSoon !== false) checkStagedSoon(domain.domain, domain.signDomain, staged);
+  return staged;
 }
 
 export async function importDkimKey(
@@ -1013,19 +1029,29 @@ export async function importDkimKey(
   requestedSelector?: string | null
 ): Promise<DkimSigningSelector> {
   const domain = await getDkimDomain(domainId);
-  if (!domain) throw new Error('DKIM domain not found');
+  if (!domain) throw new DkimRequestError('DKIM domain not found', 404);
 
   const selector = await resolveSelectorForActivation(domainId, requestedSelector);
-  return activateDkimMaterial(domainId, deriveDkimMaterialFromPrivateKey(selector, domain.signDomain, privateKeyPem));
+  const staged = await stageDkimMaterial(domainId, deriveDkimMaterialFromPrivateKey(selector, domain.signDomain, privateKeyPem));
+  checkStagedSoon(domain.domain, domain.signDomain, staged);
+  return staged;
 }
 
-// The key is kept sealed in the database; the fleet agent delivers it to
-// rspamd with dkim_signing.conf (see services/rspamd-dkim-delivery.ts).
-function activateDkimMaterial(
+/** A DKIM request that cannot be carried out, with the HTTP status to answer with. */
+export class DkimRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'DkimRequestError';
+  }
+}
+
+// The key is kept sealed in the database; the fleet agent, or Robin Admin's
+// signing-key API, delivers it (see services/rspamd-dkim-delivery.ts).
+function stageDkimMaterial(
   domainId: number,
   material: ReturnType<typeof generateDkimMaterial>,
 ): Promise<DkimSigningSelector> {
-  return activateNewSelector({
+  return insertStagedSelector({
     domainId,
     selector: material.selector,
     publicKeyTxt: material.publicKeyTxt,
@@ -1034,6 +1060,53 @@ function activateDkimMaterial(
     keyBits: material.keyBits,
     privateKeyEnc: encryptStoredSecret(material.privateKeyPem),
   });
+}
+
+// An imported key whose record is already published, on an install without
+// agent-delivered keys, needs no wait for the next maintenance run.
+function checkStagedSoon(domain: string, signDomain: string, staged: DkimSigningSelector): void {
+  void runBackgroundTask(() => promoteIfReady({ ...staged, domain, signDomain }).then(() => undefined))
+    .catch((error) => logger.warn('DKIM staged key check failed', { domain, selector: staged.selector, error: (error as Error).message }));
+}
+
+/** Check a staged key now and promote it if it is ready; for the UI's "Check now". */
+export async function checkDkimSelectorNow(selectorId: number) {
+  const selector = await getDkimSelector(selectorId);
+  if (!selector) throw new DkimRequestError('selector not found', 404);
+  if (selector.state !== 'staged') throw new DkimRequestError('Only a staged key is checked', 409);
+  const domain = await getDkimDomain(selector.domainId);
+  if (!domain) throw new DkimRequestError('DKIM domain not found', 404);
+  const { check, promoted } = await promoteIfReady({ ...selector, domain: domain.domain, signDomain: domain.signDomain });
+  return { check, selector: promoted ?? (await getDkimSelector(selectorId)) };
+}
+
+/**
+ * Promote a staged key without waiting for its checks, for DNS this server
+ * cannot see (split horizon) or a signer that gets keys another way.
+ */
+export async function promoteDkimSelectorAnyway(selectorId: number): Promise<{ promoted: DkimSigningSelector; previous: string | null }> {
+  const selector = await getDkimSelector(selectorId);
+  if (!selector) throw new DkimRequestError('selector not found', 404);
+  if (selector.state !== 'staged') throw new DkimRequestError('Only a staged key can be promoted', 409);
+  const previous = await getActiveSelector(selector.domainId);
+  const promoted = await promoteStagedSelector(selectorId);
+  if (!promoted) throw new DkimRequestError('Only a staged key can be promoted', 409);
+  return { promoted, previous: previous?.selector ?? null };
+}
+
+/** A domain's keys, with what each staged key still waits for. */
+export async function listDkimSelectorsWithDelivery(domainId: number) {
+  const domain = await getDkimDomain(domainId);
+  const selectors = await listDkimSelectors(domainId);
+  return Promise.all(selectors.map(async (selector) => {
+    if (selector.state !== 'staged' || !domain) return { ...selector, delivery: null };
+    try {
+      return { ...selector, delivery: await checkRobinDkimKeyDelivery({ signDomain: domain.signDomain, selector: selector.selector }) };
+    } catch (error) {
+      logger.warn('DKIM key delivery could not be checked', { domain: domain.domain, selector: selector.selector, error: (error as Error).message });
+      return { ...selector, delivery: null };
+    }
+  }));
 }
 
 export async function revokeDkimSelector(selectorId: number): Promise<boolean> {
@@ -1045,13 +1118,17 @@ export function runRspamdDkimMaintenance(): Promise<void> {
 }
 
 async function runRspamdDkimMaintenanceWork(): Promise<void> {
+  // A due domain gets a staged replacement; its current key signs until the
+  // replacement is promoted below, on this run or a later one.
   for (const domain of await listDomainsDueForRotation()) {
     try {
-      await createOrRotateDkimKey(domain.id, 'rotate');
+      await createOrRotateDkimKey(domain.id, 'rotate', { checkSoon: false });
     } catch (error) {
       logger.warn('DKIM auto-rotation failed', { domain: domain.domain, error: (error as Error).message });
     }
   }
+
+  await promoteReadyDkimSelectors();
 
   // Retired keys are kept for the domain's retention window, then dropped.
   for (const selector of await listPurgeableSelectors()) {
@@ -1059,14 +1136,29 @@ async function runRspamdDkimMaintenanceWork(): Promise<void> {
   }
 }
 
+// Staged keys are checked often, so a published record is used soon after.
+const MAINTENANCE_INTERVAL_MS = 5 * 60 * 1000;
+const MAINTENANCE_FIRST_RUN_MS = 30 * 1000;
+let maintenanceStartTimer: NodeJS.Timeout | null = null;
+
 export function startRspamdMaintenance(): void {
   if (maintenanceTimer) return;
-  maintenanceTimer = setInterval(() => {
-    runRspamdDkimMaintenance().catch(() => undefined);
-  }, 6 * 60 * 60 * 1000);
+  const run = () => {
+    runRspamdDkimMaintenance().catch((error) => logger.warn('DKIM maintenance failed', { error: (error as Error).message }));
+  };
+  maintenanceTimer = setInterval(run, MAINTENANCE_INTERVAL_MS);
+  maintenanceStartTimer = setTimeout(() => {
+    maintenanceStartTimer = null;
+    run();
+  }, MAINTENANCE_FIRST_RUN_MS);
+  maintenanceStartTimer.unref?.();
 }
 
 export function stopRspamdMaintenance(): void {
+  if (maintenanceStartTimer) {
+    clearTimeout(maintenanceStartTimer);
+    maintenanceStartTimer = null;
+  }
   if (!maintenanceTimer) return;
   clearInterval(maintenanceTimer);
   maintenanceTimer = null;

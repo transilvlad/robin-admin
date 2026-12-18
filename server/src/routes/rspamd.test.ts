@@ -20,6 +20,8 @@ vi.mock('../middleware/audit.js', () => ({
     RSPAMD_CONFIG_UPDATE: 'rspamd-config-update',
     RSPAMD_RULES_UPDATE: 'rspamd-rules-update',
     RSPAMD_DKIM_KEY_CREATE: 'rspamd-dkim-key-create',
+    RSPAMD_DKIM_KEY_ROTATE: 'rspamd-dkim-key-rotate',
+    RSPAMD_DKIM_KEY_PROMOTE: 'rspamd-dkim-key-promote',
     RSPAMD_SCAN_RUN: 'rspamd-scan-run',
     RSPAMD_SCAN_REPLAY: 'rspamd-scan-replay',
     RSPAMD_SCAN_LEARN: 'rspamd-scan-learn',
@@ -32,16 +34,22 @@ vi.mock('../middleware/audit.js', () => ({
 vi.mock('../db/queries/rspamd.js', async (importOriginal) => ({
   toPublicRspamdSettings: (await importOriginal<typeof import('../db/queries/rspamd.js')>()).toPublicRspamdSettings,
   createDkimDomain: vi.fn(),
+  DkimSelectorConflictError: class DkimSelectorConflictError extends Error {},
   getTrainingImport: vi.fn(),
   getTrainingSample: vi.fn(),
   listDkimDomains: vi.fn(async () => []),
-  listDkimSelectors: vi.fn(async () => []),
   updateDkimDomain: vi.fn(),
 }));
 
 vi.mock('../services/rspamd.js', () => ({
   RspamdNotConfiguredError: class RspamdNotConfiguredError extends Error {},
+  DkimRequestError: class DkimRequestError extends Error {
+    constructor(message: string, readonly status: number) { super(message); }
+  },
+  checkDkimSelectorNow: vi.fn(),
   createOrRotateDkimKey: vi.fn(),
+  listDkimSelectorsWithDelivery: vi.fn(async () => []),
+  promoteDkimSelectorAnyway: vi.fn(),
   deleteTrainingSampleAndFile: vi.fn(),
   fuzzyRspamdScan: vi.fn(),
   getRspamdClassifierSummary: vi.fn(async () => ({
@@ -110,6 +118,8 @@ vi.mock('../services/rspamd-rules.js', () => ({
 const mockSaveRspamdSettings = vi.mocked(rspamdService.saveRspamdSettings);
 const mockImportDkimKey = vi.mocked(rspamdService.importDkimKey);
 const mockImportTrainingBinary = vi.mocked(rspamdService.importTrainingBinary);
+const mockPromoteAnyway = vi.mocked(rspamdService.promoteDkimSelectorAnyway);
+const mockCreateOrRotate = vi.mocked(rspamdService.createOrRotateDkimKey);
 
 let server: Server;
 let baseUrl: string;
@@ -267,5 +277,43 @@ describe('rspamd routes', () => {
       selector: '20260505',
       state: 'active',
     });
+  });
+});
+
+describe('DKIM key staging routes', () => {
+  it('promotes a staged key only when the caller confirms, and audits who did it', async () => {
+    const refused = await requestJson('/rspamd/dkim/selectors/9/promote', { method: 'POST', body: JSON.stringify({}) });
+    expect(refused.response.status).toBe(400);
+    expect(mockPromoteAnyway).not.toHaveBeenCalled();
+
+    mockPromoteAnyway.mockResolvedValueOnce({
+      promoted: { id: 9, selector: '20261218', state: 'active', dnsVerifiedAt: null, deliveredAt: new Date() },
+      previous: '20261101',
+    } as never);
+    const { response, body } = await requestJson('/rspamd/dkim/selectors/9/promote', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    });
+    expect(response.status).toBe(200);
+    expect(body.data).toMatchObject({ selector: '20261218', state: 'active' });
+    expect(mockPromoteAnyway).toHaveBeenCalledWith(9);
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'rspamd-dkim-key-promote', expect.objectContaining({
+      entityId: '9',
+      oldValues: { activeSelector: '20261101' },
+      newValues: expect.objectContaining({ automatic: false, dnsVerified: false, delivered: true }),
+    }));
+  });
+
+  it('answers 409 when the key is not staged or another key is already staged', async () => {
+    mockPromoteAnyway.mockRejectedValueOnce(new rspamdService.DkimRequestError('Only a staged key can be promoted', 409));
+    const promote = await requestJson('/rspamd/dkim/selectors/9/promote', { method: 'POST', body: JSON.stringify({ confirm: true }) });
+    expect(promote.response.status).toBe(409);
+    expect(promote.body).toEqual({ success: false, error: 'Only a staged key can be promoted' });
+
+    const { DkimSelectorConflictError } = await import('../db/queries/rspamd.js');
+    mockCreateOrRotate.mockRejectedValueOnce(new DkimSelectorConflictError('A new key is already staged for this domain. Promote or revoke it first.'));
+    const rotate = await requestJson('/rspamd/dkim/domains/7/rotate', { method: 'POST' });
+    expect(rotate.response.status).toBe(409);
+    expect(rotate.body.error).toContain('already staged');
   });
 });

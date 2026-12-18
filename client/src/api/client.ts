@@ -125,6 +125,7 @@ import type {
   RspamdRulesFileManagement,
   RspamdRulesState,
   RspamdDkimDomain,
+  RspamdDkimKeyDelivery,
   RspamdDkimSelector,
   RspamdMetricsSnapshot,
   RspamdMetricsStats,
@@ -758,6 +759,18 @@ export const rspamdApi = {
 
   revokeSelector: (selectorId: number) =>
     request<ApiResponse>(`/rspamd/dkim/selectors/${selectorId}/revoke`, { method: 'POST' }),
+
+  checkSelector: (selectorId: number) =>
+    request<ApiResponse<{
+      check: { dnsVerified: boolean; delivery: RspamdDkimKeyDelivery };
+      selector: RspamdDkimSelector | null;
+    }>>(`/rspamd/dkim/selectors/${selectorId}/check`, { method: 'POST' }),
+
+  promoteSelector: (selectorId: number) =>
+    request<ApiResponse<RspamdDkimSelector>>(`/rspamd/dkim/selectors/${selectorId}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
 
   importTrainingFile: async (label: 'spam' | 'ham', fileName: string, bytes: ArrayBuffer, serviceId?: string) => {
     if (!csrfToken) {

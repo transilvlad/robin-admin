@@ -102,6 +102,7 @@ export const AuditActions = {
   RSPAMD_DKIM_KEY_CREATE: 'rspamd.dkim_key_create',
   RSPAMD_DKIM_KEY_ROTATE: 'rspamd.dkim_key_rotate',
   RSPAMD_DKIM_KEY_REVOKE: 'rspamd.dkim_key_revoke',
+  RSPAMD_DKIM_KEY_PROMOTE: 'rspamd.dkim_key_promote',
   RSPAMD_TRAINING_IMPORT: 'rspamd.training_import',
   RSPAMD_TRAINING_LEARN: 'rspamd.training_learn',
   RSPAMD_TRAINING_RELABEL: 'rspamd.training_relabel',

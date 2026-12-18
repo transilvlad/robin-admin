@@ -1526,6 +1526,20 @@ export interface RspamdDkimDomain {
   updatedAt: string;
   activeSelector: string | null;
   activeSelectorActivatedAt: string | null;
+  /** A new key waiting for its DNS record and delivery before it signs. */
+  stagedSelector: string | null;
+}
+
+/** Whether the signers that need a staged key have it. */
+export interface RspamdDkimKeyDelivery {
+  /**
+   * agent: some Robin gets keys from its fleet agent and must have applied
+   * this one. direct: Robin reads the active key from Robin Admin's API.
+   */
+  mode: 'direct' | 'agent';
+  delivered: boolean;
+  /** Robin services still waiting for the key. */
+  pending: string[];
 }
 
 export interface RspamdDkimSelector {
@@ -1536,14 +1550,22 @@ export interface RspamdDkimSelector {
   publicKeyP: string;
   algorithm: string;
   keyBits: number;
-  state: 'active' | 'retired' | 'revoked';
-  /** False once a retired key has been purged. */
+  /** staged: waiting to be promoted; the active key signs until then. */
+  state: 'staged' | 'active' | 'retired' | 'revoked';
+  /** False once a retired key has been purged, or for a key kept only on disk. */
   hasPrivateKey: boolean;
-  activatedAt: string;
+  /** Null while staged. */
+  activatedAt: string | null;
   retiredAt: string | null;
   purgeAfter: string | null;
   privateKeyDeletedAt: string | null;
+  /** When the last check found the TXT record published; null if it did not. */
+  dnsVerifiedAt: string | null;
+  /** When the key was first found with every signer that needs it. */
+  deliveredAt: string | null;
   createdAt: string;
+  /** For a staged key: which signers still wait for it. */
+  delivery?: RspamdDkimKeyDelivery | null;
 }
 
 export interface RspamdTrainingImportJob {

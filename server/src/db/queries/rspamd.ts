@@ -146,7 +146,11 @@ export interface DkimSigningDomain {
   updatedAt: Date;
   activeSelector: string | null;
   activeSelectorActivatedAt: Date | null;
+  /** The key waiting to replace the active one, if any. */
+  stagedSelector: string | null;
 }
+
+export type DkimSelectorState = 'staged' | 'active' | 'retired' | 'revoked';
 
 export interface DkimSigningSelector {
   id: number;
@@ -156,13 +160,18 @@ export interface DkimSigningSelector {
   publicKeyP: string;
   algorithm: string;
   keyBits: number;
-  state: 'active' | 'retired' | 'revoked';
+  state: DkimSelectorState;
   /** False once the retained key has been purged. */
   hasPrivateKey: boolean;
+  /** When a staged key became active; for a staged key, when it was staged. */
   activatedAt: Date;
   retiredAt: Date | null;
   purgeAfter: Date | null;
   privateKeyDeletedAt: Date | null;
+  /** Last time the TXT record was seen to match the key; null until then, or once it stops matching. */
+  dnsVerifiedAt: Date | null;
+  /** When every signer that needs the key had it. */
+  deliveredAt: Date | null;
   createdAt: Date;
 }
 
@@ -659,6 +668,7 @@ interface DkimDomainRow {
   updated_at: Date;
   active_selector: string | null;
   active_selector_activated_at: Date | null;
+  staged_selector: string | null;
 }
 
 interface DkimSelectorRow {
@@ -669,14 +679,47 @@ interface DkimSelectorRow {
   public_key_p: string;
   algorithm: string;
   key_bits: number;
-  state: 'active' | 'retired' | 'revoked';
+  state: DkimSelectorState;
   has_private_key: boolean;
   activated_at: Date;
   retired_at: Date | null;
   purge_after: Date | null;
   private_key_deleted_at: Date | null;
+  dns_verified_at: Date | null;
+  delivered_at: Date | null;
   created_at: Date;
 }
+
+function selectorColumns(alias = ''): string {
+  const t = alias ? `${alias}.` : '';
+  return `${t}id, ${t}domain_id, ${t}selector, ${t}public_key_txt, ${t}public_key_p, ${t}algorithm, ${t}key_bits, ${t}state,
+    ${t}private_key_enc IS NOT NULL AS has_private_key, ${t}activated_at, ${t}retired_at, ${t}purge_after,
+    ${t}private_key_deleted_at, ${t}dns_verified_at, ${t}delivered_at, ${t}created_at`;
+}
+
+const SELECTOR_COLUMNS = selectorColumns();
+
+// The active and staged selector of each domain, joined onto a domain row d.
+const DOMAIN_SELECTOR_JOINS = `
+    LEFT JOIN LATERAL (
+      SELECT selector, activated_at
+      FROM rspamd_dkim_selectors
+      WHERE domain_id = d.id AND state = 'active'
+      ORDER BY activated_at DESC, created_at DESC, id DESC
+      LIMIT 1
+    ) s ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT selector
+      FROM rspamd_dkim_selectors
+      WHERE domain_id = d.id AND state = 'staged'
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
+    ) st ON TRUE`;
+
+const DOMAIN_COLUMNS = `d.id, d.domain, d.sign_domain, d.enabled, d.auto_rotate_enabled, d.rotate_interval_days,
+           d.retain_old_days, d.created_at, d.updated_at,
+           s.selector AS active_selector, s.activated_at AS active_selector_activated_at,
+           st.selector AS staged_selector`;
 
 function mapDomain(row: DkimDomainRow): DkimSigningDomain {
   return {
@@ -691,6 +734,7 @@ function mapDomain(row: DkimDomainRow): DkimSigningDomain {
     updatedAt: row.updated_at,
     activeSelector: row.active_selector,
     activeSelectorActivatedAt: row.active_selector_activated_at,
+    stagedSelector: row.staged_selector ?? null,
   };
 }
 
@@ -709,23 +753,17 @@ function mapSelector(row: DkimSelectorRow): DkimSigningSelector {
     retiredAt: row.retired_at,
     purgeAfter: row.purge_after,
     privateKeyDeletedAt: row.private_key_deleted_at,
+    dnsVerifiedAt: row.dns_verified_at ?? null,
+    deliveredAt: row.delivered_at ?? null,
     createdAt: row.created_at,
   };
 }
 
 export async function listDkimDomains(): Promise<DkimSigningDomain[]> {
   const result = await query<DkimDomainRow>(`
-    SELECT d.id, d.domain, d.sign_domain, d.enabled, d.auto_rotate_enabled, d.rotate_interval_days,
-           d.retain_old_days, d.created_at, d.updated_at,
-           s.selector AS active_selector, s.activated_at AS active_selector_activated_at
+    SELECT ${DOMAIN_COLUMNS}
     FROM rspamd_dkim_domains d
-    LEFT JOIN LATERAL (
-      SELECT selector, activated_at
-      FROM rspamd_dkim_selectors
-      WHERE domain_id = d.id AND state = 'active'
-      ORDER BY activated_at DESC, created_at DESC, id DESC
-      LIMIT 1
-    ) s ON TRUE
+    ${DOMAIN_SELECTOR_JOINS}
     ORDER BY d.domain ASC
   `);
   return result.rows.map(mapDomain);
@@ -733,17 +771,9 @@ export async function listDkimDomains(): Promise<DkimSigningDomain[]> {
 
 export async function getDkimDomain(id: number): Promise<DkimSigningDomain | null> {
   const result = await query<DkimDomainRow>(`
-    SELECT d.id, d.domain, d.sign_domain, d.enabled, d.auto_rotate_enabled, d.rotate_interval_days,
-           d.retain_old_days, d.created_at, d.updated_at,
-           s.selector AS active_selector, s.activated_at AS active_selector_activated_at
+    SELECT ${DOMAIN_COLUMNS}
     FROM rspamd_dkim_domains d
-    LEFT JOIN LATERAL (
-      SELECT selector, activated_at
-      FROM rspamd_dkim_selectors
-      WHERE domain_id = d.id AND state = 'active'
-      ORDER BY activated_at DESC, created_at DESC, id DESC
-      LIMIT 1
-    ) s ON TRUE
+    ${DOMAIN_SELECTOR_JOINS}
     WHERE d.id = $1
   `, [id]);
   return result.rows[0] ? mapDomain(result.rows[0]) : null;
@@ -763,7 +793,7 @@ export async function createDkimDomain(input: {
     VALUES ($1, $2, $3, $4, $5, $6)
     RETURNING id, domain, sign_domain, enabled, auto_rotate_enabled, rotate_interval_days,
               retain_old_days, created_at, updated_at, NULL::text AS active_selector,
-              NULL::timestamp AS active_selector_activated_at
+              NULL::timestamp AS active_selector_activated_at, NULL::text AS staged_selector
   `, [
     input.domain,
     input.signDomain,
@@ -786,7 +816,8 @@ export async function updateDkimDomain(id: number, updates: Partial<{
   const current = await query<DkimDomainRow>(`
     SELECT d.id, d.domain, d.sign_domain, d.enabled, d.auto_rotate_enabled, d.rotate_interval_days,
            d.retain_old_days, d.created_at, d.updated_at,
-           NULL::text AS active_selector, NULL::timestamp AS active_selector_activated_at
+           NULL::text AS active_selector, NULL::timestamp AS active_selector_activated_at,
+           NULL::text AS staged_selector
     FROM rspamd_dkim_domains d
     WHERE d.id = $1
   `, [id]);
@@ -816,19 +847,17 @@ export async function updateDkimDomain(id: number, updates: Partial<{
 
 export async function listDkimSelectors(domainId: number): Promise<DkimSigningSelector[]> {
   const result = await query<DkimSelectorRow>(`
-    SELECT id, domain_id, selector, public_key_txt, public_key_p, algorithm, key_bits, state,
-           private_key_enc IS NOT NULL AS has_private_key, activated_at, retired_at, purge_after, private_key_deleted_at, created_at
+    SELECT ${SELECTOR_COLUMNS}
     FROM rspamd_dkim_selectors
     WHERE domain_id = $1
-    ORDER BY activated_at DESC, created_at DESC, id DESC
+    ORDER BY (state = 'staged') DESC, activated_at DESC, created_at DESC, id DESC
   `, [domainId]);
   return result.rows.map(mapSelector);
 }
 
 export async function getDkimSelector(id: number): Promise<DkimSigningSelector | null> {
   const result = await query<DkimSelectorRow>(`
-    SELECT id, domain_id, selector, public_key_txt, public_key_p, algorithm, key_bits, state,
-           private_key_enc IS NOT NULL AS has_private_key, activated_at, retired_at, purge_after, private_key_deleted_at, created_at
+    SELECT ${SELECTOR_COLUMNS}
     FROM rspamd_dkim_selectors
     WHERE id = $1
   `, [id]);
@@ -837,8 +866,7 @@ export async function getDkimSelector(id: number): Promise<DkimSigningSelector |
 
 export async function getActiveSelector(domainId: number): Promise<DkimSigningSelector | null> {
   const result = await query<DkimSelectorRow>(`
-    SELECT id, domain_id, selector, public_key_txt, public_key_p, algorithm, key_bits, state,
-           private_key_enc IS NOT NULL AS has_private_key, activated_at, retired_at, purge_after, private_key_deleted_at, created_at
+    SELECT ${SELECTOR_COLUMNS}
     FROM rspamd_dkim_selectors
     WHERE domain_id = $1 AND state = 'active'
     ORDER BY activated_at DESC, created_at DESC, id DESC
@@ -857,7 +885,19 @@ export async function listSelectorNamesByPrefix(domainId: number, prefix: string
   return result.rows.map((row) => row.selector);
 }
 
-export async function activateNewSelector(input: {
+export class DkimSelectorConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DkimSelectorConflictError';
+  }
+}
+
+/**
+ * Store a new key as `staged`. The domain's active key keeps signing until
+ * the new one is promoted (see promoteStagedSelector). A domain has at most
+ * one staged key.
+ */
+export async function insertStagedSelector(input: {
   domainId: number;
   selector: string;
   publicKeyTxt: string;
@@ -867,27 +907,12 @@ export async function activateNewSelector(input: {
   /** The PEM private key, sealed with encryptStoredSecret. */
   privateKeyEnc: string;
 }): Promise<DkimSigningSelector> {
-  const client = await getClient();
   try {
-    await client.query('BEGIN');
-
-    await client.query(`
-      UPDATE rspamd_dkim_selectors s
-      SET state = 'retired',
-          retired_at = CURRENT_TIMESTAMP,
-          purge_after = CURRENT_TIMESTAMP + make_interval(days => d.retain_old_days)
-      FROM rspamd_dkim_domains d
-      WHERE s.domain_id = d.id
-        AND s.domain_id = $1
-        AND s.state = 'active'
-    `, [input.domainId]);
-
-    const result = await client.query<DkimSelectorRow>(`
+    const result = await query<DkimSelectorRow>(`
       INSERT INTO rspamd_dkim_selectors
         (domain_id, selector, public_key_txt, public_key_p, algorithm, key_bits, state, private_key_enc, activated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, CURRENT_TIMESTAMP)
-      RETURNING id, domain_id, selector, public_key_txt, public_key_p, algorithm, key_bits, state,
-                private_key_enc IS NOT NULL AS has_private_key, activated_at, retired_at, purge_after, private_key_deleted_at, created_at
+      VALUES ($1, $2, $3, $4, $5, $6, 'staged', $7, CURRENT_TIMESTAMP)
+      RETURNING ${SELECTOR_COLUMNS}
     `, [
       input.domainId,
       input.selector,
@@ -897,7 +922,52 @@ export async function activateNewSelector(input: {
       input.keyBits,
       input.privateKeyEnc,
     ]);
+    return mapSelector(result.rows[0]);
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505') {
+      throw new DkimSelectorConflictError(
+        (error as { constraint?: string }).constraint === 'rspamd_dkim_selectors_one_staged_per_domain'
+          ? 'A new key is already staged for this domain. Promote or revoke it first.'
+          : `Selector '${input.selector}' already exists for this signing identity`
+      );
+    }
+    throw error;
+  }
+}
 
+/**
+ * Make a staged key the domain's active key and retire the one it replaces,
+ * in one transaction, so Robin's signing lookup sees one or the other. Returns
+ * null when the selector is not staged (already promoted, or revoked).
+ */
+export async function promoteStagedSelector(id: number): Promise<DkimSigningSelector | null> {
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const staged = await client.query<{ domain_id: number }>(
+      `SELECT domain_id FROM rspamd_dkim_selectors WHERE id = $1 AND state = 'staged' FOR UPDATE`,
+      [id]
+    );
+    if (!staged.rows[0]) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    await client.query(`
+      UPDATE rspamd_dkim_selectors s
+      SET state = 'retired',
+          retired_at = CURRENT_TIMESTAMP,
+          purge_after = CURRENT_TIMESTAMP + make_interval(days => d.retain_old_days)
+      FROM rspamd_dkim_domains d
+      WHERE s.domain_id = d.id
+        AND s.domain_id = $1
+        AND s.state = 'active'
+    `, [staged.rows[0].domain_id]);
+    const result = await client.query<DkimSelectorRow>(`
+      UPDATE rspamd_dkim_selectors
+      SET state = 'active', activated_at = CURRENT_TIMESTAMP
+      WHERE id = $1
+      RETURNING ${SELECTOR_COLUMNS}
+    `, [id]);
     await client.query('COMMIT');
     return mapSelector(result.rows[0]);
   } catch (error) {
@@ -908,10 +978,47 @@ export async function activateNewSelector(input: {
   }
 }
 
+/** A staged key with what promotion checks against: the domain's DNS name. */
+export interface StagedDkimSelector extends DkimSigningSelector {
+  domain: string;
+  signDomain: string;
+}
+
+export async function listStagedSelectors(): Promise<StagedDkimSelector[]> {
+  const result = await query<DkimSelectorRow & { domain: string; sign_domain: string }>(`
+    SELECT ${selectorColumns('s')},
+           d.domain, d.sign_domain
+    FROM rspamd_dkim_selectors s
+    JOIN rspamd_dkim_domains d ON d.id = s.domain_id
+    WHERE s.state = 'staged'
+    ORDER BY s.created_at ASC, s.id ASC
+  `);
+  return result.rows.map((row) => ({ ...mapSelector(row), domain: row.domain, signDomain: row.sign_domain }));
+}
+
+/** Record the outcome of a staged key's DNS and delivery checks. */
+export async function recordStagedSelectorChecks(
+  id: number,
+  checks: { dnsVerified: boolean; delivered: boolean }
+): Promise<void> {
+  await query(
+    `UPDATE rspamd_dkim_selectors
+     SET dns_verified_at = CASE WHEN $2 THEN CURRENT_TIMESTAMP ELSE NULL END,
+         delivered_at = CASE WHEN $3 THEN COALESCE(delivered_at, CURRENT_TIMESTAMP) ELSE NULL END
+     WHERE id = $1 AND state = 'staged'`,
+    [id, checks.dnsVerified, checks.delivered]
+  );
+}
+
+/**
+ * Revoke a key that is not signing. A revoked staged key never signed, so its
+ * private key is purged on the next maintenance run rather than kept.
+ */
 export async function revokeSelector(id: number): Promise<boolean> {
   const result = await query(
     `UPDATE rspamd_dkim_selectors
-     SET state = 'revoked'
+     SET purge_after = CASE WHEN state = 'staged' THEN COALESCE(purge_after, CURRENT_TIMESTAMP) ELSE purge_after END,
+         state = 'revoked'
      WHERE id = $1 AND state <> 'active'`,
     [id]
   );
@@ -934,6 +1041,14 @@ export interface DkimSigningKey {
   privateKeyEnc: string;
 }
 
+/** A key a signer must hold: active, staged, or retired and not yet purged. */
+export interface DeliveredDkimSigningKey extends DkimSigningKey {
+  /** The d= domain Robin signs with and names the key file after. */
+  signDomain: string;
+  state: 'staged' | 'active' | 'retired';
+  createdAt: Date;
+}
+
 export async function listActiveDkimSigningKeys(): Promise<DkimSigningKey[]> {
   const result = await query<{ domain: string; selector: string; private_key_enc: string }>(`
     SELECT d.domain, s.selector, s.private_key_enc
@@ -945,11 +1060,69 @@ export async function listActiveDkimSigningKeys(): Promise<DkimSigningKey[]> {
   return result.rows.map((row) => ({ domain: row.domain, selector: row.selector, privateKeyEnc: row.private_key_enc }));
 }
 
+/**
+ * Every key a signer such as Robin must have on disk: each enabled domain's
+ * active key, its staged key (so the file is in place before promotion), and
+ * retired keys until their purge time.
+ */
+export async function listDeliveredDkimSigningKeys(): Promise<DeliveredDkimSigningKey[]> {
+  const result = await query<{
+    domain: string;
+    sign_domain: string;
+    selector: string;
+    state: 'staged' | 'active' | 'retired';
+    private_key_enc: string;
+    created_at: Date;
+  }>(`
+    SELECT d.domain, d.sign_domain, s.selector, s.state, s.private_key_enc, s.created_at
+    FROM rspamd_dkim_domains d
+    JOIN rspamd_dkim_selectors s ON s.domain_id = d.id
+    WHERE d.enabled = TRUE
+      AND s.private_key_enc IS NOT NULL
+      AND (s.state IN ('active', 'staged')
+        OR (s.state = 'retired' AND (s.purge_after IS NULL OR s.purge_after > CURRENT_TIMESTAMP)))
+    ORDER BY d.domain ASC, s.selector ASC
+  `);
+  return result.rows.map((row) => ({
+    domain: row.domain,
+    signDomain: row.sign_domain,
+    selector: row.selector,
+    state: row.state,
+    privateKeyEnc: row.private_key_enc,
+    createdAt: row.created_at,
+  }));
+}
+
+/** The key Robin signs a domain's mail with: the active selector of an enabled domain. */
+export interface ActiveDkimSigningKey {
+  domain: string;
+  signDomain: string;
+  selector: string;
+  /** Null for a key kept on disk from before keys were stored here. */
+  privateKeyEnc: string | null;
+}
+
+export async function getActiveDkimSigningKeyForDomain(domain: string): Promise<ActiveDkimSigningKey | null> {
+  const result = await query<{ domain: string; sign_domain: string; selector: string; private_key_enc: string | null }>(`
+    SELECT d.domain, d.sign_domain, s.selector, s.private_key_enc
+    FROM rspamd_dkim_domains d
+    JOIN rspamd_dkim_selectors s ON s.domain_id = d.id AND s.state = 'active'
+    WHERE d.enabled = TRUE AND lower(d.domain) = lower($1)
+    ORDER BY s.activated_at DESC, s.created_at DESC, s.id DESC
+    LIMIT 1
+  `, [domain]);
+  const row = result.rows[0];
+  return row ? { domain: row.domain, signDomain: row.sign_domain, selector: row.selector, privateKeyEnc: row.private_key_enc } : null;
+}
+
 export async function listDomainsDueForRotation(): Promise<Array<DkimSigningDomain & { activeSelectorId: number | null }>> {
+  // A domain whose replacement key is already staged waits for it to be
+  // promoted rather than staging another.
   const result = await query<DkimDomainRow & { active_selector_id: number | null }>(`
     SELECT d.id, d.domain, d.sign_domain, d.enabled, d.auto_rotate_enabled, d.rotate_interval_days,
            d.retain_old_days, d.created_at, d.updated_at,
-           s.id AS active_selector_id, s.selector AS active_selector, s.activated_at AS active_selector_activated_at
+           s.id AS active_selector_id, s.selector AS active_selector, s.activated_at AS active_selector_activated_at,
+           NULL::text AS staged_selector
     FROM rspamd_dkim_domains d
     LEFT JOIN LATERAL (
       SELECT id, selector, activated_at
@@ -959,6 +1132,7 @@ export async function listDomainsDueForRotation(): Promise<Array<DkimSigningDoma
       LIMIT 1
     ) s ON TRUE
     WHERE d.enabled = TRUE
+      AND NOT EXISTS (SELECT 1 FROM rspamd_dkim_selectors st WHERE st.domain_id = d.id AND st.state = 'staged')
       AND d.auto_rotate_enabled = TRUE
       AND d.rotate_interval_days IS NOT NULL
       AND s.activated_at IS NOT NULL
@@ -973,8 +1147,7 @@ export async function listDomainsDueForRotation(): Promise<Array<DkimSigningDoma
 
 export async function listPurgeableSelectors(): Promise<DkimSigningSelector[]> {
   const result = await query<DkimSelectorRow>(`
-    SELECT id, domain_id, selector, public_key_txt, public_key_p, algorithm, key_bits, state,
-           private_key_enc IS NOT NULL AS has_private_key, activated_at, retired_at, purge_after, private_key_deleted_at, created_at
+    SELECT ${SELECTOR_COLUMNS}
     FROM rspamd_dkim_selectors
     WHERE state IN ('retired', 'revoked')
       AND purge_after IS NOT NULL

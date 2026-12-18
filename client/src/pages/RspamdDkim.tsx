@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { KeyRound, RefreshCw, RotateCw, Save, ShieldOff } from 'lucide-react';
+import { ArrowUpCircle, KeyRound, RefreshCw, RotateCw, Save, SearchCheck, ShieldOff } from 'lucide-react';
 import { ApiError, rspamdApi } from '../api/client';
 import type { RspamdDkimDomain, RspamdDkimSelector } from '../types';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
@@ -8,6 +8,7 @@ import { Input } from '../components/ui/Input';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Spinner } from '../components/ui/Spinner';
 import { appIcons } from '../constants/appIcons';
+import { useConfirm } from '../context/ConfirmContext';
 import { useServices } from '../context/ServiceContext';
 
 interface DomainEditor {
@@ -51,6 +52,7 @@ function mapDomainToEditor(domain: RspamdDkimDomain): DomainEditor {
 
 export function RspamdDkimPage() {
   const { selectedRspamdService } = useServices();
+  const confirm = useConfirm();
   const [domains, setDomains] = useState<RspamdDkimDomain[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [selectors, setSelectors] = useState<RspamdDkimSelector[]>([]);
@@ -202,10 +204,10 @@ export function RspamdDkimPage() {
     try {
       if (selected.activeSelector) {
         await rspamdApi.rotateKey(selected.id);
-        setSuccess('Generated key activated and previous key retired');
+        setSuccess(`Replacement key staged. Publish its TXT record; ${selected.activeSelector} keeps signing until the new key is promoted.`);
       } else {
         await rspamdApi.createKey(selected.id);
-        setSuccess('First DKIM key generated');
+        setSuccess('First DKIM key staged. Publish its TXT record; it starts signing once it is promoted.');
       }
       await refresh();
     } catch (err) {
@@ -226,11 +228,49 @@ export function RspamdDkimPage() {
         privateKey: importForm.privateKey,
       });
       await refresh();
-      setSuccess(selected.activeSelector ? 'Existing key imported and activated' : 'Existing key imported');
+      setSuccess('Existing key imported and staged. It starts signing once its TXT record is found and it is promoted.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to import DKIM key');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleCheck = async (selectorId: number) => {
+    setError('');
+    setSuccess('');
+    try {
+      const response = await rspamdApi.checkSelector(selectorId);
+      await refresh();
+      const promoted = response.data?.selector?.state === 'active';
+      setSuccess(promoted ? 'DNS record found and key delivered: the new key is now active' : 'Checked: the key is still waiting (see below)');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to check DKIM key');
+    }
+  };
+
+  const handlePromote = async (selector: RspamdDkimSelector) => {
+    if (!selected) return;
+    const waitingFor = [
+      selector.dnsVerifiedAt ? null : `this server has not found the TXT record at ${selector.selector}._domainkey.${selected.signDomain}`,
+      selector.delivery && !selector.delivery.delivered
+        ? `the key has not reached ${selector.delivery.pending.join(', ')}`
+        : null,
+    ].filter(Boolean);
+    const message = [
+      `Promote ${selector.selector} now? It signs ${selected.domain}'s mail from now on${selected.activeSelector ? ` and ${selected.activeSelector} is retired` : ''}.`,
+      waitingFor.length > 0 ? `Not yet confirmed: ${waitingFor.join('; ')}.` : '',
+      'If the record is not published where receivers look, they fail DKIM for this mail. If a Robin does not have the key, it sends that mail without this signature.',
+    ].filter(Boolean).join('\n\n');
+    if (!(await confirm(message))) return;
+    setError('');
+    setSuccess('');
+    try {
+      await rspamdApi.promoteSelector(selector.id);
+      await refresh();
+      setSuccess(`${selector.selector} promoted and now signing`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to promote DKIM key');
     }
   };
 
@@ -318,6 +358,9 @@ export function RspamdDkimPage() {
                     </div>
                     <div className="mt-3 text-xs text-gray-500 dark:text-gray-400">
                       Active key: <span className="font-mono">{domain.activeSelector ?? 'none yet'}</span>
+                      {domain.stagedSelector && (
+                        <> · Staged: <span className="font-mono">{domain.stagedSelector}</span></>
+                      )}
                     </div>
                   </button>
                 ))}
@@ -375,7 +418,7 @@ export function RspamdDkimPage() {
                 />
                 <ToggleCard
                   label="Auto-rotate"
-                  description="Generate a replacement key automatically after the configured interval."
+                  description="Stage a replacement key automatically after the configured interval."
                   checked={createForm.autoRotateEnabled}
                   onChange={(checked) => setCreateForm((current) => ({ ...current, autoRotateEnabled: checked }))}
                 />
@@ -449,7 +492,7 @@ export function RspamdDkimPage() {
                   />
                   <ToggleCard
                     label="Auto-rotate"
-                    description="When enabled, Robin Admin generates and activates a replacement key on schedule."
+                    description="When enabled, Robin Admin stages a replacement key on schedule; it starts signing once its TXT record is published and every signer has it."
                     checked={editForm.autoRotateEnabled}
                     onChange={(checked) => setEditForm((current) => ({ ...current, autoRotateEnabled: checked }))}
                   />
@@ -467,7 +510,7 @@ export function RspamdDkimPage() {
                 <div>
                   <h2 className="text-lg font-semibold">Key management</h2>
                   <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    Generate a new active key or import an existing private key. The active key is always the one Robin uses immediately.
+                    A new or imported key is staged: the active key keeps signing until the new key&apos;s TXT record is published and every signer has the key, then Robin Admin promotes it.
                   </p>
                 </div>
 
@@ -481,9 +524,9 @@ export function RspamdDkimPage() {
                       Next selector: <span className="font-mono">{suggestedSelector}</span>
                     </div>
                     <div className="mt-4">
-                      <Button variant="secondary" onClick={handleGenerateKey} isLoading={isSaving}>
+                      <Button variant="secondary" onClick={handleGenerateKey} isLoading={isSaving} disabled={Boolean(selected.stagedSelector)}>
                         {selected.activeSelector ? <RotateCw className="h-4 w-4" /> : <KeyRound className="h-4 w-4" />}
-                        {selected.activeSelector ? 'Generate and activate replacement key' : 'Generate first active key'}
+                        {selected.activeSelector ? 'Generate replacement key' : 'Generate first key'}
                       </Button>
                     </div>
                   </div>
@@ -511,13 +554,18 @@ export function RspamdDkimPage() {
                       </label>
                     </div>
                     <div className="mt-4">
-                      <Button variant="secondary" onClick={handleImportKey} isLoading={isSaving}>
+                      <Button variant="secondary" onClick={handleImportKey} isLoading={isSaving} disabled={Boolean(selected.stagedSelector)}>
                         <KeyRound className="h-4 w-4" />
-                        {selected.activeSelector ? 'Import and activate replacement key' : 'Import active key'}
+                        {selected.activeSelector ? 'Import replacement key' : 'Import key'}
                       </Button>
                     </div>
                   </div>
                 </div>
+                {selected.stagedSelector && (
+                  <div className="rounded-lg bg-blue-50 p-3 text-sm text-blue-800 dark:bg-blue-900/20 dark:text-blue-300">
+                    <span className="font-mono">{selected.stagedSelector}</span> is staged. Promote or revoke it before adding another key.
+                  </div>
+                )}
               </section>
 
               <section className="card space-y-4 p-6">
@@ -525,7 +573,7 @@ export function RspamdDkimPage() {
                   <div>
                     <h2 className="text-lg font-semibold">DKIM keys</h2>
                     <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                      Publish <span className="font-mono">selector._domainkey.{selected.signDomain}</span> with the TXT value shown for the active key.
+                      Publish <span className="font-mono">selector._domainkey.{selected.signDomain}</span> with the TXT value shown for each staged and active key. Robin Admin checks staged keys every few minutes and promotes one once its record is found and every signer has it.
                     </p>
                   </div>
                   <div className={`rounded-full px-3 py-1 text-xs font-medium ${
@@ -552,28 +600,71 @@ export function RspamdDkimPage() {
                               <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                                 selector.state === 'active'
                                   ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-300'
-                                  : selector.state === 'retired'
-                                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
-                                    : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                                  : selector.state === 'staged'
+                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                                    : selector.state === 'retired'
+                                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                                      : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
                               }`}>
                                 {selector.state}
                               </span>
                             </div>
                             <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                               {selector.state === 'active'
-                                ? 'Signing; the fleet agent delivers this key to Rspamd'
-                                : selector.hasPrivateKey
+                                ? 'Signing'
+                                : selector.state === 'staged'
+                                  ? 'Not signing yet: the active key signs until this one is promoted'
+                                  : selector.hasPrivateKey
                                   ? `Private key kept${selector.purgeAfter ? ` until ${new Date(selector.purgeAfter).toLocaleDateString()}` : ''}`
                                   : 'Private key purged'}
                             </div>
                           </div>
-                          {selector.state !== 'active' && (
-                            <Button variant="secondary" size="sm" onClick={() => void handleRevoke(selector.id)}>
-                              <ShieldOff className="h-4 w-4" />
-                              Revoke
-                            </Button>
-                          )}
+                          <div className="flex flex-wrap gap-2">
+                            {selector.state === 'staged' && (
+                              <>
+                                <Button variant="secondary" size="sm" onClick={() => void handleCheck(selector.id)}>
+                                  <SearchCheck className="h-4 w-4" />
+                                  Check now
+                                </Button>
+                                <Button variant="secondary" size="sm" onClick={() => void handlePromote(selector)}>
+                                  <ArrowUpCircle className="h-4 w-4" />
+                                  Promote anyway
+                                </Button>
+                              </>
+                            )}
+                            {selector.state !== 'active' && (
+                              <Button variant="secondary" size="sm" onClick={() => void handleRevoke(selector.id)}>
+                                <ShieldOff className="h-4 w-4" />
+                                Revoke
+                              </Button>
+                            )}
+                          </div>
                         </div>
+
+                        {selector.state === 'staged' && (
+                          <ul className="mt-4 space-y-1 text-sm" aria-label={`Waiting for ${selector.selector}`}>
+                            <PendingItem
+                              done={selector.dnsVerifiedAt !== null}
+                              doneText="TXT record published"
+                              waitingText={`TXT record not found yet at ${selector.selector}._domainkey.${selected.signDomain}`}
+                            />
+                            <PendingItem
+                              done={selector.delivery ? selector.delivery.delivered : selector.deliveredAt !== null}
+                              doneText={selector.delivery?.mode === 'agent'
+                                ? 'Key delivered to every Robin that signs'
+                                : 'Key available to Robin through the signing-key API'}
+                              waitingText={selector.delivery && selector.delivery.pending.length > 0
+                                ? `Key not applied yet on ${selector.delivery.pending.join(', ')}`
+                                : 'Key delivery not confirmed yet'}
+                            />
+                          </ul>
+                        )}
+
+                        {selector.state === 'active' && !selector.hasPrivateKey && (
+                          <div className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+                            Robin Admin does not hold this key&apos;s private key (an older release kept it on disk only), so it cannot deliver it. Import the key, or generate a replacement, so signers can get it.
+                          </div>
+                        )}
 
                         <div className="mt-4 grid gap-3 lg:grid-cols-2">
                           <KeyInfoBlock
@@ -586,7 +677,7 @@ export function RspamdDkimPage() {
                           />
                           <KeyInfoBlock
                             label="Activated"
-                            value={new Date(selector.activatedAt).toLocaleString()}
+                            value={selector.activatedAt ? new Date(selector.activatedAt).toLocaleString() : 'Not yet'}
                           />
                           <KeyInfoBlock
                             label="Retire or purge"
@@ -630,6 +721,14 @@ function ToggleCard({
         <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">{description}</div>
       </div>
     </label>
+  );
+}
+
+function PendingItem({ done, doneText, waitingText }: { done: boolean; doneText: string; waitingText: string }) {
+  return (
+    <li className={done ? 'text-green-700 dark:text-green-300' : 'text-amber-700 dark:text-amber-300'}>
+      {done ? `Done: ${doneText}` : `Waiting: ${waitingText}`}
+    </li>
   );
 }
 

@@ -3,8 +3,8 @@ import {
   createDkimDomain,
   getTrainingImport,
   getTrainingSample,
+  DkimSelectorConflictError,
   listDkimDomains,
-  listDkimSelectors,
   updateDkimDomain,
   toPublicRspamdSettings,
 } from '../db/queries/rspamd.js';
@@ -14,7 +14,9 @@ import { AuditActions, logAudit } from '../middleware/audit.js';
 import {
   getRspamdClassifierSummary,
   getRspamdScanHistoryDetail,
+  checkDkimSelectorNow,
   createOrRotateDkimKey,
+  DkimRequestError,
   deleteTrainingSampleAndFile,
   fuzzyRspamdScan,
   getRspamdConfigState,
@@ -23,7 +25,9 @@ import {
   learnRspamdScan,
   getTrainingCorpus,
   importDkimKey,
+  listDkimSelectorsWithDelivery,
   listRspamdConfigScopes,
+  promoteDkimSelectorAnyway,
   resetRspamdManagedFile,
   importTrainingBinary,
   replayRspamdScan,
@@ -57,6 +61,18 @@ function sendRspamdError(res: Response, error: unknown, fallback: string, status
     success: false,
     error: error instanceof Error ? error.message : fallback,
   });
+}
+
+function sendDkimError(res: Response, error: unknown, fallback: string): void {
+  if (error instanceof DkimRequestError) {
+    res.status(error.status).json({ success: false, error: error.message });
+    return;
+  }
+  if (error instanceof DkimSelectorConflictError) {
+    res.status(409).json({ success: false, error: error.message });
+    return;
+  }
+  throw error instanceof Error ? error : new Error(fallback);
 }
 
 function getServiceId(req: Request): string | undefined {
@@ -584,22 +600,28 @@ router.get('/dkim/domains/:id/selectors', async (req: Request, res: Response) =>
     res.status(400).json({ success: false, error: 'invalid domain id' });
     return;
   }
-  res.json({ success: true, data: await listDkimSelectors(id) });
+  res.json({ success: true, data: await listDkimSelectorsWithDelivery(id) });
 });
 
+// New keys are staged: the active key keeps signing until the new one's DNS
+// record is published and every signer has it.
 router.post('/dkim/domains/:id/keys', async (req: Request, res: Response) => {
   const id = Number(routeParam(req, 'id'));
   if (!Number.isFinite(id)) {
     res.status(400).json({ success: false, error: 'invalid domain id' });
     return;
   }
-  const selector = await createOrRotateDkimKey(id, 'initial');
-  await logAudit(req, AuditActions.RSPAMD_DKIM_KEY_CREATE, {
-    entityType: 'rspamd_dkim_selector',
-    entityId: String(selector.id),
-    newValues: selector as unknown as Record<string, unknown>,
-  });
-  res.json({ success: true, data: selector });
+  try {
+    const selector = await createOrRotateDkimKey(id, 'initial');
+    await logAudit(req, AuditActions.RSPAMD_DKIM_KEY_CREATE, {
+      entityType: 'rspamd_dkim_selector',
+      entityId: String(selector.id),
+      newValues: selector as unknown as Record<string, unknown>,
+    });
+    res.json({ success: true, data: selector });
+  } catch (error) {
+    sendDkimError(res, error, 'Failed to generate DKIM key');
+  }
 });
 
 router.post('/dkim/domains/:id/rotate', async (req: Request, res: Response) => {
@@ -608,13 +630,17 @@ router.post('/dkim/domains/:id/rotate', async (req: Request, res: Response) => {
     res.status(400).json({ success: false, error: 'invalid domain id' });
     return;
   }
-  const selector = await createOrRotateDkimKey(id, 'rotate');
-  await logAudit(req, AuditActions.RSPAMD_DKIM_KEY_ROTATE, {
-    entityType: 'rspamd_dkim_selector',
-    entityId: String(selector.id),
-    newValues: selector as unknown as Record<string, unknown>,
-  });
-  res.json({ success: true, data: selector });
+  try {
+    const selector = await createOrRotateDkimKey(id, 'rotate');
+    await logAudit(req, AuditActions.RSPAMD_DKIM_KEY_ROTATE, {
+      entityType: 'rspamd_dkim_selector',
+      entityId: String(selector.id),
+      newValues: selector as unknown as Record<string, unknown>,
+    });
+    res.json({ success: true, data: selector });
+  } catch (error) {
+    sendDkimError(res, error, 'Failed to rotate DKIM key');
+  }
 });
 
 router.post('/dkim/domains/:id/import', async (req: Request, res: Response) => {
@@ -643,7 +669,55 @@ router.post('/dkim/domains/:id/import', async (req: Request, res: Response) => {
     });
     res.json({ success: true, data: selector });
   } catch (error) {
+    if (error instanceof DkimRequestError || error instanceof DkimSelectorConflictError) {
+      sendDkimError(res, error, 'Failed to import DKIM key');
+      return;
+    }
     sendRspamdError(res, error, 'Failed to import DKIM key', 400);
+  }
+});
+
+router.post('/dkim/selectors/:id/check', async (req: Request, res: Response) => {
+  const id = Number(routeParam(req, 'id'));
+  if (!Number.isFinite(id)) {
+    res.status(400).json({ success: false, error: 'invalid selector id' });
+    return;
+  }
+  try {
+    res.json({ success: true, data: await checkDkimSelectorNow(id) });
+  } catch (error) {
+    sendDkimError(res, error, 'Failed to check DKIM key');
+  }
+});
+
+// "Promote anyway": for DNS this server cannot see, or a signer that gets
+// its keys another way. The caller confirms it knows the checks may not pass.
+router.post('/dkim/selectors/:id/promote', async (req: Request, res: Response) => {
+  const id = Number(routeParam(req, 'id'));
+  if (!Number.isFinite(id)) {
+    res.status(400).json({ success: false, error: 'invalid selector id' });
+    return;
+  }
+  if (req.body?.confirm !== true) {
+    res.status(400).json({ success: false, error: 'Promoting before the checks pass needs confirm: true' });
+    return;
+  }
+  try {
+    const { promoted, previous } = await promoteDkimSelectorAnyway(id);
+    await logAudit(req, AuditActions.RSPAMD_DKIM_KEY_PROMOTE, {
+      entityType: 'rspamd_dkim_selector',
+      entityId: String(promoted.id),
+      oldValues: previous ? { activeSelector: previous } : undefined,
+      newValues: {
+        selector: promoted.selector,
+        automatic: false,
+        dnsVerified: promoted.dnsVerifiedAt !== null,
+        delivered: promoted.deliveredAt !== null,
+      },
+    });
+    res.json({ success: true, data: promoted });
+  } catch (error) {
+    sendDkimError(res, error, 'Failed to promote DKIM key');
   }
 });
 

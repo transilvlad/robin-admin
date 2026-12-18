@@ -356,6 +356,48 @@ async function syncTypeListConstraint(
   logger.info('Refreshed type-list constraint', { table, constraint: name });
 }
 
+/** The states a DKIM selector moves through: staged until promoted, then active, retired or revoked. */
+export const DKIM_SELECTOR_STATES = ['staged', 'active', 'retired', 'revoked'] as const;
+
+/**
+ * A new DKIM key waits as `staged` until its DNS record is published and every
+ * signer has it. Installs from before then lack the state and the two
+ * timestamps; their selectors keep their state. The same rewrite drops the key
+ * file path the oldest installs kept in a NOT NULL column: nothing reads it,
+ * and it refuses every new key.
+ */
+async function migrateDkimSelectorsForStaging(client: PoolClient): Promise<void> {
+  await client.query(`
+    ALTER TABLE rspamd_dkim_selectors
+      ADD COLUMN IF NOT EXISTS dns_verified_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ,
+      DROP COLUMN IF EXISTS private_key_relpath
+  `);
+  // The state CHECK was written inline by CREATE TABLE, so its name comes from
+  // the release that made the table. Replace every CHECK on the state column
+  // that does not list exactly the current states.
+  const checks = await client.query<{ name: string; def: string }>(
+    `SELECT conname AS name, pg_get_constraintdef(oid) AS def
+     FROM pg_constraint
+     WHERE conrelid = 'rspamd_dkim_selectors'::regclass AND contype = 'c'
+       AND pg_get_constraintdef(oid) ~ '\\mstate\\M'`
+  );
+  const matches = (def: string) => {
+    const listed = new Set(Array.from(def.matchAll(/'([^']*)'/g), (match) => match[1]));
+    return listed.size === DKIM_SELECTOR_STATES.length && DKIM_SELECTOR_STATES.every((state) => listed.has(state));
+  };
+  if (checks.rows.length === 1 && checks.rows[0].name === 'rspamd_dkim_selectors_state_check' && matches(checks.rows[0].def)) {
+    return;
+  }
+  for (const check of checks.rows) {
+    await client.query(`ALTER TABLE rspamd_dkim_selectors DROP CONSTRAINT ${quoteIdentifier(check.name)}`);
+  }
+  await client.query(
+    `ALTER TABLE rspamd_dkim_selectors ADD CONSTRAINT rspamd_dkim_selectors_state_check CHECK (state IN (${sqlList(DKIM_SELECTOR_STATES)}))`
+  );
+  logger.info('Refreshed DKIM selector state constraint', { states: DKIM_SELECTOR_STATES });
+}
+
 /**
  * Initialize database schema.
  * Creates the Robin Admin steady-state schema if the tables do not already exist.
@@ -1441,38 +1483,31 @@ export async function initializeSchema(): Promise<void> {
         public_key_p TEXT NOT NULL,
         algorithm VARCHAR(16) NOT NULL DEFAULT 'rsa',
         key_bits INTEGER NOT NULL DEFAULT 2048,
-        state VARCHAR(16) NOT NULL CHECK (state IN ('active', 'retired', 'revoked')),
+        state VARCHAR(16) NOT NULL CONSTRAINT rspamd_dkim_selectors_state_check CHECK (state IN (${sqlList(DKIM_SELECTOR_STATES)})),
         private_key_enc TEXT,
         activated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         retired_at TIMESTAMPTZ,
         purge_after TIMESTAMPTZ,
         private_key_deleted_at TIMESTAMPTZ,
+        dns_verified_at TIMESTAMPTZ,
+        delivered_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(domain_id, selector)
       )
     `);
     // Keys moved from files on disk into the database; older installs lack the column.
     await client.query(`ALTER TABLE rspamd_dkim_selectors ADD COLUMN IF NOT EXISTS private_key_enc TEXT`);
-    // The same installs kept the key file's path in a NOT NULL column, which now
-    // refuses every new key; nothing reads it anymore.
-    await client.query(`
-      DO $$
-      BEGIN
-        IF EXISTS (
-          SELECT 1 FROM information_schema.columns
-          WHERE table_schema = current_schema()
-            AND table_name = 'rspamd_dkim_selectors'
-            AND column_name = 'private_key_relpath'
-        ) THEN
-          ALTER TABLE rspamd_dkim_selectors ALTER COLUMN private_key_relpath DROP NOT NULL;
-        END IF;
-      END $$
-    `);
+    await migrateDkimSelectorsForStaging(client);
 
     await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS rspamd_dkim_selectors_one_active_per_domain
       ON rspamd_dkim_selectors (domain_id)
       WHERE state = 'active'
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS rspamd_dkim_selectors_one_staged_per_domain
+      ON rspamd_dkim_selectors (domain_id)
+      WHERE state = 'staged'
     `);
 
     await client.query(`

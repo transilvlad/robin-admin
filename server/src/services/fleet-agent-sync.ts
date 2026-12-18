@@ -10,7 +10,12 @@ import {
   type FleetServiceSyncStatus,
   type ManagedConfigStoreEntry,
 } from '../db/queries/fleet-agent-sync.js';
-import { getFleetServiceById, getFleetServiceSoftwareVersion, type FleetService } from '../db/queries/fleet-services.js';
+import {
+  getEnabledFleetServices,
+  getFleetServiceById,
+  getFleetServiceSoftwareVersion,
+  type FleetService,
+} from '../db/queries/fleet-services.js';
 import {
   CLAMD_CONF_FILE,
   CLAMD_VALUES_FILE,
@@ -29,9 +34,15 @@ import {
   renderDovecotConfig,
 } from './dovecot.js';
 import { deepMerge, isRecord } from '../db/queries/config-layering.js';
-import { listActiveDkimSigningKeys } from '../db/queries/rspamd.js';
+import { listActiveDkimSigningKeys, listDeliveredDkimSigningKeys } from '../db/queries/rspamd.js';
 import { decryptStoredSecret } from '../db/queries/secret-crypto.js';
-import { DKIM_SIGNING_FILE, dkimKeyFileName, renderDkimDomainBlock, type DeliveredDkimKey } from './rspamd-dkim-delivery.js';
+import {
+  DKIM_SIGNING_FILE,
+  dkimKeyFileName,
+  isDeliverableKeyName,
+  renderDkimDomainBlock,
+  type DeliveredDkimKey,
+} from './rspamd-dkim-delivery.js';
 import { logger } from '../logger.js';
 import type { FleetServiceType } from './service-types.js';
 
@@ -318,6 +329,64 @@ async function withDkimSigningKeys(
   return [...next, ...keyFiles];
 }
 
+// Robin's signing settings live in its rspamd.json5 (dkimSigning).
+const ROBIN_RSPAMD_FILE = 'rspamd.json5';
+
+/** Whether a Robin service's resolved config has DKIM signing on. */
+function robinSignsDkim(files: ResolvedManagedConfigEntry[]): boolean {
+  const rspamd = files.find((file) => file.fileName === ROBIN_RSPAMD_FILE && file.payloadKind === 'json');
+  const signing = rspamd && isRecord(rspamd.payload) ? rspamd.payload.dkimSigning : undefined;
+  return isRecord(signing) && signing.enabled === true;
+}
+
+// Robin signs with the key file its keyPath names, for the d= domain and
+// selector its lookup returns. Every key it may be asked for goes out: the
+// active one, a staged one (so the file is there before it is promoted), and
+// retired ones until their purge time. A Robin without signing gets none.
+async function withRobinDkimKeys(
+  service: FleetService,
+  files: ResolvedManagedConfigEntry[]
+): Promise<ResolvedManagedConfigEntry[]> {
+  if (!robinSignsDkim(files)) return files;
+
+  const keyFiles: ResolvedManagedConfigEntry[] = [];
+  const names = new Set(files.map((file) => file.fileName));
+  // Active keys first, so a name two domains share goes to the one signing.
+  const order = { active: 0, staged: 1, retired: 2 } as const;
+  const keys = [...await listDeliveredDkimSigningKeys()].sort((left, right) => order[left.state] - order[right.state]);
+  for (const key of keys) {
+    if (!isDeliverableKeyName(key.signDomain, key.selector)) {
+      logger.warn('DKIM key not delivered to Robin: its domain or selector is not a plain file name', {
+        domain: key.domain,
+        selector: key.selector,
+      });
+      continue;
+    }
+    const fileName = dkimKeyFileName({ domain: key.signDomain.toLowerCase(), selector: key.selector });
+    if (names.has(fileName)) {
+      logger.warn('DKIM key not delivered to Robin: another domain signs with the same d= domain and selector', {
+        domain: key.domain,
+        selector: key.selector,
+      });
+      continue;
+    }
+    let pem: string;
+    try {
+      pem = decryptStoredSecret(key.privateKeyEnc);
+    } catch (error) {
+      logger.error('DKIM key could not be decrypted; it is not delivered to Robin', {
+        domain: key.domain,
+        selector: key.selector,
+        error: (error as Error).message,
+      });
+      continue;
+    }
+    names.add(fileName);
+    keyFiles.push(toResolvedFile(service, fileName, pem, 'text', 'service', Math.floor(key.createdAt.getTime() / 1000)));
+  }
+  return keyFiles.length > 0 ? [...files, ...keyFiles] : files;
+}
+
 // The config files an agent places for a service. The database types apply
 // their settings over their own protocol from robin-admin, so they have none.
 function listConfigFileEntries(serviceType: FleetServiceType, serviceId: string): Promise<ManagedConfigStoreEntry[]> {
@@ -352,7 +421,9 @@ async function loadManagedServiceSnapshot(serviceId: string): Promise<ManagedSer
       ? await withDkimSigningKeys(service, resolved)
       : service.serviceType === 'clamav'
         ? renderClamavFromValues(service, rows, resolved)
-        : resolved;
+        : service.serviceType === 'robin'
+          ? await withRobinDkimKeys(service, resolved)
+          : resolved;
 
   return {
     service,
@@ -422,4 +493,57 @@ export async function getManagedServiceConfigFile(
 
   const file = snapshot.files.find((entry) => entry.fileName === fileName);
   return file ?? null;
+}
+
+/** The agent that applies a service's config files, if one does. */
+function configAgentOf(service: FleetService): string | null {
+  return service.configAgentId ?? (service.collectionMode === 'agent' ? service.agentId : null);
+}
+
+// An agent in apply-only mode stages files under its managed root and leaves
+// the service alone: files staged there are not where Robin reads them.
+function appliedOnlyAsStaging(status: FleetServiceSyncStatus): boolean {
+  const message = status.metadataJson?.message;
+  return status.metadataJson?.stagedOnly === true
+    || (typeof message === 'string' && message.includes('reload skipped: apply-only'));
+}
+
+export interface DkimKeyDelivery {
+  /**
+   * agent: some Robin signs with keys its config agent places, and each such
+   * Robin must have the key. direct: no Robin gets keys from an agent; Robin
+   * reads the active key from Robin Admin's signing-key API, so the key is
+   * there as soon as it is stored.
+   */
+  mode: 'direct' | 'agent';
+  delivered: boolean;
+  /** Agent-managed Robin services that do not have the key yet. */
+  pending: string[];
+}
+
+/**
+ * Whether every Robin that signs with agent-delivered key files has a key:
+ * the manifest it last applied, without error and in place, is the current
+ * one and holds the key's file.
+ */
+export async function checkRobinDkimKeyDelivery(key: { signDomain: string; selector: string }): Promise<DkimKeyDelivery> {
+  const fileName = dkimKeyFileName({ domain: key.signDomain.toLowerCase(), selector: key.selector });
+  const robins = (await getEnabledFleetServices('robin')).filter((service) => configAgentOf(service) !== null);
+  const pending: string[] = [];
+  let signers = 0;
+  for (const service of robins) {
+    const snapshot = await loadManagedServiceSnapshot(service.serviceId);
+    if (!snapshot || !robinSignsDkim(snapshot.files)) continue;
+    signers += 1;
+    const manifest = await buildManagedServiceManifest(service.serviceId);
+    const status = snapshot.syncStatus;
+    const applied = manifest !== null
+      && manifest.files.some((file) => file.fileName === fileName)
+      && status !== null
+      && status.lastApplyStatus === 'succeeded'
+      && status.lastAppliedSha256 === manifest.sha256
+      && !appliedOnlyAsStaging(status);
+    if (!applied) pending.push(service.name || service.serviceId);
+  }
+  return { mode: signers > 0 ? 'agent' : 'direct', delivered: pending.length === 0, pending };
 }
