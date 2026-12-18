@@ -609,6 +609,13 @@ export async function resetClamavConfigFile(serviceId: string, key: string): Pro
 
 // Only real clamd.conf and freshclam.conf options: either daemon refuses to
 // start on an option it does not know.
+//
+// Each entry is one option on its own line. A line break or NUL in a value
+// would start another option, such as VirusEvent, which runs a command.
+function configLines(lines: string[]): string {
+  return lines.filter(Boolean).map((line) => line.replace(/[\r\n\0]+/g, ' ')).join('\n');
+}
+
 export function renderClamdConfig(config: ClamdManagedConfig): string {
   const lines = [
     config.tcpAddr ? `TCPAddr ${config.tcpAddr}` : '',
@@ -644,7 +651,7 @@ export function renderClamdConfig(config: ClamdManagedConfig): string {
     `ScanOLE2 ${config.scanOle2 ? 'yes' : 'no'}`,
     `MaxScanTime ${config.maxScanTimeMs}`,
   ];
-  return lines.filter(Boolean).join('\n');
+  return configLines(lines);
 }
 
 export function renderFreshclamConfig(config: FreshclamManagedConfig): string {
@@ -664,7 +671,7 @@ export function renderFreshclamConfig(config: FreshclamManagedConfig): string {
     config.httpProxyUsername ? `HTTPProxyUsername ${config.httpProxyUsername}` : '',
     config.httpProxyPassword ? `HTTPProxyPassword ${config.httpProxyPassword}` : '',
   ];
-  return lines.filter(Boolean).join('\n');
+  return configLines(lines);
 }
 
 export async function getClamavLiveMetrics(serviceId: string): Promise<ClamavLiveMetrics | null> {

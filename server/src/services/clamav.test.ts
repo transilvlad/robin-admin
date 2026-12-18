@@ -192,6 +192,15 @@ describe('renderClamdConfig', () => {
     expect(rendered).toMatch(/^TCPSocket 3310$/m);
   });
 
+  it('keeps each value on its own option\'s line', () => {
+    const rendered = renderClamdConfig(normalizeClamdConfig({ user: 'clamav\nVirusEvent /bin/sh -c id', logFile: '/var/log/clamd.log\r\nLogVerbose yes\0' }));
+    expect(rendered).not.toMatch(/^(VirusEvent|LogVerbose yes)/m);
+    expect(rendered).toMatch(/^User clamav VirusEvent \/bin\/sh -c id$/m);
+    const freshclam = renderFreshclamConfig(normalizeFreshclamConfig({ databaseMirror: ['db.local.clamav.net\nNotifyClamd /tmp/x'], httpProxyPassword: 'p\nass' }));
+    expect(freshclam).not.toMatch(/^NotifyClamd \/tmp\/x/m);
+    expect(freshclam).toMatch(/^HTTPProxyPassword p ass$/m);
+  });
+
   it('leaves out LogFile when no log file is set, rather than give it no value', () => {
     expect(renderClamdConfig(normalizeClamdConfig({ logFile: '' }))).not.toMatch(/^LogFile /m);
   });
