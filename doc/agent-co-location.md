@@ -184,7 +184,13 @@ config dir mounted read-only into the container fails the apply with that error.
 Apply-only mode skips the copy. For `ssh` prefixes the agent can't deliver files
 remotely: mount the service's config dir at `ROBIN_AGENT_MANAGED_ROOT` instead.
 A failed apply puts back each file as that container had it, including one its
-image ships, such as `clamd.conf`.
+image ships, such as `clamd.conf`. The agent records each container's ID: one
+recreated since, for an image upgrade say, is back on its image's config, so the
+next sync gives it the config again and reloads or restarts only it. A stopped
+container that missed `postconf` changes is not recorded, so it gets them once
+it runs. An agent upgraded from a release that kept no IDs gives every
+container its config again once. Each `docker` or `podman` call has 30 seconds,
+or two minutes for a restart.
 
 Dovecot renamed settings in 2.4 and rejects a whole include over one unknown
 setting, so the agent reports `dovecot --version` with each metrics push and

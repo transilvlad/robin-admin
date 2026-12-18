@@ -85,6 +85,10 @@ type state struct {
 	// AppliedFiles lists each service's managed files, so files dropped from
 	// its manifest can be deleted.
 	AppliedFiles map[string][]string `json:"appliedFiles,omitempty"`
+	// AppliedContainers holds the ID of each container a service's config was
+	// copied into. A container recreated since is back on its image's config,
+	// so it is given the config again.
+	AppliedContainers map[string]map[string]string `json:"appliedContainers,omitempty"`
 	// RestartBackoff holds, per service, the config whose restart failed and
 	// when to try it again, so a container is not restarted every cycle.
 	RestartBackoff map[string]restartBackoff `json:"restartBackoff,omitempty"`
@@ -217,18 +221,20 @@ func prefixArgv(prefix string, argv []string) []string {
 
 // containerInfo is the state of the container an exec prefix runs in.
 type containerInfo struct {
-	exists, running bool
+	id      string // changes when the container is recreated
+	exists  bool
+	running bool
 }
 
 // containerState reports whether the container an exec prefix runs in exists
 // and is running. A prefix reached any other way, such as over ssh, is taken
-// to be running.
+// to be running, with no ID.
 func containerState(ctx context.Context, prefix string) (containerInfo, error) {
 	cli, container := containerExecTarget(prefix)
 	if container == "" {
 		return containerInfo{exists: true, running: true}, nil
 	}
-	out, err := runContainerCommand(ctx, []string{cli, "inspect", "--type", "container", "--format", "{{.State.Running}}", container})
+	out, err := runContainerCommand(ctx, []string{cli, "inspect", "--type", "container", "--format", "{{.Id}} {{.State.Running}}", container})
 	if err != nil {
 		// A replica that is not deployed, such as one whose Compose profile is
 		// off, is skipped rather than failing everything else.
@@ -237,7 +243,8 @@ func containerState(ctx context.Context, prefix string) (containerInfo, error) {
 		}
 		return containerInfo{}, fmt.Errorf("%s inspect %s: %w: %s", cli, container, err, strings.TrimSpace(truncate(out, 200)))
 	}
-	return containerInfo{exists: true, running: strings.TrimSpace(string(out)) == "true"}, nil
+	id, running, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	return containerInfo{id: id, exists: true, running: running == "true"}, nil
 }
 
 // prefixName names an exec prefix in messages: its container, or the prefix.
@@ -714,7 +721,8 @@ type applyResult struct {
 	status      string
 	message     string
 	files       int
-	applied     []string // the managed file names now in place
+	applied     []string          // the managed file names now in place
+	containers  map[string]string // the ID of each container the files were copied into
 	// restartFailed: a container was, or would have been, restarted and did
 	// not answer, so the same config waits before it is tried again.
 	restartFailed bool
@@ -741,9 +749,6 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	if err := json.Unmarshal(menv.Data, &man); err != nil {
 		return applyResult{status: "failed", message: "manifest decode failed"}
 	}
-	if man.Sha256 != "" && s.LastApplied[svc.ServiceID] == man.Sha256 {
-		return applyResult{manifestSha: man.Sha256} // already applied
-	}
 	if b, ok := s.RestartBackoff[svc.ServiceID]; ok && b.Sha == man.Sha256 && time.Now().Before(b.Until) {
 		return applyResult{manifestSha: man.Sha256} // waits after a failed restart
 	}
@@ -762,6 +767,10 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	if slices.ContainsFunc(prefixes, isSSHPrefix) && !c.applyOnly {
 		return applyResult{manifestSha: man.Sha256, status: "failed", message: "config files cannot be delivered over ssh; run the agent on the service's host or next to its container"}
 	}
+	unchanged := man.Sha256 != "" && s.LastApplied[svc.ServiceID] == man.Sha256
+	if unchanged && (c.applyOnly || !slices.ContainsFunc(prefixes, func(p string) bool { _, container := containerExecTarget(p); return container != "" })) {
+		return applyResult{manifestSha: man.Sha256} // already applied
+	}
 
 	// A service reached with `docker exec` reads its config from the
 	// container's filesystem, not the agent's, so each file is also copied in,
@@ -771,26 +780,50 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		prefixes = prefixes[:1]
 	}
 	tx := &applyTx{}
+	// The IDs of containers that are down, kept while the config is unchanged.
+	containers := map[string]string{}
+	var recreated []string
 	for i, prefix := range prefixes {
 		target := &applyTarget{name: prefixName(prefix), running: true, execArgv: func(argv []string) []string { return prefixArgv(prefix, argv) }}
 		if cli, container := containerExecTarget(prefix); container != "" && !c.applyOnly {
 			info, err := containerState(ctx, prefix)
+			// An unchanged config waits for a container that is down: one
+			// recreated meanwhile is given it again once it runs.
 			switch {
+			case err != nil && unchanged:
+				// Applied already: a runtime that does not answer for a moment
+				// is no failed apply. It is checked again next cycle.
+				log.Printf("robin-agent: %s: %v", svc.ServiceID, err)
+				return applyResult{manifestSha: man.Sha256}
 			case err != nil:
 				return applyResult{manifestSha: man.Sha256, status: "failed", message: err.Error()}
-			case !info.exists && i == 0:
+			case !info.exists && i == 0 && !unchanged:
 				return applyResult{manifestSha: man.Sha256, status: "failed", message: "container " + container + " does not exist"}
-			case !info.running && i == 0:
+			case !info.running && i == 0 && !unchanged:
 				return applyResult{manifestSha: man.Sha256, status: "failed", message: "container " + container + " is not running"}
 			case !info.exists:
 				continue
+			case !info.running && unchanged:
+				if id, ok := s.AppliedContainers[svc.ServiceID][container]; ok {
+					containers[container] = id
+				}
+				continue
 			}
-			target.cli, target.container, target.running = cli, container, info.running
+			target.cli, target.container, target.running, target.id = cli, container, info.running, info.id
+			if s.AppliedContainers[svc.ServiceID][container] != info.id {
+				recreated = append(recreated, container)
+				target.recreated = true
+			}
 		}
 		tx.targets = append(tx.targets, target)
 	}
+	if unchanged && len(recreated) == 0 {
+		return applyResult{manifestSha: man.Sha256} // already applied
+	}
+	// An unchanged config is applied again only to the containers that lost
+	// it, so only they restart.
 	for _, t := range tx.targets {
-		t.restart = recipe.restart && t.container != "" && t.running
+		t.restart = recipe.restart && t.container != "" && t.running && (!unchanged || t.recreated)
 	}
 	copyIn := slices.ContainsFunc(tx.targets, func(t *applyTarget) bool { return t.container != "" })
 	readyDirs := map[string]bool{}
@@ -1033,8 +1066,9 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		message = fmt.Sprintf("%s written; restart %s to load them", summary, man.ServiceType)
 	}
 	var also []string
-	for _, t := range tx.targets[1:] {
+	for _, t := range tx.targets {
 		switch {
+		case t.name == prefixName(prefixes[0]):
 		case !t.running:
 			also = append(also, t.name+" (stopped)")
 		case !slices.Contains(restarted, t):
@@ -1044,7 +1078,21 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	if len(also) > 0 {
 		message += "; also in " + strings.Join(also, ", ")
 	}
-	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: message, files: written, applied: applied}
+	switch {
+	case unchanged && s.AppliedContainers[svc.ServiceID] == nil:
+		message += "; given again to " + strings.Join(recreated, ", ") + ", which this agent had no record of"
+	case unchanged:
+		message += "; " + strings.Join(recreated, ", ") + " recreated since the last apply"
+	}
+	// A stopped container that missed main.cf changes is not recorded, so it
+	// is given them once it runs.
+	missedSteps := len(postconfArgs) > 0 || len(postconfUnset) > 0
+	for _, t := range tx.targets {
+		if t.container != "" && (t.running || !missedSteps) {
+			containers[t.container] = t.id
+		}
+	}
+	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: message, files: written, applied: applied, containers: containers}
 }
 
 // restartTarget restarts a target's container and waits until ready answers
@@ -1578,6 +1626,10 @@ func syncConfig(ctx context.Context, client *http.Client, c config, s *state, se
 				s.AppliedFiles = map[string][]string{}
 			}
 			s.AppliedFiles[svc.ServiceID] = result.applied
+			if s.AppliedContainers == nil {
+				s.AppliedContainers = map[string]map[string]string{}
+			}
+			s.AppliedContainers[svc.ServiceID] = result.containers
 			if err := saveState(c.statePath, *s); err != nil {
 				log.Printf("robin-agent: warning: could not persist state: %v", err)
 			}

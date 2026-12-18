@@ -26,11 +26,25 @@ var runApplyCommand = func(ctx context.Context, argv []string) ([]byte, error) {
 	return captureProcess(ctx, argv, true)
 }
 
-// runContainerCommand runs a container CLI command (cp, inspect, exec rm) on
-// the agent's host. Tests replace it.
+// runContainerCommand runs a container CLI command (cp, inspect, exec rm,
+// restart) on the agent's host. Each gets its own time, so a container
+// runtime that hangs does not hold the apply for all of its own; a restart
+// first waits for the container to stop. Tests replace it.
 var runContainerCommand = func(ctx context.Context, argv []string) ([]byte, error) {
+	limit := containerCommandTimeout
+	if len(argv) > 1 && argv[1] == "restart" {
+		limit = containerRestartTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	return captureProcess(ctx, argv, true)
 }
+
+// Tests shorten these.
+var (
+	containerCommandTimeout = 30 * time.Second
+	containerRestartTimeout = 2 * time.Minute
+)
 
 // fileBackup is a managed file's state before an apply changed it.
 type fileBackup struct {
@@ -60,6 +74,9 @@ type applyTarget struct {
 	// running is false for a replica whose container is stopped: it takes the
 	// files and loads them when it starts, so nothing is run in it.
 	running bool
+	// recreated: the container is not the one the config was last copied into.
+	recreated bool
+	id        string // the container's ID, which changes when it is recreated
 	// restart: the container is restarted to load the config.
 	restart bool
 	// restoreFailed: a rollback could not put all of its config back.
