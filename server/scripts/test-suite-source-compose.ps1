@@ -7,6 +7,7 @@ $synthetic = @{
     DB_PASSWORD = 'fixture-database-password'
     SUITE_LOG_MOUNT = (Join-Path $root 'fixture-suite-logs')
     ROBIN_ADMIN_PUBLIC_URL = 'https://admin.example.test'
+    ROBIN_ADMIN_VERSION = '0.0.0-fixture'
     FLEET_AGENTS_BOOTSTRAP_JSON = ''
     FLEET_SERVICES_BOOTSTRAP_JSON = ''
     SUITE_AGENT_CREDENTIAL = ''
