@@ -86,12 +86,63 @@ function deliveries() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  client.query.mockImplementation((sql: string) => Promise.resolve({ rows: sql.includes('pg_try_advisory_xact_lock') ? [{ locked: true }] : [] }));
+  client.query.mockImplementation((sql: string) => Promise.resolve({ rows: sql.includes('pg_try_advisory_lock') ? [{ locked: true }]
+      : sql.includes('pg_advisory_unlock') ? [{ unlocked: true }] : [] }));
   vi.mocked(alerts.listAlertWebhooks).mockResolvedValue(webhooks);
   vi.mocked(queries.clearDisabledTelemetryAlertStates).mockResolvedValue([]);
   vi.mocked(queries.listEnabledTelemetryAlertRules).mockResolvedValue([]);
   vi.mocked(queries.listTelemetryAlertRulesByIds).mockResolvedValue([]);
   vi.mocked(queries.loadTelemetryAlertStates).mockResolvedValue([]);
+});
+
+describe('runTelemetryRuleEvaluation queries', () => {
+  it('runs before its transaction opens, so a slow store cannot leave the transaction idle', async () => {
+    vi.mocked(queries.listEnabledTelemetryAlertRules).mockResolvedValue([rule]);
+    const order: string[] = [];
+    client.query.mockImplementation((sql: string) => {
+      order.push(sql.split(' ').slice(0, 2).join(' '));
+      return Promise.resolve({ rows: sql.includes('pg_try_advisory_lock') ? [{ locked: true }]
+        : sql.includes('pg_advisory_unlock') ? [{ unlocked: true }] : [] });
+    });
+    const runQuery = vi.fn(() => {
+      order.push('query');
+      return Promise.resolve({ series: [], truncated: false });
+    });
+
+    expect(await runTelemetryRuleEvaluation(at(60), runQuery)).toBe(true);
+
+    expect(order.indexOf('query')).toBeGreaterThan(-1);
+    expect(order.indexOf('query')).toBeLessThan(order.indexOf('BEGIN'));
+    expect(order.at(-1)).toBe('SELECT pg_advisory_unlock($1)');
+    expect(client.release).toHaveBeenCalledWith();
+  });
+
+  it('leaves a rule changed while its query ran to the next evaluation', async () => {
+    vi.mocked(queries.listEnabledTelemetryAlertRules)
+      .mockResolvedValueOnce([rule])
+      .mockResolvedValueOnce([{ ...rule, threshold: 1000, updatedAt: at(30).toISOString() }]);
+    vi.mocked(queries.loadTelemetryAlertStates).mockResolvedValue([firing('cube-general')]);
+    const runQuery = vi.fn().mockResolvedValue({ series: [{ labels: { host: 'cube-general' }, value: 960 }], truncated: false });
+
+    expect(await runTelemetryRuleEvaluation(at(60), runQuery)).toBe(true);
+
+    expect(runQuery).toHaveBeenCalledTimes(1);
+    expect(queries.saveTelemetryAlertState).not.toHaveBeenCalled();
+    expect(queries.deleteTelemetryAlertState).not.toHaveBeenCalled();
+    expect(queries.recordTelemetryAlertRuleEvaluation).not.toHaveBeenCalled();
+  });
+
+  it('does not run while another evaluation holds its lock', async () => {
+    vi.mocked(queries.listEnabledTelemetryAlertRules).mockResolvedValue([rule]);
+    client.query.mockResolvedValue({ rows: [{ locked: false }] });
+    const runQuery = vi.fn();
+
+    expect(await runTelemetryRuleEvaluation(at(60), runQuery)).toBe(false);
+
+    expect(runQuery).not.toHaveBeenCalled();
+    expect(client.query).not.toHaveBeenCalledWith('BEGIN');
+    expect(client.release).toHaveBeenCalledWith();
+  });
 });
 
 describe('runTelemetryRuleEvaluation after a rule change', () => {

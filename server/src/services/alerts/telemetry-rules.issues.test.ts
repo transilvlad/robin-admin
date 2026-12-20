@@ -113,7 +113,8 @@ const webhook = {
 beforeEach(() => {
   vi.clearAllMocks();
   client.query.mockImplementation((sql: string) => Promise.resolve({
-    rows: sql.includes('pg_try_advisory_xact_lock') ? [{ locked: true }]
+    rows: sql.includes('pg_try_advisory_lock') ? [{ locked: true }]
+      : sql.includes('pg_advisory_unlock') ? [{ unlocked: true }]
       : sql.includes('clock_timestamp') ? [{ now }] : [],
     rowCount: sql.includes('UPDATE telemetry_alert_issues') ? 1 : 0,
   }));
@@ -223,7 +224,8 @@ describe('fresh evaluation before resuming notifications', () => {
     vi.mocked(ruleQueries.listEnabledTelemetryAlertRules).mockResolvedValue([rule]);
     vi.mocked(ruleQueries.loadTelemetryAlertStates).mockResolvedValue([state]);
     client.query.mockImplementation((sql: string) => Promise.resolve({
-      rows: sql.includes('pg_try_advisory_xact_lock') ? [{ locked: true }]
+      rows: sql.includes('pg_try_advisory_lock') ? [{ locked: true }]
+      : sql.includes('pg_advisory_unlock') ? [{ unlocked: true }]
         : sql.includes('resume_notification_pending') ? [{
           id: issueId, rule_id: rule.id, rule_name: rule.name, query: rule.query, comparator: rule.comparator,
           threshold: rule.threshold, for_seconds: rule.forSeconds, severity: rule.severity, series_key: key,
@@ -258,7 +260,8 @@ describe('fresh evaluation before resuming notifications', () => {
     expect(alertQueries.createAlertDelivery).not.toHaveBeenCalled();
 
     client.query.mockImplementation((sql: string) => Promise.resolve({
-      rows: sql.includes('pg_try_advisory_xact_lock') ? [{ locked: true }] : [],
+      rows: sql.includes('pg_try_advisory_lock') ? [{ locked: true }]
+      : sql.includes('pg_advisory_unlock') ? [{ unlocked: true }] : [],
       rowCount: 1,
     }));
     await runTelemetryRuleEvaluation(now, vi.fn().mockResolvedValue({

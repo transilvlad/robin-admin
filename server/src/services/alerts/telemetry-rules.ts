@@ -44,6 +44,9 @@ import { queryInstant } from '../telemetry/query.js';
 import { buildSentryAlertPayload } from './sentry.js';
 
 const EVALUATOR_LOCK_ID = 846_255_032;
+// Keeps evaluations single-flight while their queries run outside any transaction. Rule changes take
+// EVALUATOR_LOCK_ID only, so they do not wait for those queries.
+const EVALUATION_RUN_LOCK_ID = 846_255_038;
 // One rule may track at most this many series; more are reported as an error.
 export const MAX_RULE_SERIES = 500;
 // A firing series that stops being reported recovers after this long, so a
@@ -52,6 +55,7 @@ export const MAX_RULE_SERIES = 500;
 export const ABSENT_RESOLVE_SECONDS = 600;
 
 type QueryInstant = typeof queryInstant;
+type RuleQueryOutcome = { result: Awaited<ReturnType<QueryInstant>> } | { error: string };
 export type TelemetryRuleEvent = 'failure' | 'recovery' | 'dismissed';
 
 export function compareValue(value: number | null, comparator: TelemetryAlertComparator, threshold: number): boolean {
@@ -333,27 +337,68 @@ export async function updateTelemetryAlertRuleWithRecoveries(
 
 export async function runTelemetryRuleEvaluation(now = new Date(), runQuery: QueryInstant = queryInstant): Promise<boolean> {
   const client = await getClient();
+  let lockAcquired = false;
   try {
-    await client.query('BEGIN');
-    const lock = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_xact_lock($1) AS locked', [EVALUATOR_LOCK_ID]);
-    if (!lock.rows[0]?.locked) {
-      await client.query('ROLLBACK');
-      return false;
-    }
-    const deliveries = await recoverDisabledRules(client, now);
-    const confirmedIssueIds = new Set<string>();
+    // Keep evaluations single-flight without holding a transaction open during VictoriaMetrics queries:
+    // PostgreSQL ends a transaction left idle past idle_in_transaction_session_timeout.
+    const lock = await client.query<{ locked: boolean }>(
+      'SELECT pg_try_advisory_lock($1) AS locked',
+      [EVALUATION_RUN_LOCK_ID],
+    );
+    if (!lock.rows[0]?.locked) return false;
+    lockAcquired = true;
+
+    const queried = new Map<TelemetryAlertRule['id'], { rule: TelemetryAlertRule; outcome: RuleQueryOutcome }>();
     for (const rule of await listEnabledTelemetryAlertRules(client)) {
-      deliveries.push(...await evaluateRule(client, rule, now, runQuery, confirmedIssueIds));
+      queried.set(rule.id, { rule, outcome: await queryRule(rule, runQuery) });
     }
-    await enqueueDeliveries(client, deliveries);
-    await enqueuePendingIssueAttention(client, now, confirmedIssueIds);
-    await client.query('COMMIT');
+
+    await client.query('BEGIN');
+    try {
+      await client.query('SELECT pg_advisory_xact_lock($1)', [EVALUATOR_LOCK_ID]);
+      const deliveries = await recoverDisabledRules(client, now);
+      const confirmedIssueIds = new Set<string>();
+      for (const rule of await listEnabledTelemetryAlertRules(client)) {
+        const run = queried.get(rule.id);
+        // A rule added or changed while the queries ran is evaluated on the next run.
+        if (!run || run.rule.updatedAt !== rule.updatedAt) continue;
+        deliveries.push(...await evaluateRule(client, rule, now, run.outcome, confirmedIssueIds));
+      }
+      await enqueueDeliveries(client, deliveries);
+      await enqueuePendingIssueAttention(client, now, confirmedIssueIds);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    }
     return true;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
   } finally {
+    if (lockAcquired) {
+      try {
+        const unlock = await client.query<{ unlocked: boolean }>(
+          'SELECT pg_advisory_unlock($1) AS unlocked',
+          [EVALUATION_RUN_LOCK_ID],
+        );
+        if (!unlock.rows[0]?.unlocked) {
+          throw new Error('Telemetry alert evaluator lock was not held by its database connection');
+        }
+      } catch (error) {
+        client.release(true);
+        logger.error('Failed to release Telemetry alert evaluator lock; database connection was discarded', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    }
     client.release();
+  }
+}
+
+async function queryRule(rule: TelemetryAlertRule, runQuery: QueryInstant): Promise<RuleQueryOutcome> {
+  try {
+    return { result: await runQuery({ query: rule.query, maxSeries: MAX_RULE_SERIES }) };
+  } catch (error) {
+    return { error: (error as Error).message };
   }
 }
 
@@ -361,18 +406,16 @@ async function evaluateRule(
   client: PoolClient,
   rule: TelemetryAlertRule,
   now: Date,
-  runQuery: QueryInstant,
+  outcome: RuleQueryOutcome,
   confirmedIssueIds: Set<string>,
 ): Promise<PendingDelivery[]> {
-  let result: Awaited<ReturnType<QueryInstant>>;
-  try {
-    result = await runQuery({ query: rule.query, maxSeries: MAX_RULE_SERIES });
-  } catch (error) {
+  if ('error' in outcome) {
     // The store is unreachable or the query is invalid: keep every series as
     // it was rather than recovering or firing on missing data.
-    await recordTelemetryAlertRuleEvaluation(client, rule.id, (error as Error).message, now);
+    await recordTelemetryAlertRuleEvaluation(client, rule.id, outcome.error, now);
     return [];
   }
+  const { result } = outcome;
   const previousByKey = new Map((await loadTelemetryAlertStates(client, rule.id)).map((state) => [state.series_key, state]));
   const ruleUpdatedAt = new Date(rule.updatedAt);
   const deliveries: PendingDelivery[] = [];
