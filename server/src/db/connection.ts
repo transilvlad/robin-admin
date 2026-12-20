@@ -28,13 +28,18 @@ export const pool = new Pool({
   application_name: 'robin-admin',
 });
 
-pool.on('error', (err) => {
-  logger.error('Unexpected database pool error', { error: err.message });
+// pg reports a lost connection on its client, and on the pool too only while the
+// client is idle. A checked-out client with no listener would crash the process,
+// for example when PostgreSQL ends a transaction left idle past its timeout.
+pool.on('connect', (client) => {
+  logger.debug('New database connection established');
+  client.on('error', (err) => {
+    logger.error('Database connection lost', { error: err.message });
+  });
 });
 
-pool.on('connect', () => {
-  logger.debug('New database connection established');
-});
+// The pool repeats the error of an idle client, which its own listener logs.
+pool.on('error', () => {});
 
 /**
  * Execute a query with automatic connection management.
