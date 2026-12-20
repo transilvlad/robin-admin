@@ -37,6 +37,7 @@ try {
         if ($admin.image -ne 'robin-admin-server:local-source' -or !$admin.build.context) {
             throw 'Local source must not silently use the published Admin image'
         }
+        if (!$admin.networks.'suite-scan') { throw 'Admin must reach Redis and the scanners on the suite scanner network' }
         if ($admin.environment.FLEET_AGENTS_BOOTSTRAP_JSON -ne '[]') { throw 'Unexpected automatic agent enrollment' }
         $fleet = $admin.environment.FLEET_SERVICES_BOOTSTRAP_JSON | ConvertFrom-Json
         foreach ($service in $fleet) {

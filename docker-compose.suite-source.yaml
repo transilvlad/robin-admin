@@ -52,9 +52,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    # Admin reads Redis and drives ClamAV and Rspamd (scan lab, controller),
+    # which the suite keeps on its scanner network.
     networks:
       suite:
         aliases: [admin-backend]
+      suite-scan: {}
     depends_on: !override
       suite-victoriametrics: { condition: service_healthy }
 
@@ -73,6 +76,9 @@ networks:
   suite:
     external: true
     name: suite
+  suite-scan:
+    external: true
+    name: suite-scan
 
 volumes:
   suite-rspamd-store:

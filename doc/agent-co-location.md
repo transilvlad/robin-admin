@@ -232,7 +232,8 @@ docker compose -f docker-compose.yaml -f docker-compose.suite-source.yaml up -d 
 Do **not** also include `docker-compose.suite.yaml` or `docker-compose.dev.yaml`.
 The source overlay builds `robin-admin-server:local-source` and
 `robin-admin-client:local-source`, forces production mode and secure cookies,
-and uses the existing external `suite` network and suite database.
+and uses the suite's existing external `suite` and `suite-scan` networks and
+its database.
 Set `ROBIN_ADMIN_PUBLIC_URL`, `SESSION_SECRET`, `ROBIN_ADMIN_ENCRYPTION_KEY`,
 `DB_PASSWORD`, and matching Robin `ROBIN_API_AUTH` explicitly.
 Fresh fleet registrations use direct collection; no agent is automatically
