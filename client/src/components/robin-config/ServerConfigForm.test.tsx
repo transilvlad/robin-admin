@@ -34,3 +34,19 @@ describe('ServerConfigForm security records', () => {
     });
   });
 });
+
+describe('ServerConfigForm port settings', () => {
+  beforeEach(() => {
+    cleanup();
+  });
+
+  const input = (label: string) => screen.getByText(label).closest('.space-y-1')!.querySelector('input')!;
+
+  it('shows Robin\'s defaults for unset pool settings', () => {
+    render(<ServerConfigForm config={{}} onChange={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: /^SMTP Port Configuration/ }));
+
+    expect(input('Max pool size')).toHaveValue(100);
+    expect(input('Max total connections')).toHaveValue(100);
+  });
+});

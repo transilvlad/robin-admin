@@ -83,7 +83,7 @@ function PortConfigSection({
         />
         <NumberField
           label="Max pool size"
-          value={config.maximumPoolSize ?? 10}
+          value={config.maximumPoolSize ?? 100}
           onChange={(v) => update('maximumPoolSize', v)}
           help="Maximum number of threads in the pool"
           min={1}

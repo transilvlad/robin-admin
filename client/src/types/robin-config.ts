@@ -752,7 +752,7 @@ export const CONFIG_FILES: ConfigFileDefinition[] = [
 export const DEFAULT_PORT_CONFIG: PortConfig = {
   backlog: 25,
   minimumPoolSize: 1,
-  maximumPoolSize: 10,
+  maximumPoolSize: 100,
   threadKeepAliveTime: 60,
   transactionsLimit: 305,
   recipientsLimit: 100,
