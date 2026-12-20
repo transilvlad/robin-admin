@@ -249,10 +249,51 @@ function PortConfigSection({
           isOverridden={isOverridden('maxDataTimeoutSeconds')}
         />
         <NumberField
+          label="Command timeout"
+          value={config.commandTimeoutSeconds ?? 300}
+          onChange={(v) => update('commandTimeoutSeconds', v)}
+          help="Maximum time to receive one command line (0 to disable)"
+          suffix="sec"
+          min={0}
+          disabled={disabled}
+          isOverridden={isOverridden('commandTimeoutSeconds')}
+        />
+        <NumberField
+          label="Session timeout"
+          value={config.sessionTimeoutSeconds ?? 1800}
+          onChange={(v) => update('sessionTimeoutSeconds', v)}
+          help="Connection age after which no further command is read (0 to disable)"
+          suffix="sec"
+          min={0}
+          disabled={disabled}
+          isOverridden={isOverridden('sessionTimeoutSeconds')}
+        />
+        <NumberField
+          label="Stress command timeout"
+          value={config.stressCommandTimeoutSeconds ?? 10}
+          onChange={(v) => update('stressCommandTimeoutSeconds', v)}
+          help="Maximum time to receive one command or DATA line while the port is under stress (0 to disable)"
+          suffix="sec"
+          min={0}
+          disabled={disabled}
+          isOverridden={isOverridden('stressCommandTimeoutSeconds')}
+        />
+        <NumberField
+          label="Stress threshold"
+          value={config.stressThresholdPercent ?? 80}
+          onChange={(v) => update('stressThresholdPercent', v)}
+          help="Share of max total connections or max pool size at which the port is under stress (0 to disable)"
+          suffix="%"
+          min={0}
+          max={100}
+          disabled={disabled}
+          isOverridden={isOverridden('stressThresholdPercent')}
+        />
+        <NumberField
           label="Tarpit delay"
           value={config.tarpitDelayMillis ?? 1000}
           onChange={(v) => update('tarpitDelayMillis', v)}
-          help="Delay for suspicious behavior (0 to disable)"
+          help="Wait before each command over max commands/minute (0 closes the connection instead)"
           suffix="ms"
           min={0}
           disabled={disabled}

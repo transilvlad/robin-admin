@@ -24,6 +24,10 @@ export interface PortConfig {
   maxCommandsPerMinute: number;
   minDataRateBytesPerSecond: number;
   maxDataTimeoutSeconds: number;
+  commandTimeoutSeconds: number;
+  sessionTimeoutSeconds: number;
+  stressCommandTimeoutSeconds: number;
+  stressThresholdPercent: number;
   tarpitDelayMillis: number;
 }
 
@@ -767,5 +771,9 @@ export const DEFAULT_PORT_CONFIG: PortConfig = {
   maxCommandsPerMinute: 100,
   minDataRateBytesPerSecond: 10240,
   maxDataTimeoutSeconds: 300,
+  commandTimeoutSeconds: 300,
+  sessionTimeoutSeconds: 1800,
+  stressCommandTimeoutSeconds: 10,
+  stressThresholdPercent: 80,
   tarpitDelayMillis: 1000,
 };
