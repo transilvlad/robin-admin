@@ -30,7 +30,7 @@ import connectPgSimple from 'connect-pg-simple';
 import pg from 'pg';
 import helmet from 'helmet';
 import cors from 'cors';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 import { config } from './config.js';
 import { logger } from './logger.js';

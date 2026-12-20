@@ -1,5 +1,5 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import ipaddr from 'ipaddr.js';
 import { validate as isUuid } from 'uuid';
 import { getConfig } from '../db/queries/config.js';

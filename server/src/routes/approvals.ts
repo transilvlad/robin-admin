@@ -4,7 +4,7 @@
  */
 
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import ipaddr from 'ipaddr.js';
 import { validate as isUuid } from 'uuid';
 import { ApprovalError } from '../db/queries/approvals.js';

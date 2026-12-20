@@ -27,7 +27,7 @@ import { routeParam } from './params.js';
 import { invalidateFleetCapabilities } from '../services/service-capabilities.js';
 import { operationsPolicy } from '../services/operations-settings.js';
 import { parseSshGateState, sshAccessManifest, SshAccessError } from '../services/ssh-access.js';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import {
   getMonitoringProbeManifest,
   isProbeOnlyAgent,

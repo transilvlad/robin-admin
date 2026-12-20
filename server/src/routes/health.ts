@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { pool } from '../db/connection.js';
 import { logger } from '../logger.js';
 import { getHeartbeatHealth } from '../services/monitoring/heartbeat.js';

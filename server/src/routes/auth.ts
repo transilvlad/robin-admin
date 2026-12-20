@@ -21,7 +21,7 @@ import {
 } from '../db/queries/security.js';
 import { getCsrfToken, getTrustedClientIp } from '../middleware/security.js';
 import { logger } from '../logger.js';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { config } from '../config.js';
 import { createEmailToken, hashEmailToken } from '../db/queries/email.js';
 import { enqueuePasswordRecoveryEmail } from '../services/email/messages.js';

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { config } from '../config.js';
 import { query } from '../db/connection.js';
 import { sameSecret } from '../services/module-identity-protocol.js';
