@@ -262,15 +262,13 @@ export function DashboardPage() {
     );
   }
 
-  if (error) {
-    return (
+  if (!stats) {
+    return error ? (
       <div className="rounded-sm border border-red-200 bg-red-50 p-4 text-red-600 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
-        {error}
+        Dashboard data could not be loaded.
       </div>
-    );
+    ) : null;
   }
-
-  if (!stats) return null;
 
   const presentTypes = features.fleet && fleet
     ? SERVICE_TYPE_LIST.filter((meta) => (fleet.byType[meta.type]?.length ?? 0) > 0)
@@ -576,6 +574,12 @@ export function DashboardPage() {
             <strong>Warning: </strong>{' '}
             {configWarningReasons.join(' and ')} {configWarningReasons.length === 1 ? 'is' : 'are'} currently enabled.
           </p>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-600 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">
+          {error}
         </div>
       )}
 

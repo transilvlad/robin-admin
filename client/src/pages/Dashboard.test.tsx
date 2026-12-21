@@ -803,6 +803,32 @@ describe('DashboardPage', () => {
     expect(screen.queryByText(/could not be refreshed/)).not.toBeInTheDocument();
   });
 
+  it('keeps showing the dashboard when some of its data cannot be read', async () => {
+    getFleet.mockRejectedValue(new Error('Fleet unavailable'));
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/Some dashboard data could not be refreshed\./)).toBeInTheDocument();
+    expect(screen.getByText('Admins')).toBeInTheDocument();
+  });
+
+  it('says the dashboard could not be loaded when its counts cannot be read', async () => {
+    getStats.mockRejectedValue(new Error('Database unavailable'));
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Dashboard data could not be loaded.')).toBeInTheDocument();
+    expect(screen.queryByText('Admins')).not.toBeInTheDocument();
+  });
+
   it('does not render mail or reporting data for a standalone Sheriff Admin', async () => {
     Object.assign(features, {
       users: false,
