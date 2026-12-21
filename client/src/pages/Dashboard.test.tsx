@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import { DashboardPage, pairDashboardCards } from './Dashboard';
 
-const { getStats, getFleet, getPreferences, savePreferences, dismissSetupGuide, getOverview, getReporting, getMonitoringSummary, getBackendOverview, getTelemetrySources, features } = vi.hoisted(() => ({
+const { getStats, getFleet, getPreferences, savePreferences, dismissSetupGuide, getOverview, getReporting, getMonitoringSummary, getBackendOverview, getTelemetrySources, features, auth, modules } = vi.hoisted(() => ({
   getStats: vi.fn(),
   getFleet: vi.fn(),
   getPreferences: vi.fn(),
@@ -14,6 +14,8 @@ const { getStats, getFleet, getPreferences, savePreferences, dismissSetupGuide, 
   getMonitoringSummary: vi.fn(),
   getBackendOverview: vi.fn(),
   getTelemetrySources: vi.fn(),
+  auth: { admin: true },
+  modules: [] as Array<{ slug: string; installed: boolean; active: boolean; runtimeAvailable: boolean }>,
   features: {
     mailboxes: true,
     users: true,
@@ -73,7 +75,11 @@ vi.mock('../context/FeaturesContext', () => ({
 }));
 
 vi.mock('../context/ModulesContext', () => ({
-  useModules: () => ({ modules: [] }),
+  useModules: () => ({ modules }),
+}));
+
+vi.mock('../hooks/useAuth', () => ({
+  useIsAdmin: () => auth.admin,
 }));
 
 vi.mock('../components/charts', () => ({
@@ -545,6 +551,8 @@ describe('DashboardPage', () => {
     getMonitoringSummary.mockResolvedValue({ data: buildMonitoringSummary() });
     getBackendOverview.mockResolvedValue({ data: null });
     getTelemetrySources.mockResolvedValue({ data: [] });
+    auth.admin = true;
+    modules.length = 0;
     Object.assign(features, { telemetry: false });
     Object.assign(features, {
       users: true,
@@ -762,6 +770,37 @@ describe('DashboardPage', () => {
 
     expect(await screen.findByText(/Warning:/)).toBeInTheDocument();
     expect(screen.getByText(/Static test users and server development options are currently enabled\./)).toBeInTheDocument();
+  });
+
+  it('shows Sheriff counts to admins', async () => {
+    modules.push({ slug: 'robin-sheriff', installed: true, active: true, runtimeAvailable: true });
+    getBackendOverview.mockResolvedValue({ data: { moduleCount: 3, licenseCount: 7 } });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Sheriff licences')).toBeInTheDocument();
+    expect(getBackendOverview).toHaveBeenCalledWith('robin-sheriff');
+  });
+
+  it('does not ask Sheriff, which serves admins only, for the counts of an editor', async () => {
+    auth.admin = false;
+    modules.push({ slug: 'robin-sheriff', installed: true, active: true, runtimeAvailable: true });
+    getBackendOverview.mockRejectedValue(new Error('Admin role required for Sheriff management.'));
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Admins')).toBeInTheDocument();
+    expect(getBackendOverview).not.toHaveBeenCalled();
+    expect(screen.queryByText('Sheriff licences')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be refreshed/)).not.toBeInTheDocument();
   });
 
   it('does not render mail or reporting data for a standalone Sheriff Admin', async () => {

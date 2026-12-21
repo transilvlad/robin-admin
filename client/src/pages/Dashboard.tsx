@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, type CSSProperties, type ReactNode } from 'react';
+import { useIsAdmin } from '../hooks/useAuth';
 import { useRefresh } from '../hooks/useRefresh';
 import { useRefreshPreference } from '../hooks/useViewPreference';
 import { RefreshControls } from '../components/ui/RefreshControls';
@@ -203,7 +204,9 @@ export function DashboardPage() {
   const [error, setError] = useState('');
   const { features } = useFeatures();
   const { modules } = useModules();
-  const sheriffAvailable = modules.some((moduleEntry) => (
+  const isAdmin = useIsAdmin();
+  // Sheriff serves its overview to admins only, whatever Admin's own module access allows.
+  const sheriffAvailable = isAdmin && modules.some((moduleEntry) => (
     moduleEntry.slug === 'robin-sheriff'
     && moduleEntry.installed
     && moduleEntry.active
