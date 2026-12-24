@@ -93,7 +93,7 @@ object, not a per-(domain, IP) row and not a free-floating issue queue. IPs are 
 by graceful degradation: known provider → registrable domain of a forward-confirmed PTR
 → network block (/24, /48) → single address. Only the first two count as *identified*.
 
-Sources are classified into the four buckets every commercial DMARC product uses:
+Robin Admin groups sending sources into four categories.
 
 | Bucket | Meaning |
 |---|---|

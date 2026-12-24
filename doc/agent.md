@@ -1,6 +1,6 @@
 # Robin Agent
 
-<img src="robin-agent.svg" alt="Robin Agent" width="200">
+![Robin Agent — Server metrics, logs and control](splash-agent.svg)
 
 Robin Agent (`robin-agent`) connects server hosts and their services to Robin
 Admin. It collects metrics and logs, applies managed configuration, and runs

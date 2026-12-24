@@ -145,10 +145,16 @@ Set these when you build and host your own agent.
 
 ## Modules
 
-The module catalogue is hosted at `sheriff.robinmta.com`.
+Choose the settings for your [deployment method](module-protocol.md#module-setup).
+The catalogue settings apply to the Admin server. The default Compose stack
+uses Robin Suite’s central service. Review [external requests and privacy](module-protocol.md#external-requests-and-privacy)
+before enabling catalogue access.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
+| `SHERIFF_BASE_URL` | `https://sheriff.robinmta.com` | Server origin for catalogue sync, activation and renewal. The default Compose file uses the built-in origin. |
+| `SHERIFF_ROOT_PUBLIC_KEY_PEM` | none | Pinned public key for verifying catalogue and signing keys. Required for production sync. |
+| `MODULE_PROXY_SECRETS_JSON` | `{}` | JSON object mapping module identifiers to their individual proxy secrets. |
 | `MODULE_INSTALLER_URL` | `http://installer-backend:3041` | The host module installer. |
 | `MODULE_INSTALLER_SIGNING_SECRET` | none | Shared secret for requests to the installer; the same value goes into the installer's configuration. |
 | `MODULES_BOOTSTRAP_JSON` | none | Modules to register at startup, with their backend and frontend URLs. |

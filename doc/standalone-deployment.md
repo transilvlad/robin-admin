@@ -1,9 +1,8 @@
 # Standalone deployment behind a path prefix
 
-Robin Admin can run without Robin MTA, a module licensing service, or any other Robin Suite
-container. It requires only its own PostgreSQL database and persistent storage
-for that database. MTA-dependent workspaces remain visible only when enabled by
-the local configuration; requests to a disabled or unreachable Robin MTA return
+Robin Admin can run independently with its own PostgreSQL database and
+persistent storage. MTA-dependent workspaces remain visible only when enabled by
+the local configuration. Requests to a disabled or unreachable Robin MTA return
 an explicit `503` and do not prevent setup, login, administration, or module
 configuration.
 

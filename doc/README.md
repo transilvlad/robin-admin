@@ -35,6 +35,8 @@ flowchart TD
   Dashboard --> Mailboxes
   Dashboard --> Fleet
   Dashboard --> Monitoring
+  Dashboard --> Telemetry
+  Dashboard --> Logs
   Dashboard --> Reports
   Dashboard --> Modules
   Dashboard --> Administration
@@ -47,6 +49,9 @@ flowchart TD
   Fleet --> Robin
   Fleet --> Rspamd
   Fleet --> ClamAV
+  Fleet --> Cyrus["Cyrus IMAP"]
+  Fleet --> Redis
+  Fleet --> PostgreSQL
   Fleet --> Dovecot
   Fleet --> Postfix
 
@@ -64,29 +69,26 @@ flowchart TD
 1. Open Robin Admin at `https://localhost:3443`
 2. If no admin exists yet, have the server root user read the setup ID from `SETUP_ID_FILE`, then complete the setup wizard
 3. Sign in with your admin account
-4. Use the sidebar to move between Mailboxes, Fleet, Monitoring, Reports, Modules, and Administration
+4. Use the sidebar to move between Mailboxes, Fleet, Monitoring, Telemetry, Logs, Reports, Modules, and Administration
 
 ## Platform notes
 
 - Auth is **session-cookie based**, backed by PostgreSQL via `express-session`
-- Automations use **scoped API keys**, configured from Administration -> Access
-- Browser writes use CSRF tokens; report ingestion requires a scoped key or shared ingestion secret by default
-- The dashboard is **fleet-first**, not queue-first
+- Automations use **scoped API keys**, configured from Administration → Access
+- Browser writes use CSRF tokens. Report ingestion requires a scoped key or shared ingestion secret by default
+- The dashboard summarises fleet health and capacity
 - Service webhook alerts are configured under **Administration → Alerts**
-- Robin, Rspamd, ClamAV, Dovecot, Postfix, Redis, and PostgreSQL are service-specific workspaces
+- Robin MTA, Rspamd, ClamAV, Cyrus IMAP, Dovecot, Postfix, Redis, and PostgreSQL are service-specific workspaces
   nested under **Fleet**
 - Federated modules are **deployment-local** and appear in hosted navigation only when their runtime is reachable
-- `Robin Tools` is a free federated diagnostics module
-- The module licensing authority is **optional at boot**. Catalogue sync, license activation and
-  scheduled entitlement renewal contact the explicitly configured authority.
-  A failed renewal retains verified cached metadata and follows the lease/grace policy.
-- Reporting is split into **raw evidence** and **operator intelligence**; its navigation and workspaces can be hidden from **Administration -> Integrations -> Capabilities** without deleting stored reports or changing ingestion authentication
+- Robin Tools adds mail and DNS diagnostics to the sidebar. See [module setup](module-protocol.md#module-setup) for installation options and [runtime checks](module-protocol.md#runtime-checks) for troubleshooting.
+- Reporting is split into **raw evidence** and **operator intelligence**. Its navigation and workspaces can be hidden from **Administration → Integrations → Capabilities** without deleting stored reports or changing ingestion authentication
 - The repository includes both **server** and **client** Vitest suites
 - The server runs its metrics poller, alert scheduler/delivery worker, and Rspamd
   DKIM maintenance as **singleton background jobs**. If more than one server
   replica is ever run (e.g. for zero-downtime deploys), a Postgres advisory
   lock (`server/src/services/leader-lock.ts`) elects exactly one replica to
-  run them; the rest serve HTTP/API traffic only. A single replica always
+  run them. The rest serve HTTP/API traffic only. A single replica always
   acquires the lock immediately, so this has no effect on the common
   single-instance deployment.
 - Both the bundled Caddy (`caddy/Caddyfile`) and the standalone client Nginx
@@ -95,7 +97,7 @@ flowchart TD
   payloads.
 - `admin_audit_log` retention uses the same operator controls as raw-report
   retention: an **Audit log retention (days)** setting under
-  **Administration -> Security** (`0` by default, keeping entries
+  **Administration → Security** (`0` by default, keeping entries
   indefinitely) plus an on-demand cleanup action.
 - The raw DMARC tables are partitioned by month: `dmarc_reports` on
   `date_begin` and `dmarc_records` on `report_day` (the report's start date),

@@ -236,7 +236,9 @@ can run them.
 
 ## Modules endpoints
 
-Robin Admin keeps module install state and paid-module lease cache locally. The configured licensing authority is contacted for manual catalog sync, license activation, and scheduled renewal.
+Robin Admin stores installation state and any signed leases locally.
+See [external requests and privacy](module-protocol.md#external-requests-and-privacy)
+for details of catalogue sync, activation and renewal.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -244,6 +246,8 @@ Robin Admin keeps module install state and paid-module lease cache locally. The 
 | GET | `/modules/:slug` | Return one merged module view |
 | POST | `/modules/sync` | Admin-only manual catalog refresh from the configured authority |
 | POST | `/modules/:slug/activate` | Admin-only license activation against the configured authority |
+| POST | `/modules/:slug/refresh-license` | Admin-only request to validate and renew the current lease |
+| POST | `/modules/:slug/purchase-click` | Notify the catalogue service when a user follows a module licensing link. A `202` response confirms local acceptance only. |
 | POST | `/modules/:slug/install` | Install a policy-approved module version |
 | POST | `/modules/:slug/upgrade` | Upgrade a module through the host installer |
 | POST | `/modules/:slug/start` | Start an installed module |

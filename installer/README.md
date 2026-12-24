@@ -1,7 +1,6 @@
 # Robin Admin host installer
 
-The installer is a dedicated Node.js service on the Docker host. Robin Admin
-never receives the Docker socket. Module requests can submit only a version and
+This optional, privileged Node.js service runs on the Docker host. It installs locally approved module versions requested from [Robin Admin](../README.md#optional-module-services). Robin Admin never receives the Docker socket. See the [module protocol](../doc/module-protocol.md#image-delivery) for image access and delivery grants. Module requests can submit only a version and
 an explicit maintenance downtime acknowledgement.
 Admin obtains up to two repository-scoped, short-lived delivery grants from a
 stored valid lease and sends those internal credentials with the job.

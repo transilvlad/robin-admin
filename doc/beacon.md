@@ -1,6 +1,6 @@
 # Robin Beacon
 
-<img src="robin-beacon.svg" alt="Robin Beacon" width="200">
+![Robin Beacon — Sign-in approvals and alerts](splash-beacon.svg)
 
 Robin Beacon keeps a user's current public network address known to Fleet host
 security. It is separate from the server-side [Robin Agent](agent.md): it runs on each

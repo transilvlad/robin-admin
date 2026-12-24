@@ -1,66 +1,104 @@
 # Robin module protocol 1.0
 
-Robin Admin accepts only catalogs matching `contracts/catalog-v1.schema.json`.
-Production catalogs must be signed by a key certified by the catalogue authority's offline
-root. Configure the pinned PEM using the settings in [Configuration](configuration.md#modules) (literal `\n`
-separators are accepted in environment files). Unsigned catalogs, uncertified
-online keys, and unknown schema versions fail closed.
+## Module setup
 
-The catalogue contains only published and deprecated modules. Drafts
-are absent from both public catalogue endpoints. Local bootstrap configuration
-records installed runtimes, including private operator modules; it never creates
-catalogue entries. A stored license alone does not make a module appear in the
-module list. Installed runtimes remain visible when removed from the catalogue,
-and paid runtimes still require a valid lease.
+Robin Admin starts independently of the module catalogue. Enable **Modules**
+under **Administration → Integrations → Capabilities** when you want to host
+additional tools. Review the [server settings](configuration.md#modules) and
+configure a separate proxy secret for each backend that requires one.
 
-Public catalogue sync refreshes installation presentation snapshots, including
-images. For entitled paid installations, the signed activation/renewal response
-contains `data.release` with the same canonical fields as a catalogue module;
-only this authenticated response can include `status: draft`. Admin verifies the
-response signature and instance-bound lease before accepting that release. It
-updates the existing installation's release cache, never the public catalogue,
-installed version, runtime endpoints or ownership. An older public snapshot or a
-failed/malformed refresh cannot replace this cache. Bootstrap refresh preserves
-it and cannot take ownership of an installer-managed runtime.
+Choose how to manage the installation.
 
-Manual catalogue sync also renews installed paid entitlements to discover private
-updates. Automatic discovery follows license renewal; it is not a live GitHub tag
-lookup. Failed release refresh retains the last known release, so a successful
-renewal alone is not proof that the cached release is current. A valid license
-remains valid if its separately validated release metadata is malformed.
+- **Existing deployment** — register its frontend and backend in `MODULES_BOOTSTRAP_JSON`.
+  For example, the Robin Tools containers on the suite network are `suite-tools-ui`
+  and `suite-tools`. Use the owning deployment to update or remove these containers.
+- **Host installer** — configure the [installer](../installer/README.md), its
+  signing secret and a local policy allowing the specific module and version.
+  The default policy permits no installations.
+
+To discover releases, configure the catalogue signing root for production,
+open **Modules** and choose **Sync catalog**. Review the version, publisher
+and deployment requirements. If the module requires activation, enter the
+key for this installation under **License activation** and select **Activate**.
+For an installer-managed deployment, choose **Install** and check the job
+status. Confirm that the module opens from the sidebar.
+
+## External requests and privacy
+
+Robin Suite operates [Robin Sheriff](https://sheriff.robinmta.com/), the central
+catalogue and licensing service. Admin contacts it for the following operations.
+
+| Operation | Data exchanged |
+| --- | --- |
+| Catalogue sync | Admin retrieves discovery metadata, signing keys and the signed catalogue. Manual sync also requests renewal for installed licensed modules. |
+| Activation | Admin sends the module identifier, licence key, instance ID and fingerprint, public key, signed challenge, deployment hostname and Admin version when available. |
+| Renewal | Admin sends the refresh credential, instance ID, public key, signed proof and deployment hostname. A lost response can be retried. Reactivation replaces the credential. |
+| Image access | For restricted images, Admin requests short-lived registry grants for the approved release. See [image delivery](#image-delivery). |
+| Module links | If the catalogue provides a **Purchase** or **Licensing** link, clicking it also sends the module identifier to Sheriff. The link opens even if the notification fails. |
+
+Admin pins the signing root and retains the authority URL with the cached
+licence. It stays with the configured authority during an outage. Changing
+the authority requires reactivation. **Modules** shows the issuer, deployment,
+last successful validation and cached state. Use **Validate and renew license**
+to request an immediate check.
+
+## Catalogue and release metadata
+
+Robin Admin accepts catalogues matching `contracts/catalog-v1.schema.json`.
+Production signatures must come from a key certified by the offline root.
+The PEM setting accepts literal `\n` separators. Admin rejects unsigned
+catalogues, uncertified online keys and unknown schema versions.
+
+The public catalogue includes published and deprecated modules. Bootstrap
+configuration records local installations without adding catalogue entries.
+A licence alone creates no entry. Installed modules remain visible after
+catalogue removal. Licensed modules still require a valid lease.
+
+Sync updates the cached public metadata, including images. For licensed
+installations, the signed activation or renewal response can also include
+`data.release` with the same fields as a catalogue entry. Only this authenticated
+response can supply `status: draft`. Admin verifies the signature and the
+instance-bound lease before updating the installation’s release cache.
+This leaves the public catalogue, installed version, runtime endpoints and
+ownership unchanged. Bootstrap refresh preserves the cache and installer
+ownership.
+
+Admin discovers restricted updates during renewal. If a refresh fails or
+returns malformed release metadata, Admin keeps the previous release.
+An older public snapshot cannot replace it. A lease can renew successfully
+even when the release metadata is stale or rejected.
 
 Publishers are explicitly approved as `first-party` or `third-party`. Approval
-identifies ownership and support responsibility; it does not grant a publisher
+identifies ownership and support responsibility. It gives publishers no
 permission to supply Docker commands, mounts, networks, container names, host
 paths, environment values, or secrets.
 
-Catalog delivery metadata contains only repository aliases, immutable digests,
-platforms, and whether delivery is available. The host installer resolves these
-identifiers through its separately maintained approved-module policy.
+## Licence validation
 
-Free public modules use `public-ghcr`. Licensed modules use authenticated proxy delivery;
-the delivery authority maps the public alias to a publisher-owned private repository without
-revealing the upstream repository or credential.
+A signed lease binds to the installation’s fingerprint and key. It lasts
+up to 24 hours. If a transient failure prevents renewal, the cached lease
+remains usable until its signed expiry, followed by up to 72 hours of signed
+offline grace. Access ends no later than licence expiry. Admin uses signed
+times for these checks. Explicit rejection immediately disables runtime and
+delivery access.
 
-The configured base URL selects the catalogue/licensing server,
-with a pinned public key for its signing root. Admin never switches
-authorities when that server is unavailable. Cached license records retain
-their authority URL; changing it requires explicit reactivation.
+Renewal is due halfway through the lease. Failed attempts have a
+one-minute retry delay. Administrators can request immediate renewal with
+`POST /api/modules/:slug/refresh-license`. The `lastValidatedAt` field records
+the most recent successful validation.
 
-Paid leases bind to the deployment's current instance fingerprint and key,
-last at most 24 hours, and include up to 72 hours of signed offline grace,
-capped at license expiry. Access decisions use signed times, not mutable cache
-dates. Explicit refresh rejection disables runtime and delivery access
-immediately; only transient failures allow offline grace. Automatic renewal
-starts halfway through the lease, with a one-minute failure retry backoff.
-`POST /api/modules/:slug/refresh-license` performs immediate admin-only renewal.
-`lastValidatedAt` records successful validation, not failed attempts.
+The issuer displays a licence key only when issuing it. Each active instance fingerprint
+uses one seat. **Used here** compares an activation with the local fingerprint.
+Revoking an activation frees its seat. An installed draft remains usable with
+a valid lease even though the public catalogue omits it.
 
-A license key is returned once when issued. Each license has an explicit seat count; active instance fingerprints
-consume those seats. "Used here" compares an activation with the caller's
-stable fingerprint, not runtime presence. Revoking an activation frees its seat.
-An installed draft module remains usable with a valid lease even though it is
-absent from the signed public catalogue.
+## Image delivery
+
+The catalogue supplies repository aliases, immutable digests, platforms and
+delivery availability. The installer resolves these identifiers against local
+policy. Public images use `public-ghcr`. For restricted images, an authenticated
+proxy maps the alias to the publisher’s repository and keeps upstream
+credentials on the service.
 
 Installer actions are advertised only when the authenticated host capability
 endpoint is reachable, in Docker mode, and approves the module. Capability reads
@@ -74,15 +112,27 @@ version's policy until its containers are explicitly migrated. Uninstall keeps
 data volumes but removes the installed runtime entry. A hidden draft must be
 provisioned explicitly again (or published) to reinstall it after uninstall.
 
-Private image pulls recheck live license status, expiry, activation and seat
+Private image pulls recheck live licence status, expiry, activation and seat
 entitlement on token exchange and every proxied request. Grants are pull-only,
 repository-scoped and live for at most five minutes, never beyond the lease or
-license expiry at issue time. After a seat reduction, the earliest activations
+licence expiry at issue time. After a seat reduction, the earliest activations
 (creation time, then ID) retain entitlement. Already redirected CDN downloads
-cannot be recalled; revocation prevents subsequent proxy requests.
+cannot be recalled. Revocation prevents subsequent proxy requests.
 
 Module frontends execute in Robin Admin's browser origin. Only reviewed modules
 should be approved until a separately isolated third-party frontend model exists.
+
+## Runtime checks
+
+Open **Modules** to inspect a missing sidebar entry. Check that the module is
+active and its health URL is reachable from the Admin server. A healthy API
+alone cannot verify frontend loading, identity or access permissions.
+
+Admin probes the health URL with a credential-free `HEAD` request. Each attempt
+has a three-second deadline. Connection failures, timeouts and HTTP 408, 425,
+429, 502, 503 or 504 trigger one retry after 250 ms. Authentication errors,
+missing routes and redirects fail immediately. Concurrent callers share the
+probe. Admin caches success for ten seconds and failure for two.
 
 ## Administrator identity
 
@@ -211,10 +261,10 @@ The reference verifier accepts each assertion once, through a replay store:
   in the backend's schema setup. While the database cannot be reached the
   verifier throws `ReplayStoreUnavailableError`; answer it with 503, not 401.
 
-Robin QA and Robin Tools use the PostgreSQL store; Robin Sheriff, which has no
-database, uses the memory store and runs as one process. Clocks must be
-synchronized; no expiry leeway is granted. Retries need a fresh assertion;
-signatures do not provide business-operation idempotency.
+Robin Tools uses the PostgreSQL store. Use an in-memory store only for a
+single process. Synchronise clocks across services because expiry checks
+allow no leeway. Each retry requires a fresh assertion. Applications must
+handle duplicate operations separately.
 
 Signing prevents a leaked proxy secret from forging user identities. It does not
 protect against a compromised Admin signer, malicious same-origin module frontend,

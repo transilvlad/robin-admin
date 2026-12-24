@@ -1,27 +1,22 @@
-# robin-agent
+# Robin Agent
 
-For installation and operation, start with the
-[Robin Agent guide](../doc/agent.md), which links the deployment and co-location
-references. This page covers source-level configuration, behavior, and builds.
+![Robin Agent — Server metrics, logs and control](../doc/splash-agent.svg)
 
-The unified fleet agent for robin-admin. One dependency-free Go binary, deployed
-per host or container (or per combination of co-located applications). It **dials
-out** to robin-admin, so it works behind NAT/firewalls and inside containers with
-only outbound egress — robin-admin never connects into the host.
+Robin Agent connects a server or container to [Robin Admin](../README.md). It opens an outbound connection, so a host behind a firewall can report service metrics, send new log lines and receive approved commands without exposing an inbound agent port.
 
-It enrolls once (or uses a pre-provisioned credential), then heartbeats, applies
-managed config, ships metrics and new log lines, and runs allowlisted operational
-commands — all over the same outbound channel. The agent stays a **thin
-executor** — it runs commands and ships raw output, writes files robin-admin
-renders, and follows logs; robin-admin keeps all rendering and parsing.
+For example, an operator can check Cyrus IMAP sessions, look up a mailbox and inspect its quota from Fleet. Admin renders configuration for supported services and parses command output. Agent writes approved files and runs allowlisted operations with the permissions granted on that host.
+
+## Deployment
+
+Follow the [Robin Agent guide](../doc/agent.md) to register the agent, enrol it with a one-time token or provision a credential, and assign services. Run one binary per host or container, or follow the [co-location guide](../doc/agent-co-location.md) to share one agent across services. Source builds require Go 1.27.
 
 ## Configuration (environment)
 
 | Variable | Required | Description |
 |---|---|---|
-| `ROBIN_ADMIN_URL` | yes | Base URL of robin-admin, e.g. `http://admin-backend:3001` or `https://admin.example.com`. |
-| `ROBIN_AGENT_ID` | first run | Agent id from robin-admin (Add agent). |
-| `ROBIN_ENROLLMENT_TOKEN` | first run | One-time enrollment token from robin-admin. Consumed on enroll; the long-lived credential is then stored in the state file. |
+| `ROBIN_ADMIN_URL` | yes | Base URL of Robin Admin, e.g. `http://admin-backend:3001` or `https://admin.example.com`. |
+| `ROBIN_AGENT_ID` | first run | Agent ID from Robin Admin (Add agent). |
+| `ROBIN_ENROLLMENT_TOKEN` | first run | One-time enrolment token from Robin Admin. After enrolment, the long-lived credential is stored in the state file. |
 | `ROBIN_AGENT_STATE` | no | State file path (default `/var/lib/robin-agent/state.json`). Persist this to survive restarts without re-enrolling. |
 | `ROBIN_AGENT_PROBE` | no | Comma list of `type=host:port` to TCP-probe for discovery, e.g. `postfix=postfix:25,dovecot=dovecot:143,rspamd=spam-backend:11334`. |
 | `ROBIN_AGENT_MANAGED_ROOT` | no | Prefix under which rendered config files are written (default `/`). Point it at a staging dir to preview without touching real config. |
@@ -38,31 +33,31 @@ renders, and follows logs; robin-admin keeps all rendering and parsing.
 
 ## Config apply
 
-Assign services to the agent in robin-admin (**Fleet → Agents → Services**). Each cycle the
+Assign services to the agent in Robin Admin (**Fleet → Agents → Services**). Each cycle the
 agent lists its services, pulls each one's config manifest, and — when the manifest sha changes —
 fetches the rendered text files and writes them to the service's config directory (per-type:
 Dovecot `/etc/dovecot/conf.d`, Rspamd `/etc/rspamd/local.d`, Postfix `/etc/postfix`, …, under
 `ROBIN_AGENT_MANAGED_ROOT`), then validates and reloads the service and reports status back.
 Postfix has no include directive, so the agent first applies the `key = value` lines of each
-managed `.cf` file with `postconf -e`. robin-admin renders the config; the agent only writes +
+managed `.cf` file with `postconf -e`. Robin Admin renders the config; the agent only writes +
 reloads. For a service in another container (a `docker exec` exec prefix) the agent also copies
 each file into the container, creating the config directory there if it is missing.
 
-The agent reports `dovecot --version` with its Dovecot metrics, and robin-admin renders Dovecot
+The agent reports `dovecot --version` with its Dovecot metrics, and Robin Admin renders Dovecot
 config in that version's syntax (2.3 and 2.4 name some settings differently).
 
 ## Logs
 
 The agent follows each owned service's log (container console, file, newest file in a dir, or
 journald) and ships only the lines written since its previous push. The first push after start is
-the recent tail with `reset: true`, so robin-admin replaces its buffer and never double-counts
+the recent tail with `reset: true`, so Robin Admin replaces its buffer and never double-counts
 (Postfix message counters are derived from these lines).
 
 ## Commands
 
 `commands.go` holds an outbound long-poll (`GET /api/fleet/agent/commands?actions=…`) that
 advertises the actions the agent can run for the services it owns, runs each queued action, and
-posts the output to `POST /api/fleet/agent/commands/:id/result`. robin-admin sends only an action
+posts the output to `POST /api/fleet/agent/commands/:id/result`. Robin Admin sends only an action
 name and arguments; the agent maps each to a fixed command and validates queue IDs and usernames:
 
 | Action | Command |
@@ -77,21 +72,21 @@ name and arguments; the agent maps each to a fixed command and validates queue I
 
 Command-channel limits:
 
-- robin-admin stores queued commands in PostgreSQL, so API replicas that share
+- Robin Admin stores queued commands in PostgreSQL, so API replicas that share
   the same database can serve agent-backed controls and queued commands survive
-  robin-admin process restarts until they expire.
-- PostgreSQL is the durability boundary. If robin-admin cannot reach its
+  Robin Admin process restarts until they expire.
+- PostgreSQL is the durability boundary. If Robin Admin cannot reach its
   database, commands cannot be queued or completed.
 - A command is accepted only while the agent is polling and advertising that
   action.
 - Delivery is retried until the agent acknowledges receipt; the agent skips
   duplicate command ids so a resent command is not run twice.
-- If a result is lost after the agent already ran the command, robin-admin
+- If a result is lost after the agent already ran the command, Robin Admin
   expires the command at its timeout; verify service state before retrying
   non-idempotent actions.
-- robin-admin waits about 20 seconds for a result, and the agent gives each
+- Robin Admin waits about 20 seconds for a result, and the agent gives each
   local command about 15 seconds.
-- Output posted back to robin-admin is capped at 4 MiB.
+- Output posted back to Robin Admin is capped at 4 MiB.
 
 Once enrolled, the credential is cached in the state file; `ROBIN_ENROLLMENT_TOKEN`
 is no longer needed and the agent resumes automatically on restart.
@@ -144,7 +139,7 @@ The default log source is the `cyrus-imapd` journal unit or
 `ROBIN_AGENT_CYRUS_LOG_FILE=/var/log/cyrus.log` for a dedicated file; an
 explicit file override removes the shared syslog filter. A mounted log can use
 another path, such as `/logs/cyrus/cyrus.log`. Log paths are resolved on the
-agent, independently of the command exec prefix. For logs read by robin-admin
+agent, independently of the command exec prefix. For logs read by Robin Admin
 itself, the equivalent override is `CYRUS_LOG_FILE`.
 
 ## Host security collection budgets

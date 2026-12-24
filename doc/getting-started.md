@@ -115,6 +115,7 @@ flowchart LR
   - **Robin**: queue, delivery test, metrics, config, and logs
   - **Rspamd**: scan, training, DKIM keys, rules, metrics, config, and logs
   - **ClamAV**: scan, metrics, config, and logs
+  - **Cyrus IMAP** — sessions, mailbox lookup, quota, metrics and logs
   - **Dovecot**: metrics (with sessions and quota tabs), config, and logs
   - **Postfix**: queue, metrics, config, and logs
   - **Redis / PostgreSQL**: metrics, config, operational controls, and conditional logs
@@ -122,7 +123,7 @@ flowchart LR
 - **Reports**:
   - Intelligence: Overview, Sources, Domains, Explorer
   - Raw evidence: DMARC Raw, TLSRPT Raw, Forensic Raw
-- **Modules**: local module catalog, runtime status, and license activation
+- **Modules** — available modules, installation and runtime status
 - **Administration**: access, security, integrations, reporting, and activity log
 
 Sidebar collapse state is persisted in localStorage under `robin-admin.sidebar.collapsed`; group expansion state is persisted under `sidebar-expanded-groups`.
@@ -161,22 +162,21 @@ a credential — see [Authentication and security](authentication.md).
 
 ## Standalone deployment
 
-Robin Admin does not require a Robin MTA or module licensing service to start, set up,
-authenticate administrators, or manage its local configuration. Use a dedicated
-PostgreSQL database and persistent volume for Robin Admin, then set
+For an independent installation, use a dedicated PostgreSQL database and
+persistent volume for Robin Admin. Set
 `ROBIN_API_ENABLED=false` when no MTA is connected. For an installation at a
 reverse-proxy path such as `/admin`, see [Standalone deployment](standalone-deployment.md).
 
 ## Optional federated services
 
-`robin-admin` starts independently from optional federated modules.
+Enable **Modules** under **Administration → Integrations → Capabilities**
+to add tools to the sidebar. Follow [module setup](module-protocol.md#module-setup)
+to register an existing deployment or install an approved release.
 
-- Deploy `robin-tools` using its own deployment documentation to make the hosted
-  diagnostics frontend and `robin-tools-server` backend available.
-- Robin Admin shows hosted module navigation only when the module runtime is reachable.
-- The **Modules** page remains available even when a module is offline so operators can inspect status and enter a license key.
-- Hosted modules inherit Robin Admin route navigation; they do not render a second in-module tab bar when hosted.
-- Robin Admin proxies browser module API traffic to the sibling module backends; module frontends are mounted inside Shadow DOM hosts so module CSS stays isolated from Robin Admin and from other modules.
+For example, Robin Tools provides a frontend and a diagnostics API. Admin
+proxies the API requests and isolates the frontend styles in a Shadow DOM.
+If the backend goes offline, open **Modules** to inspect its status and
+[check connectivity](module-protocol.md#runtime-checks).
 
 ## Isolated Rspamd wiring
 
