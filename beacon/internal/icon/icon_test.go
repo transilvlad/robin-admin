@@ -29,3 +29,22 @@ func TestWindowsICOContainsDecodableLogoSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateShowsPortraitWithoutTile(t *testing.T) {
+	for _, state := range []string{"signed-in", "signed-out", "warning", "syncing"} {
+		_, template, err := Images(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(template))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The sky above the wing should be clear, and the wing opaque.
+		_, _, _, sky := img.At(20, 32).RGBA()
+		_, _, _, wing := img.At(36, 102).RGBA()
+		if sky != 0 || wing < 0xf000 {
+			t.Errorf("%s template has sky alpha %d, wing alpha %d", state, sky, wing)
+		}
+	}
+}

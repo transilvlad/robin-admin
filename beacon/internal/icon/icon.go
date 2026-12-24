@@ -60,9 +60,11 @@ func Images(state string) (regular, template []byte, err error) {
 	for y := 0; y < 128; y++ {
 		for x := 0; x < 128; x++ {
 			pixel := dst.NRGBAAt(x, y)
-			if pixel.R > 245 && pixel.G > 245 && pixel.B > 245 {
-				pixel.A = 0
-			}
+			// Template icons use alpha only. Fade the pale tile and white
+			// plumage away, including the edges around the portrait.
+			luma := (int(pixel.R)*30 + int(pixel.G)*59 + int(pixel.B)*11) / 100
+			coverage := min(48, max(0, 210-luma))
+			pixel.A = uint8(int(pixel.A) * coverage / 48)
 			mono.SetNRGBA(x, y, color.NRGBA{A: pixel.A})
 		}
 	}
