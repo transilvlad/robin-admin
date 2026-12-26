@@ -1,6 +1,5 @@
 import net from 'net';
 import tls, { type TLSSocket } from 'tls';
-import { once } from 'events';
 import type { ResolvedEmailRelay } from '../../db/queries/email.js';
 import type { EmailSenderProfile } from '../../types/email.js';
 
@@ -25,12 +24,18 @@ export interface SmtpSendResult {
   retryable: boolean;
 }
 
-export async function sendSmtpMail(input: SendSmtpMailInput): Promise<SmtpSendResult> {
+// One delivery, whatever the relay does: the worker handles deliveries in
+// turn, so one that never ends stops all outgoing email.
+const DELIVERY_DEADLINE_MS = 120_000;
+const MAX_REPLY_CHARS = 64 * 1024;
+
+export async function sendSmtpMail(input: SendSmtpMailInput, deadlineMs = DELIVERY_DEADLINE_MS): Promise<SmtpSendResult> {
   if (!input.relay.smtpHost || !input.relay.smtpPort) {
     return { accepted: false, error: 'SMTP host and port are required', retryable: false };
   }
 
   const client = new SmtpSession(input.relay);
+  const deadline = setTimeout(() => client.close(new Error('SMTP delivery timed out')), deadlineMs);
   try {
     await client.connect();
     await client.ehlo();
@@ -47,18 +52,22 @@ export async function sendSmtpMail(input: SendSmtpMailInput): Promise<SmtpSendRe
     await client.command('DATA', [354]);
     await client.writeData(renderMessage(input));
     const accepted = await client.readResponse([250]);
-    await client.quit();
+    // The relay has the message: a lost goodbye must not send it again.
+    await client.quit().catch(() => undefined);
     return { accepted: true, response: accepted.message, retryable: false };
   } catch (error) {
     client.close();
     const message = error instanceof Error ? error.message : 'SMTP delivery failed';
     return { accepted: false, error: message, retryable: isRetryableSmtpError(message) };
+  } finally {
+    clearTimeout(deadline);
   }
 }
 
 class SmtpSession {
   private socket: net.Socket | TLSSocket | null = null;
   private buffer = '';
+  private closeReason: Error | null = null;
 
   constructor(private readonly relay: ResolvedEmailRelay) {}
 
@@ -69,9 +78,11 @@ class SmtpSession {
     this.socket = implicitTls
       ? tls.connect({ host, port, servername: host, rejectUnauthorized: this.relay.tlsMode === 'strict' })
       : net.connect({ host, port });
+    // An error between two waits has no other listener and would end the process.
+    this.socket.on('error', () => undefined);
     this.socket.setTimeout(15000);
-    this.socket.on('timeout', () => this.socket?.destroy(new Error('SMTP connection timed out')));
-    await once(this.socket, implicitTls ? 'secureConnect' : 'connect');
+    this.socket.on('timeout', () => this.close(new Error('SMTP connection timed out')));
+    await this.waitFor(this.socket, implicitTls ? 'secureConnect' : 'connect');
     await this.readResponse([220]);
   }
 
@@ -91,7 +102,8 @@ class SmtpSession {
       servername: this.relay.smtpHost ?? undefined,
       rejectUnauthorized: this.relay.tlsMode === 'strict',
     });
-    await once(this.socket, 'secureConnect');
+    this.socket.on('error', () => undefined);
+    await this.waitFor(this.socket, 'secureConnect');
     this.buffer = '';
   }
 
@@ -125,16 +137,43 @@ class SmtpSession {
     }
   }
 
-  close(): void {
-    this.socket?.destroy();
+  close(reason?: Error): void {
+    this.closeReason ??= reason ?? null;
+    this.socket?.destroy(reason);
     this.socket = null;
+  }
+
+  /** Waits for one event, or fails when the connection ends first. */
+  private waitFor(socket: net.Socket | TLSSocket, event: 'connect' | 'secureConnect' | 'data'): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const cleanUp = () => {
+        socket.off(event, onEvent);
+        socket.off('error', onError);
+        socket.off('end', onClosed);
+        socket.off('close', onClosed);
+      };
+      const onEvent = (value: unknown) => { cleanUp(); resolve(value); };
+      const onError = (error: Error) => { cleanUp(); reject(error); };
+      const onClosed = () => onError(this.closeReason ?? new Error('SMTP connection closed by the relay'));
+      if (socket.destroyed || socket.readableEnded) {
+        onClosed();
+        return;
+      }
+      socket.on(event, onEvent);
+      socket.on('error', onError);
+      socket.on('end', onClosed);
+      socket.on('close', onClosed);
+    });
   }
 
   async readResponse(expected: number[]): Promise<SmtpResponse> {
     const lines: string[] = [];
+    let length = 0;
     while (true) {
       const line = await this.readLine();
       lines.push(line);
+      length += line.length;
+      if (length > MAX_REPLY_CHARS) throw new Error('SMTP reply is too long');
       if (/^\d{3} /.test(line)) {
         const code = Number(line.slice(0, 3));
         const message = lines.join('\n');
@@ -148,8 +187,8 @@ class SmtpSession {
 
   private async readLine(): Promise<string> {
     while (!this.buffer.includes('\n')) {
-      const socket = this.requireSocket();
-      const [chunk] = await once(socket, 'data') as [Buffer];
+      if (this.buffer.length > MAX_REPLY_CHARS) throw new Error('SMTP reply is too long');
+      const chunk = await this.waitFor(this.requireSocket(), 'data') as Buffer;
       this.buffer += chunk.toString('utf8');
     }
     const index = this.buffer.indexOf('\n');
@@ -163,7 +202,7 @@ class SmtpSession {
   }
 
   private requireSocket(): net.Socket | TLSSocket {
-    if (!this.socket) throw new Error('SMTP socket is not connected');
+    if (!this.socket) throw this.closeReason ?? new Error('SMTP socket is not connected');
     return this.socket;
   }
 }
@@ -214,5 +253,5 @@ function encodeHeader(value: string): string {
 
 function isRetryableSmtpError(message: string): boolean {
   if (/SMTP 4\d\d/.test(message)) return true;
-  return /timed out|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT/i.test(message);
+  return /timed out|connection closed|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT/i.test(message);
 }
