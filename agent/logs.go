@@ -572,6 +572,12 @@ func (s *logStateStore) retain(statePath string, keep map[string]bool) error {
 
 // writeFileAtomic syncs the temporary file before renaming it over the target.
 func writeFileAtomic(file string, data []byte) error {
+	return writeFileAtomicAs(file, data, func(string) error { return nil })
+}
+
+// writeFileAtomicAs has prepare set the temporary file's owner and mode, 0600
+// until then, before it takes the target's place.
+func writeFileAtomicAs(file string, data []byte, prepare func(temporary string) error) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
 		return err
 	}
@@ -594,6 +600,9 @@ func writeFileAtomic(file string, data []byte) error {
 		return err
 	}
 	if err := handle.Close(); err != nil {
+		return err
+	}
+	if err := prepare(temporary); err != nil {
 		return err
 	}
 	return os.Rename(temporary, file)
@@ -1487,7 +1496,7 @@ func streamLines(parent context.Context, argv []string, combined bool, visit fun
 	}
 	defer reader.Close()
 	var stderr commandOutput
-	process := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	process := newProcess(ctx, argv[0], argv[1:]...)
 	process.WaitDelay = commandWaitDelay
 	process.Stdout, process.Stderr = writer, &stderr
 	if combined {

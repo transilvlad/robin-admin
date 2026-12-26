@@ -3,7 +3,10 @@
 #
 # Downloads the CI-built binary from the GitHub release, installs it, writes a
 # systemd unit, and (on first run) enrolls with robin-admin. Re-running upgrades
-# the binary in place; the cached credential means no token is needed again.
+# the binary in place and restarts the service; the cached credential means no
+# token is needed again. Settings you do not pass keep their value in agent.env,
+# and a unit file that exists is left as it is: change it with
+# `systemctl edit robin-agent`.
 #
 # Usage (from the Fleet -> Agents page, which fills in the values):
 #   curl -fsSL https://raw.githubusercontent.com/transilvlad/robin-admin/main/agent/install.sh \
@@ -63,43 +66,47 @@ trap 'rm -rf "$tmp"' EXIT
 log "downloading ${asset} from ${base}"
 fetch "${base}/${asset}" "${tmp}/robin-agent" || die "download failed"
 
-# ── Verify checksum (best effort — hard-fail only on a real mismatch) ────────
-if fetch "${base}/SHA256SUMS.agent" "${tmp}/SHA256SUMS.agent" 2>/dev/null; then
-  want="$(awk -v f="$asset" '$2==f || $2=="*"f {print $1}' "${tmp}/SHA256SUMS.agent" | head -1)"
-  if [ -n "$want" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "${tmp}/robin-agent" | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then got="$(shasum -a 256 "${tmp}/robin-agent" | awk '{print $1}')"
-    else got=""; fi
-    if [ -n "$got" ] && [ "$got" != "$want" ]; then die "checksum mismatch for ${asset}"; fi
-    [ -n "$got" ] && log "checksum verified"
-  fi
-else
-  log "warning: no SHA256SUMS.agent available; skipping checksum verification"
-fi
+# ── Verify checksum (nothing is installed unless it matches) ─────────────────
+fetch "${base}/SHA256SUMS.agent" "${tmp}/SHA256SUMS.agent" || die "could not download SHA256SUMS.agent from ${base}; not installing an unverified binary"
+want="$(awk -v f="$asset" '$2==f || $2=="*"f {print $1}' "${tmp}/SHA256SUMS.agent" | head -1)"
+[ -n "$want" ] || die "SHA256SUMS.agent has no checksum for ${asset}"
+if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "${tmp}/robin-agent" | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then got="$(shasum -a 256 "${tmp}/robin-agent" | awk '{print $1}')"
+else die "need sha256sum or shasum to verify the download"; fi
+[ "$got" = "$want" ] || die "checksum mismatch for ${asset}"
+log "checksum verified"
 
-# ── Install binary ──────────────────────────────────────────────────────────
+# ── Install binary (renamed into place, so an interrupted copy is never run) ─
 install -d "$BIN_DIR"
-install -m 0755 "${tmp}/robin-agent" "${BIN_DIR}/robin-agent"
+install -m 0755 "${tmp}/robin-agent" "${BIN_DIR}/.robin-agent.new"
+mv -f "${BIN_DIR}/.robin-agent.new" "${BIN_DIR}/robin-agent"
 log "installed ${BIN_DIR}/robin-agent ($("${BIN_DIR}/robin-agent" -version 2>/dev/null || echo installed))"
 
-# ── Write env file (only keys that were provided) ───────────────────────────
+# ── Merge the settings that were provided into the env file ──────────────────
 install -d -m 0750 "$ENV_DIR"
-if [ -n "${ROBIN_ADMIN_URL:-}" ] || [ ! -f "$ENV_FILE" ]; then
-  umask 077
-  {
-    [ -n "${ROBIN_ADMIN_URL:-}" ] && echo "ROBIN_ADMIN_URL=${ROBIN_ADMIN_URL}"
-    [ -n "${ROBIN_AGENT_ID:-}" ] && echo "ROBIN_AGENT_ID=${ROBIN_AGENT_ID}"
-    [ -n "${ROBIN_ENROLLMENT_TOKEN:-}" ] && echo "ROBIN_ENROLLMENT_TOKEN=${ROBIN_ENROLLMENT_TOKEN}"
-    [ -n "${ROBIN_AGENT_PROBE:-}" ] && echo "ROBIN_AGENT_PROBE=${ROBIN_AGENT_PROBE}"
-    [ -n "${ROBIN_AGENT_INSECURE:-}" ] && echo "ROBIN_AGENT_INSECURE=${ROBIN_AGENT_INSECURE}"
-  } > "$ENV_FILE"
-  chmod 0600 "$ENV_FILE"
+(umask 077 && if [ -f "$ENV_FILE" ]; then cat "$ENV_FILE"; fi > "${tmp}/agent.env")
+set_env() { # key value: replaces the key's line, or adds one
+  [ -n "$2" ] || return 0
+  (umask 077 && { grep -v "^[[:space:]]*$1=" "${tmp}/agent.env" || true; printf '%s=%s\n' "$1" "$2"; } > "${tmp}/agent.env.next")
+  mv -f "${tmp}/agent.env.next" "${tmp}/agent.env"
+}
+set_env ROBIN_ADMIN_URL "${ROBIN_ADMIN_URL:-}"
+set_env ROBIN_AGENT_ID "${ROBIN_AGENT_ID:-}"
+set_env ROBIN_ENROLLMENT_TOKEN "${ROBIN_ENROLLMENT_TOKEN:-}"
+set_env ROBIN_AGENT_PROBE "${ROBIN_AGENT_PROBE:-}"
+set_env ROBIN_AGENT_INSECURE "${ROBIN_AGENT_INSECURE:-}"
+if ! cmp -s "${tmp}/agent.env" "$ENV_FILE"; then
+  install -m 0600 "${tmp}/agent.env" "${ENV_FILE}.new"
+  mv -f "${ENV_FILE}.new" "$ENV_FILE"
   log "wrote ${ENV_FILE}"
 fi
 
 # ── systemd unit (falls back to manual instructions if systemd absent) ───────
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  cat > "$UNIT_FILE" <<'UNIT'
+  if [ -f "$UNIT_FILE" ]; then
+    log "keeping ${UNIT_FILE} as it is; remove it and run this again for the current one"
+  else
+    cat > "$UNIT_FILE" <<'UNIT'
 [Unit]
 Description=robin-agent (robin-admin fleet agent)
 Documentation=https://github.com/transilvlad/robin-admin/blob/main/doc/agent-deployment.md
@@ -117,15 +124,18 @@ StateDirectory=robin-agent
 # Runs as root by default so it can write managed config and run service tools
 # (doveadm, postconf, postfix reload, ...). For an observability-only agent,
 # set User= to a dedicated low-privilege account with read access to the logs
-# and sockets it needs.
+# and sockets it needs, in a drop-in: systemctl edit robin-agent
 
 [Install]
 WantedBy=multi-user.target
 UNIT
+  fi
   systemctl daemon-reload
-  systemctl enable --now robin-agent.service
-  log "robin-agent.service enabled and started — 'systemctl status robin-agent' / 'journalctl -u robin-agent'"
+  systemctl enable robin-agent.service
+  systemctl restart robin-agent.service
+  log "robin-agent.service enabled and restarted — 'systemctl status robin-agent' / 'journalctl -u robin-agent'"
 else
-  log "systemd not detected. Run the agent manually, e.g.:"
+  log "systemd not detected. An agent that is running keeps the version it was started with: restart it."
+  log "Or run the agent manually, e.g.:"
   log "  ROBIN_ADMIN_URL=... ROBIN_AGENT_ID=... ROBIN_ENROLLMENT_TOKEN=... ${BIN_DIR}/robin-agent"
 fi

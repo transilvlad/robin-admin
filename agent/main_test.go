@@ -475,14 +475,12 @@ func TestHeartbeatGoesOnDuringALongApplyAndTheAgentStopsOnlyOnceTheApplyHas(t *t
 		stopped.Store(true)
 	}
 	var beats atomic.Int32
-	cycle := func() ([]ownedService, bool) {
-		beats.Add(1)
-		return []ownedService{{ServiceID: "cl1"}}, true
-	}
+	beat := func() { beats.Add(1) }
+	collect := func() ([]ownedService, bool) { return []ownedService{{ServiceID: "cl1"}}, true }
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runCycles(ctx, 5*time.Millisecond, applies, applyLoop, cycle)
+		runCycles(ctx, 5*time.Millisecond, applies, applyLoop, beat, collect)
 	}()
 
 	<-applying
@@ -513,6 +511,43 @@ func TestHeartbeatGoesOnDuringALongApplyAndTheAgentStopsOnlyOnceTheApplyHas(t *t
 	}
 	if !stopped.Load() {
 		t.Fatal("the agent stopped before the apply")
+	}
+}
+
+func TestHeartbeatGoesOnDuringASlowCollectionWhichNoOtherJoins(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	var beats, collections atomic.Int32
+	collect := func() ([]ownedService, bool) {
+		collections.Add(1)
+		<-release // a service that takes its whole timeout to answer
+		return nil, false
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runCycles(ctx, 5*time.Millisecond, make(chan []ownedService, 1), func() { <-ctx.Done() }, func() { beats.Add(1) }, collect)
+	}()
+	waitFor := func(what string, met func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !met(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s; %d heartbeats, %d collections", what, beats.Load(), collections.Load())
+			}
+		}
+	}
+	waitFor("heartbeats during the collection", func() bool { return beats.Load() >= 3 })
+	if got := collections.Load(); got != 1 {
+		t.Fatalf("%d collections at once; want 1", got)
+	}
+	close(release)
+	waitFor("further collection", func() bool { return collections.Load() >= 2 })
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent did not stop")
 	}
 }
 

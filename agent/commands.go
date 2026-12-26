@@ -334,7 +334,7 @@ var commandRefusedRetry = 15 * time.Minute
 // pollCommands long-polls robin-admin for queued actions until ctx ends.
 func pollCommands(ctx context.Context, c config, s state, actions *actionSet) {
 	// The server holds a poll open for ~25s, so this client outlives it.
-	client := newHTTPClient(c.insecureTLS)
+	client := newHTTPClient(c.adminURL, c.insecureTLS)
 	client.Timeout = 40 * time.Second
 	headers := map[string]string{"Authorization": "Bearer " + s.Credential, "X-Robin-Agent-Id": s.AgentID}
 	backoff := time.Second

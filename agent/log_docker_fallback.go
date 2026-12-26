@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -194,7 +193,7 @@ func streamDockerRecords(parent context.Context, argv []string, visit func(strin
 		return err
 	}
 	defer stderr.Close()
-	process := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	process := newProcess(ctx, argv[0], argv[1:]...)
 	process.WaitDelay = commandWaitDelay
 	process.Stdout, process.Stderr = stdoutWriter, stderrWriter
 	if err := process.Start(); err != nil {

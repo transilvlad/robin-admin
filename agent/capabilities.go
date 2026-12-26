@@ -88,7 +88,7 @@ func probeTool(parent context.Context, c config, serviceID, tool string) bool {
 	argv := c.execArgv(serviceID, []string{"sh", "-c", "command -v " + tool})
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	err := exec.CommandContext(ctx, argv[0], argv[1:]...).Run()
+	err := newProcess(ctx, argv[0], argv[1:]...).Run()
 	if err == nil {
 		return true
 	}

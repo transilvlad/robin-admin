@@ -16,7 +16,8 @@ in [Host security telemetry](host-security.md).
 
 - **GitHub Releases (CI-built):** every `v*` tag builds `robin-agent-<os>-<arch>`
   for linux/darwin × amd64/arm64 with a `SHA256SUMS.agent`, attached to the
-  robin-admin release (`.github/workflows/agent-release.yml`).
+  robin-admin release (`.github/workflows/agent-release.yml` builds them,
+  `release.yml` attaches them).
 - **Container image:** `ghcr.io/transilvlad/robin-admin-agent:<version>` (multi-arch).
 - **From source:** from the robin-admin checkout, run `cd agent && CGO_ENABLED=0 go build -o robin-agent .`
 
@@ -38,6 +39,15 @@ destinations, not hostnames that merely contain `localhost`.
    (cached in its state dir) and checks in. The enrollment token is single-use
    and short-lived; use **New token** if it expires before you enroll.
 
+An enrolled agent keeps its credential. It uses the ID and token (or credential)
+in its environment again when the ID is not the one it enrolled with, or when
+Robin Admin rejects its credential. It goes on with the one it has until Robin
+Admin has accepted a heartbeat with the other, and tries again at each interval;
+only a refused token waits for a restart of the agent. So after you delete and recreate an agent,
+or to move a host to another one, run the new enrollment command on the host:
+for Docker, remove the old container first and keep its state volume. The agent
+applies and reports the config of its services again.
+
 ## Deployment methods
 
 ### 1. systemd on the host (recommended for co-located mail servers)
@@ -50,14 +60,18 @@ curl -fsSL https://raw.githubusercontent.com/transilvlad/robin-admin/main/agent/
 
 The installer detects the OS/arch, downloads + checksum-verifies the release
 binary, installs `/usr/local/bin/robin-agent`, writes `/etc/robin-agent/agent.env`
-(0600), and enables a `robin-agent.service` unit. Re-running upgrades in place;
-the cached credential means no token is needed again.
+(0600), and enables a `robin-agent.service` unit. It installs nothing when it
+cannot verify the checksum. Re-running upgrades in place and restarts the
+service; the cached credential means no token is needed again. Settings you do
+not pass keep their value in `agent.env`, and an existing unit file is not
+changed.
 
 Manage it with `systemctl status robin-agent` and `journalctl -u robin-agent`.
 The unit runs as **root** by default so it can write managed config and run the
 service tools (`doveadm`, `postqueue`, `postsuper`, `postcat`, `postfix reload`, …). For an
 observability-only agent, set `User=` to a low-privilege account with read access
-to the logs/sockets it needs.
+to the logs/sockets it needs. Put such changes in a drop-in, with
+`systemctl edit robin-agent`.
 
 For a busy log source, use a systemd drop-in to keep the agent's resource use
 bounded; tune these values for the host rather than relying on binary defaults:
@@ -117,7 +131,10 @@ ROBIN_AGENT_EXEC_PREFIX=rspamd=docker exec suite-rspamd,rspamd=docker exec suite
 
 Config apply copies rendered files into every replica's container, validates
 in each before reloading any, and restores every container when one rejects the
-config. Reloads run in each running replica and report every one that fails.
+config. When it cannot put a file back, it reports the failure, and before it
+applies anything else to that service it puts that file back first; until then it
+does not report an earlier config as applied, even when you go back to that one.
+Reloads run in each running replica and report every one that fails.
 A replica whose container does not exist is skipped, so the entry can stay
 when its profile is off; a stopped one gets the files without running
 anything, and loads them when it starts. A service that reads its config only
@@ -160,14 +177,35 @@ curl -fsSL .../install.sh | sudo ROBIN_AGENT_DOWNLOAD_BASE=https://mirror.intern
 If robin-admin itself uses a self-signed certificate on an internal network, add
 `ROBIN_AGENT_INSECURE=1` (drop it once a trusted certificate is in place).
 
+### Proxies and plain HTTP
+
+The agent reaches Robin Admin through the proxy named by `HTTPS_PROXY` or
+`HTTP_PROXY`, unless `NO_PROXY` lists Robin Admin's host. Services it collects
+from are always asked directly. With an `http://` address other than localhost it logs a
+warning at start: its credential and the config it is given, passwords and
+private keys included, can be read on the network.
+
+**Upgrading:** older agents ignored these variables and always connected
+directly. On a host that sets them, check two things before you upgrade the agent:
+
+- When the proxy cannot reach Robin Admin, as with an internal name, the agent
+  goes offline. Add that host to `NO_PROXY`.
+- With an `http://` address, the credential and the config pass through the
+  proxy in clear text. Use `https://`, or add the host to `NO_PROXY`.
+
+The agent sees the variables of its own service or container, not those of your
+shell: look in `/etc/robin-agent/agent.env`, `systemctl show robin-agent -p
+Environment`, or the container's environment.
+
 ## Environment reference
 
 | Variable | Description |
 |---|---|
 | `ROBIN_ADMIN_URL` | robin-admin base URL the agent dials out to. |
-| `ROBIN_AGENT_ID` / `ROBIN_ENROLLMENT_TOKEN` | From **Fleet → Agents**; needed only for the first enrollment. |
+| `ROBIN_AGENT_ID` / `ROBIN_ENROLLMENT_TOKEN` | From **Fleet → Agents**; needed to enroll, and to [enroll again](#enrolling). |
+| `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` | Proxy used to reach Robin Admin. |
 | `ROBIN_AGENT_CREDENTIAL` | A pre-provisioned long-lived credential — skips enrollment (for automated/reproducible fleets; see [agent-co-location.md](agent-co-location.md#provisioning-enrollment-vs-a-pre-set-credential)). |
-| `ROBIN_AGENT_STATE` | Credential/state file (default `/var/lib/robin-agent/state.json`). Persist its directory to retain positions, pending batches, and the separate encryption key in `<state>.log-cursors.json.key`. Protect and back up the cursor and key together. See [source retention and recovery limits](logs.md#source-retention-and-agent-recovery). |
+| `ROBIN_AGENT_STATE` | Credential/state file (default `/var/lib/robin-agent/state.json`). Persist its directory to retain positions, pending batches, and the separate encryption key in `<state>.log-cursors.json.key`. Protect and back up the cursor and key together. The file is a secret: it holds the credential and, while a failed apply is not all rolled back, the previous config files, keys included. See [source retention and recovery limits](logs.md#source-retention-and-agent-recovery). |
 | `ROBIN_AGENT_PROBE` | Comma list of `type=host:port` to TCP-probe for discovery. |
 | `ROBIN_AGENT_MANAGED_ROOT` | Prefix for written config (default `/`; point at a staging dir to preview). |
 | `ROBIN_AGENT_APPLY_ONLY` | `1` = deliver config but skip validate+reload (staging model). |

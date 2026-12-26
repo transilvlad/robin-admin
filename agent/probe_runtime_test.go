@@ -54,7 +54,7 @@ func TestHeartbeatAdvertisesProbeProtocolAndReadsCapabilityGrant(t *testing.T) {
 		_, _ = io.WriteString(w, `{"success":true,"data":{"probeEnabled":true}}`)
 	}))
 	defer server.Close()
-	reply, err := heartbeat(newHTTPClient(false), config{adminURL: server.URL}, state{
+	reply, err := heartbeat(newHTTPClient("", false), config{adminURL: server.URL}, state{
 		AgentID: "probe-agent", Credential: "probe-credential",
 	}, nil, nil)
 	if err != nil {
@@ -132,7 +132,7 @@ func TestProbeRuntimePullsSchedulesAndUploadsWithoutPersistingManifestSecrets(t 
 	bufferPath = filepath.Join(t.TempDir(), "state.json") + ".probe-observations.json"
 	cfg := config{adminURL: adminServer.URL, statePath: strings.TrimSuffix(bufferPath, ".probe-observations.json")}
 	agentState := state{AgentID: "probe-agent", Credential: "probe-credential"}
-	probeAgent := newProbeRuntime(newHTTPClient(false), cfg, agentState, true)
+	probeAgent := newProbeRuntime(newHTTPClient("", false), cfg, agentState, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	// Wait for the runtime to stop so it cannot write its observation buffer
 	// while the temporary directory is being removed.

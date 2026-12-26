@@ -152,7 +152,7 @@ export function AgentsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   // The enrollment token is shown ONCE, right after create/rotate.
   const [enrollment, setEnrollment] = useState<{ agent: FleetAgent; token: string; expiresAt: string } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [deployMethod, setDeployMethod] = useState<DeployMethod>('docker');
   // Service assignment (which services this agent collects).
   const [managing, setManaging] = useState<FleetAgent | null>(null);
@@ -346,11 +346,12 @@ export function AgentsPage() {
 
   const copySnippet = async () => {
     try {
-      await navigator.clipboard?.writeText(installSnippet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      // The browser offers no clipboard on a page served over plain HTTP.
+      await navigator.clipboard.writeText(installSnippet);
+      setCopyState('copied');
+      setTimeout(() => setCopyState('idle'), 1500);
     } catch {
-      /* clipboard blocked; ignore */
+      setCopyState('failed');
     }
   };
 
@@ -408,7 +409,7 @@ export function AgentsPage() {
           <div className="relative mt-3">
             <pre className="overflow-x-auto rounded-sm bg-gray-900 p-4 text-xs text-gray-100">{installSnippet}</pre>
             <button onClick={() => void copySnippet()} className="absolute right-2 top-2 flex items-center gap-1 rounded-sm bg-white/10 px-2 py-1 text-xs text-white hover:bg-white/20">
-              <Copy className="h-3 w-3" /> {copied ? 'Copied' : 'Copy'}
+              <Copy className="h-3 w-3" /> {copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed; select the text' : 'Copy'}
             </button>
           </div>
           <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">

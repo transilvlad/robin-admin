@@ -24,7 +24,7 @@ RUN apk upgrade --no-cache  && apk add --no-cache ca-certificates postgresql-cli
 COPY --from=build /out/robin-agent /usr/local/bin/robin-agent
 VOLUME ["/var/lib/robin-agent"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD ["/usr/local/bin/robin-agent", "--version"]
+  CMD ["/usr/local/bin/robin-agent", "health"]
 ENTRYPOINT ["/usr/local/bin/robin-agent"]
 
 FROM base AS colocated

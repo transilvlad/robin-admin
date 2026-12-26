@@ -27,6 +27,11 @@ func postfixServer(t *testing.T, files map[string]string) *httptest.Server {
 // manifestServer serves one service's manifest of text files.
 func manifestServer(t *testing.T, serviceID, serviceType string, files map[string]string) *httptest.Server {
 	t.Helper()
+	return manifestServerWithSha(t, serviceID, serviceType, "m", files)
+}
+
+func manifestServerWithSha(t *testing.T, serviceID, serviceType, sha string, files map[string]string) *httptest.Server {
+	t.Helper()
 	base := "/api/fleet/agent/services/" + serviceID
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -35,7 +40,8 @@ func manifestServer(t *testing.T, serviceID, serviceType string, files map[strin
 			for name := range files {
 				entries = append(entries, `{"fileName":"`+name+`","payloadKind":"text"}`)
 			}
-			_, _ = w.Write([]byte(`{"success":true,"data":{"serviceId":"` + serviceID + `","serviceType":"` + serviceType + `","sha256":"m","files":[` + strings.Join(entries, ",") + `]}}`))
+			slices.Sort(entries)
+			_, _ = w.Write([]byte(`{"success":true,"data":{"serviceId":"` + serviceID + `","serviceType":"` + serviceType + `","sha256":"` + sha + `","files":[` + strings.Join(entries, ",") + `]}}`))
 			return
 		}
 		name := strings.TrimPrefix(r.URL.Path, base+"/files/")
@@ -537,6 +543,7 @@ func TestClamdPingAsksClamdOnEveryAddressItListensOnInItsContainer(t *testing.T)
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
+	allowProgram(t, "sh")
 	dir := t.TempDir()
 	log := filepath.Join(dir, "pings")
 	// clamdscan answers unless asked at 203.0.113.9, and records where it was
@@ -572,7 +579,7 @@ echo PONG`
 		}
 		run := func(argv []string) (string, error) {
 			_ = os.Remove(log)
-			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd := newProcess(context.Background(), argv[0], argv[1:]...)
 			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "PINGS="+filepath.ToSlash(log), "PROC_NET="+filepath.ToSlash(net))
 			out, err := cmd.CombinedOutput()
 			pings, _ := os.ReadFile(log)
@@ -977,6 +984,7 @@ func TestContainerCommandsAreCutOffWhenTheRuntimeHangs(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
+	allowProgram(t, "sh")
 	previous := containerCommandTimeout
 	containerCommandTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { containerCommandTimeout = previous })

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,6 +37,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -91,9 +93,26 @@ type state struct {
 	// copied into. A container recreated since is back on its image's config,
 	// so it is given the config again.
 	AppliedContainers map[string]map[string]string `json:"appliedContainers,omitempty"`
+	// FilesIn holds the ID of each container the applied files were copied
+	// into, also one that missed main.cf changes. In any other container, a
+	// file with the name of one of them came with its image.
+	FilesIn map[string]map[string]string `json:"filesIn,omitempty"`
+	// MissedPostconf holds, per service, main.cf values that containers have to
+	// be given once they run again.
+	MissedPostconf map[string][]unrestoredPostconf `json:"missedPostconf,omitempty"`
 	// RestartBackoff holds, per service, the config whose restart failed and
 	// when to try it again, so a container is not restarted every cycle.
 	RestartBackoff map[string]restartBackoff `json:"restartBackoff,omitempty"`
+	// SuccessReports keeps, per service, the report of its last successful
+	// apply, to send again when Robin Admin does not have it as the latest.
+	SuccessReports map[string]successReport `json:"successReports,omitempty"`
+	// Unrestored holds, per service, what a failed apply could not put back.
+	Unrestored map[string]*unrestored `json:"unrestored,omitempty"`
+}
+
+type successReport struct {
+	Body map[string]any `json:"body"`
+	Due  bool           `json:"due,omitempty"`
 }
 
 type restartBackoff struct {
@@ -102,20 +121,24 @@ type restartBackoff struct {
 	Until time.Time     `json:"until"`
 }
 
+func statePathFromEnv() string {
+	if path := os.Getenv("ROBIN_AGENT_STATE"); path != "" {
+		return path
+	}
+	return "/var/lib/robin-agent/state.json"
+}
+
 func loadConfig() (config, error) {
 	c := config{
 		adminURL:        strings.TrimRight(os.Getenv("ROBIN_ADMIN_URL"), "/"),
 		agentID:         os.Getenv("ROBIN_AGENT_ID"),
 		enrollmentToken: os.Getenv("ROBIN_ENROLLMENT_TOKEN"),
 		credential:      os.Getenv("ROBIN_AGENT_CREDENTIAL"),
-		statePath:       os.Getenv("ROBIN_AGENT_STATE"),
+		statePath:       statePathFromEnv(),
 		insecureTLS:     os.Getenv("ROBIN_AGENT_INSECURE") == "1" || os.Getenv("ROBIN_AGENT_INSECURE") == "true",
 	}
 	if c.adminURL == "" {
 		return c, fmt.Errorf("ROBIN_ADMIN_URL is required (e.g. http://robin-admin-server:3001)")
-	}
-	if c.statePath == "" {
-		c.statePath = "/var/lib/robin-agent/state.json"
 	}
 	// ROBIN_AGENT_PROBE: comma-separated type=host:port entries, e.g.
 	// "postfix=postfix:25,dovecot=dovecot:143,rspamd=spam-backend:11334".
@@ -378,12 +401,31 @@ func redisInfo(addr string) (string, error) {
 	return string(buf), nil
 }
 
-func newHTTPClient(insecure bool) *http.Client {
-	transport := &http.Transport{}
+// newHTTPClient honors HTTP_PROXY, HTTPS_PROXY and NO_PROXY for Robin Admin
+// only: the same client also asks services on the local network for metrics.
+func newHTTPClient(adminURL string, insecure bool) *http.Client {
+	admin, _ := url.Parse(adminURL)
+	transport := &http.Transport{Proxy: func(req *http.Request) (*url.URL, error) {
+		if admin == nil || req.URL.Host != admin.Host {
+			return nil, nil
+		}
+		return http.ProxyFromEnvironment(req)
+	}}
 	if insecure {
 		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // dev/self-signed suites
 	}
 	return &http.Client{Timeout: 15 * time.Second, Transport: transport}
+}
+
+// sendsInClear reports whether what the agent exchanges with Robin Admin
+// leaves this host unencrypted.
+func sendsInClear(adminURL string) bool {
+	admin, err := url.Parse(adminURL)
+	if err != nil || admin.Scheme != "http" {
+		return false
+	}
+	ip := net.ParseIP(admin.Hostname())
+	return admin.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback())
 }
 
 func loadState(path string) (state, bool) {
@@ -399,14 +441,11 @@ func loadState(path string) (state, bool) {
 }
 
 func saveState(path string, s state) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	return writeFileAtomic(path, data)
 }
 
 func hostname() string {
@@ -467,6 +506,10 @@ type apiEnvelope struct {
 	Data    json.RawMessage `json:"data"`
 }
 
+// errEnrollmentRefused marks an enrollment Robin Admin answered with a no: the
+// same token gets the same answer.
+var errEnrollmentRefused = errors.New("enrollment refused")
+
 func enroll(client *http.Client, c config) (state, error) {
 	if c.agentID == "" || c.enrollmentToken == "" {
 		return state{}, fmt.Errorf("no stored credential and no ROBIN_AGENT_ID/ROBIN_ENROLLMENT_TOKEN to enroll with — create an agent in robin-admin and set them")
@@ -485,6 +528,9 @@ func enroll(client *http.Client, c config) (state, error) {
 	if err != nil {
 		return state{}, err
 	}
+	if code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests {
+		return state{}, fmt.Errorf("%w (HTTP %d): the token is used, expired or for another agent", errEnrollmentRefused, code)
+	}
 	if code < 200 || code >= 300 || !env.Success {
 		return state{}, fmt.Errorf("enroll failed (HTTP %d): %s", code, env.Error)
 	}
@@ -501,10 +547,93 @@ func enroll(client *http.Client, c config) (state, error) {
 	return state{AgentID: data.AgentID, Credential: data.Credential}, nil
 }
 
+// identityFinder looks for the identity the environment names, for an agent
+// that has one already: with the credential given for it, or by enrolling with
+// the token.
+type identityFinder struct {
+	client *http.Client
+	c      config
+	// refused: Robin Admin answered the token with a no, so it is not sent
+	// again until the agent restarts.
+	refused bool
+	problem string // the last one logged
+}
+
+// find returns another identity for the agent to go on as, once Robin Admin
+// has accepted a heartbeat from it. Until then the agent keeps the one it has:
+// one rejection may be Robin Admin's fault, not the credential's. It looks only
+// when the current credential was rejected, or is another agent's than the one
+// the environment names.
+func (f *identityFinder) find(current state, gate *sshGate, rejected bool) (state, bool) {
+	if f.c.agentID == "" || (f.c.credential == "" && f.c.enrollmentToken == "") || (!rejected && f.c.agentID == current.AgentID) {
+		return state{}, false
+	}
+	next, err := f.accepted(current, gate)
+	if err != nil {
+		if problem := err.Error(); problem != f.problem {
+			log.Printf("robin-agent: could not go on as agent %s with another credential: %v", f.c.agentID, err)
+			f.problem = problem
+		}
+		return state{}, false
+	}
+	f.problem = ""
+	return next, true
+}
+
+func (f *identityFinder) accepted(current state, gate *sshGate) (state, error) {
+	candidates := []state{{AgentID: f.c.agentID, Credential: f.c.credential}}
+	if enrolled, ok := loadState(enrolledPath(f.c.statePath)); ok {
+		candidates = append(candidates, enrolled)
+	}
+	for _, id := range candidates {
+		if id.Credential == "" || id.AgentID != f.c.agentID || (id.AgentID == current.AgentID && id.Credential == current.Credential) {
+			continue
+		}
+		if _, err := heartbeat(f.client, f.c, id, nil, gate); err == nil {
+			return id, nil
+		} else if !errors.Is(err, errCredentialRejected) {
+			return state{}, err
+		}
+	}
+	if f.refused || f.c.enrollmentToken == "" {
+		return state{}, errors.New("Robin Admin accepts none that is configured; create a new token under Fleet > Agents")
+	}
+	id, err := enroll(f.client, f.c)
+	if err != nil {
+		f.refused = errors.Is(err, errEnrollmentRefused)
+		return state{}, err
+	}
+	// The token is used now, so what it gave must outlive a restart.
+	if err := saveState(enrolledPath(f.c.statePath), id); err != nil {
+		log.Printf("robin-agent: warning: could not persist the new credential: %v", err)
+	}
+	if _, err := heartbeat(f.client, f.c, id, nil, gate); err != nil {
+		return state{}, err
+	}
+	return id, nil
+}
+
+// enrolledPath keeps the identity an enrollment gave beside the state file
+// until Robin Admin accepts a heartbeat from it.
+func enrolledPath(statePath string) string { return statePath + ".enrolled" }
+
+// goOnAs is the state with another identity. What was applied on this host is
+// kept, but a different agent's reports are not: it applies each config again
+// and reports it, as Robin Admin holds no status from it.
+func (s state) goOnAs(id state) state {
+	if id.AgentID != s.AgentID {
+		s.LastApplied, s.SuccessReports = nil, nil
+	}
+	s.AgentID, s.Credential = id.AgentID, id.Credential
+	return s
+}
+
 type heartbeatReply struct {
 	ProbeEnabled  bool   `json:"probeEnabled"`
 	SSHAccessEtag string `json:"sshAccessEtag"`
 }
+
+var errCredentialRejected = errors.New("credential rejected (HTTP 401) — re-enrollment required")
 
 func heartbeat(client *http.Client, c config, s state, reports map[string]serviceReport, gate *sshGate) (heartbeatReply, error) {
 	body := map[string]any{
@@ -529,7 +658,7 @@ func heartbeat(client *http.Client, c config, s state, reports map[string]servic
 		return heartbeatReply{}, err
 	}
 	if code == http.StatusUnauthorized {
-		return heartbeatReply{}, fmt.Errorf("credential rejected (HTTP 401) — re-enrollment required")
+		return heartbeatReply{}, errCredentialRejected
 	}
 	if code < 200 || code >= 300 || !env.Success {
 		return heartbeatReply{}, fmt.Errorf("heartbeat failed (HTTP %d): %s", code, env.Error)
@@ -734,13 +863,70 @@ type applyResult struct {
 	message     string
 	files       int
 	applied     []string          // the managed file names now in place
-	containers  map[string]string // the ID of each container the files were copied into
+	containers  map[string]string // the ID of each container that has the config
+	filesIn     map[string]string // the ID of each container the files were copied into
+	// missed is the main.cf values stopped containers are still to be given.
+	missed []unrestoredPostconf
 	// restartFailed: a container was, or would have been, restarted and did
 	// not answer, so the same config waits before it is tried again.
 	restartFailed bool
 	// stagedOnly: the files were only staged under the managed root, so the
 	// service does not have them yet.
 	stagedOnly bool
+	// unrestored is what this apply, or one before it, could not put back: the
+	// service may hold another config than the last one reported applied.
+	unrestored *unrestored
+	// begun: the state on disk says this apply is under way (see saveApplying),
+	// so it is saved again now that it is over.
+	begun bool
+}
+
+// saveApplying records on disk, before an apply changes anything, that a
+// service may hold any part of the new config: an agent killed before the apply
+// is over then applies whatever is wanted in full when it starts again, removes
+// the files of the new config that are not, and restarts the containers marked
+// for one. It keeps no file contents. The state in memory stays as it is.
+func saveApplying(c config, s state, serviceID string, tx *applyTx) {
+	names := slices.Clone(s.AppliedFiles[serviceID])
+	for _, name := range tx.names {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	left := unrestored{}
+	if s.Unrestored[serviceID] != nil {
+		left = *s.Unrestored[serviceID]
+	}
+	left.Kept, left.Into = tx.kept, tx.into
+	left.Postconf = append(slices.Clone(left.Postconf), tx.unsetting...)
+	left.Restart = slices.Clone(left.Restart)
+	for _, t := range tx.targets {
+		if t.restart && !slices.Contains(left.Restart, t.id) {
+			left.Restart = append(left.Restart, t.id)
+		}
+	}
+	// Maps are printed in order, so this changes only with what is recorded.
+	record := fmt.Sprint(names, left.Kept, left.Into, left.Postconf, left.Restart)
+	if record == tx.recorded {
+		return
+	}
+	s.AppliedFiles = maps.Clone(s.AppliedFiles)
+	if s.AppliedFiles == nil {
+		s.AppliedFiles = map[string][]string{}
+	}
+	s.AppliedFiles[serviceID] = names
+	s.LastApplied, s.SuccessReports, s.Unrestored = maps.Clone(s.LastApplied), maps.Clone(s.SuccessReports), maps.Clone(s.Unrestored)
+	delete(s.LastApplied, serviceID)
+	delete(s.SuccessReports, serviceID)
+	if s.Unrestored == nil {
+		s.Unrestored = map[string]*unrestored{}
+	}
+	s.Unrestored[serviceID] = &left
+	if err := saveState(c.statePath, s); err != nil {
+		log.Printf("robin-agent: warning: could not persist state: %v", err)
+		return
+	}
+	tx.recorded = record
 }
 
 // stagesOnly reports whether the agent only stages a service's config under
@@ -750,6 +936,21 @@ func (c config) stagesOnly(serviceID string) bool {
 }
 
 func applyService(parent context.Context, client *http.Client, c config, s state, svc ownedService) applyResult {
+	tx := &applyTx{missed: s.MissedPostconf[svc.ServiceID]}
+	if left := s.Unrestored[svc.ServiceID]; left != nil {
+		pending := *left
+		tx.left = &pending
+		tx.kept = maps.Clone(left.Kept)
+	}
+	result := applyManifest(parent, client, c, s, svc, tx)
+	if result.status != "succeeded" {
+		result.unrestored = tx.left
+	}
+	result.begun, result.missed = tx.begun, tx.missed
+	return result
+}
+
+func applyManifest(parent context.Context, client *http.Client, c config, s state, svc ownedService, tx *applyTx) applyResult {
 	// Each replica copies, validates and reloads in turn, so each gets the time
 	// one has, and, when a restart loads the config, the time to answer before
 	// it and to start again after.
@@ -789,7 +990,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	if slices.ContainsFunc(prefixes, isSSHPrefix) && !stagesOnly {
 		return applyResult{manifestSha: man.Sha256, status: "failed", message: "config files cannot be delivered over ssh; run the agent on the service's host or next to its container"}
 	}
-	unchanged := man.Sha256 != "" && s.LastApplied[svc.ServiceID] == man.Sha256
+	unchanged := tx.left == nil && man.Sha256 != "" && s.LastApplied[svc.ServiceID] == man.Sha256
 	if unchanged && (stagesOnly || !slices.ContainsFunc(prefixes, func(p string) bool { _, container := containerExecTarget(p); return container != "" })) {
 		return applyResult{manifestSha: man.Sha256} // already applied
 	}
@@ -801,14 +1002,16 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	if stagesOnly {
 		prefixes = prefixes[:1]
 	}
-	tx := &applyTx{}
 	// The IDs of containers that are down, kept while the config is unchanged.
-	containers := map[string]string{}
+	containers, filesIn := map[string]string{}, map[string]string{}
 	var recreated []string
 	for i, prefix := range prefixes {
 		target := &applyTarget{name: prefixName(prefix), running: true, execArgv: func(argv []string) []string { return prefixArgv(prefix, argv) }}
 		if cli, container := containerExecTarget(prefix); container != "" && !stagesOnly {
 			info, err := containerState(ctx, prefix)
+			if err == nil && info.exists && !info.running {
+				tx.stopped = append(tx.stopped, info.id)
+			}
 			// An unchanged config waits for a container that is down: one
 			// recreated meanwhile is given it again once it runs.
 			switch {
@@ -829,6 +1032,9 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 				if id, ok := s.AppliedContainers[svc.ServiceID][container]; ok {
 					containers[container] = id
 				}
+				if id, ok := s.FilesIn[svc.ServiceID][container]; ok {
+					filesIn[container] = id
+				}
 				continue
 			}
 			target.cli, target.container, target.running, target.id = cli, container, info.running, info.id
@@ -843,6 +1049,14 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	}
 	if unchanged && len(recreated) == 0 {
 		return applyResult{manifestSha: man.Sha256} // already applied
+	}
+	if err := tx.finishRollback(ctx); err != nil {
+		return applyResult{manifestSha: man.Sha256, status: "failed", message: err.Error()}
+	}
+	if tx.left != nil {
+		for _, t := range tx.targets {
+			t.restart = t.running && t.id != "" && slices.Contains(tx.left.Restart, t.id)
+		}
 	}
 	copyIn := slices.ContainsFunc(tx.targets, func(t *applyTarget) bool { return t.container != "" })
 	readyDirs := map[string]bool{}
@@ -885,6 +1099,18 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		files = append(files, managedFile{rel: rel, content: content})
 	}
 
+	// A container the agent copied nothing into since it was created has only
+	// its image's files.
+	if err := tx.keepImageFiles(ctx, s, svc.ServiceID, func(name string) (string, string, bool) {
+		rel, ok := managedRelPath(name)
+		return filepath.Join(c.managedRoot, recipe.targetDir, filepath.FromSlash(rel)), path.Join(recipe.targetDir, rel), ok
+	}); err != nil {
+		return applyResult{manifestSha: man.Sha256, status: "failed", message: err.Error()}
+	}
+	tx.begun = true
+	tx.record = func() { saveApplying(c, s, svc.ServiceID, tx) }
+	tx.record()
+
 	written := 0
 	applied := make([]string, 0, len(files))
 	current := map[string]bool{}
@@ -902,8 +1128,11 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			return failed("backup failed: " + err.Error())
 		}
 		if recipe.restart {
-			tx.restartWhere(func(had containerFile) bool { return !had.existed || !bytes.Equal(had.content, []byte(f.content)) })
+			tx.restartWhere(func(_ string, had containerFile) bool {
+				return !had.existed || !bytes.Equal(had.content, []byte(f.content))
+			})
 		}
+		tx.claim(f.rel, slices.Contains(s.AppliedFiles[svc.ServiceID], f.rel))
 		if f.rel == recipe.readyFile {
 			for _, t := range tx.targets {
 				t.newConf = []byte(f.content)
@@ -916,13 +1145,19 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			return failed("mkdir failed: " + err.Error())
 		}
 		robinKey := isRobinKeyFile(man.ServiceType, f.rel)
+		rspamdKey := !robinKey && isPrivateKeyFile(f.rel)
 		mode := os.FileMode(0o644)
 		if robinKey {
 			mode = 0o600
 		}
-		if err := os.WriteFile(target, []byte(f.content), mode); err != nil {
+		if rspamdKey {
+			if err := writePrivateKey(target, []byte(f.content), copyIn); err != nil {
+				return failed("write failed: " + err.Error())
+			}
+		} else if err := os.WriteFile(target, []byte(f.content), mode); err != nil {
 			return failed("write failed: " + err.Error())
 		}
+		tx.overwritten(f.rel, "")
 		switch {
 		case robinKey:
 			// WriteFile keeps the mode of a file that was there.
@@ -944,8 +1179,6 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			if err := placeRobinKeyOnHost(target, *hostKeyOwner); err != nil {
 				return failed(err.Error())
 			}
-		case !copyIn && isPrivateKeyFile(f.rel):
-			restrictPrivateKey(target)
 		}
 		for _, t := range tx.targets {
 			if t.container == "" {
@@ -959,16 +1192,22 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 				}
 				readyDirs[t.container+":"+dir] = true
 			}
-			if robinKey {
+			dest := t.container + ":" + destPath
+			switch {
+			case robinKey:
 				if err := copyRobinKeyIn(ctx, t, target, destPath, svc.ServiceID); err != nil {
 					return failed(err.Error())
 				}
-				continue
+			case rspamdKey:
+				if err := copyPrivateKeyIn(ctx, t, []byte(f.content), destPath, tx.backups[len(tx.backups)-1].inContainer[t.container]); err != nil {
+					return failed(fmt.Sprintf("%s cp %s failed: %v", t.cli, dest, err))
+				}
+			default:
+				if _, err := runContainerCommand(ctx, []string{t.cli, "cp", target, dest}); err != nil {
+					return failed(fmt.Sprintf("%s cp %s failed: %v", t.cli, dest, err))
+				}
 			}
-			dest := t.container + ":" + destPath
-			if _, err := runContainerCommand(ctx, []string{t.cli, "cp", target, dest}); err != nil {
-				return failed(fmt.Sprintf("%s cp %s failed: %v", t.cli, dest, err))
-			}
+			tx.overwritten(f.rel, t.container)
 		}
 		written++
 		applied = append(applied, f.rel)
@@ -978,10 +1217,16 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		}
 	}
 
+	// A key a removed .cf file set is dropped from main.cf unless a current
+	// file still sets it.
+	stillSet := map[string]bool{}
+	for _, key := range postconfKeys(postconfArgs) {
+		stillSet[key] = true
+	}
+
 	// Files dropped from the manifest are deleted, so a retired file or DKIM
-	// key is no longer loaded. Only names this agent wrote before are touched.
+	// key is no longer loaded. Only files this agent wrote before are touched.
 	removed := 0
-	var postconfRemoved []string
 	for _, name := range s.AppliedFiles[svc.ServiceID] {
 		rel, ok := managedRelPath(name)
 		if !ok || current[rel] {
@@ -995,19 +1240,42 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		if err := tx.backup(ctx, target, destPath); err != nil {
 			return failed("backup failed: " + err.Error())
 		}
-		old := tx.backups[len(tx.backups)-1]
-		if !old.existed {
+		// It may be gone from here and still be in a container, when the agent
+		// was killed between the two.
+		content, found := tx.written(rel)
+		if !found {
 			tx.backups = tx.backups[:len(tx.backups)-1] // already gone; nothing to restore
 			continue
 		}
 		if recipe.restart {
-			tx.restartWhere(func(had containerFile) bool { return had.existed })
+			tx.restartWhere(func(container string, had containerFile) bool {
+				return had.existed && !slices.Contains(tx.kept[rel], container)
+			})
 		}
-		if err := os.Remove(target); err != nil {
-			return failed("remove failed: " + err.Error())
+		if recipe.postconf && strings.HasSuffix(rel, ".cf") {
+			keys := slices.DeleteFunc(postconfKeys(postconfSettings(string(content))), func(key string) bool { return stillSet[key] })
+			// Recorded, as nothing tells which keys these were once the file is
+			// gone. A stopped container is to be rid of them once it runs.
+			for _, t := range tx.targets {
+				if len(keys) == 0 || stagesOnly || !tx.hasKeysOf(rel, s.FilesIn[svc.ServiceID], t) {
+					continue
+				}
+				tx.unsetting = append(tx.unsetting, unrestoredPostconf{Target: t.name, ContainerID: t.id, Unset: keys})
+				for _, key := range keys {
+					if t.running && !slices.Contains(t.unset, key) {
+						t.unset = append(t.unset, key)
+					}
+				}
+			}
+		}
+		tx.record()
+		if !slices.Contains(tx.kept[rel], "") {
+			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return failed("remove failed: " + err.Error())
+			}
 		}
 		for _, t := range tx.targets {
-			if t.container == "" {
+			if t.container == "" || slices.Contains(tx.kept[rel], t.container) {
 				continue
 			}
 			if err := removeInContainer(ctx, t.cli, t.container, destPath); err != nil {
@@ -1015,21 +1283,6 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			}
 		}
 		removed++
-		if recipe.postconf && strings.HasSuffix(rel, ".cf") {
-			postconfRemoved = append(postconfRemoved, postconfKeys(postconfSettings(string(old.content)))...)
-		}
-	}
-	// A key a removed .cf file set is dropped from main.cf unless a current
-	// file still sets it.
-	stillSet := map[string]bool{}
-	for _, key := range postconfKeys(postconfArgs) {
-		stillSet[key] = true
-	}
-	var postconfUnset []string
-	for _, key := range postconfRemoved {
-		if !stillSet[key] && !slices.Contains(postconfUnset, key) {
-			postconfUnset = append(postconfUnset, key)
-		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -1053,25 +1306,30 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		}
 		return failed(message)
 	}
-	if len(postconfArgs) > 0 || len(postconfUnset) > 0 {
-		for _, t := range running {
-			if err := t.rememberPostconf(ctx, append(postconfKeys(postconfArgs), postconfUnset...)); err != nil {
-				return stepFailed(t, "postconf", err)
-			}
+	for _, t := range running {
+		if err := t.rememberPostconf(ctx, append(postconfKeys(postconfArgs), t.unset...)); err != nil {
+			return stepFailed(t, "postconf", err)
 		}
 	}
 	steps := [][]string{}
 	if len(postconfArgs) > 0 {
 		steps = append(steps, append([]string{"postconf", "-e"}, postconfArgs...))
 	}
-	if len(postconfUnset) > 0 {
-		steps = append(steps, append([]string{"postconf", "-X"}, postconfUnset...))
+	for _, t := range running {
+		if len(t.unset) == 0 {
+			continue
+		}
+		cmd := append([]string{"postconf", "-X"}, t.unset...)
+		if out, err := runApplyCommand(ctx, t.execArgv(cmd)); err != nil {
+			return stepFailed(t, cmd[0], commandError(out, err))
+		}
 	}
 	steps = append(append(steps, recipe.validate...), recipe.reload...)
-	for _, cmd := range steps {
+	for i, cmd := range steps {
 		if len(cmd) == 0 {
 			continue
 		}
+		tx.reloaded = i >= len(steps)-len(recipe.reload)
 		for _, t := range running {
 			if out, err := runApplyCommand(ctx, t.execArgv(cmd)); err != nil {
 				return stepFailed(t, cmd[0], commandError(out, err))
@@ -1087,7 +1345,7 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		ready = func(t *applyTarget) []string { return recipe.ready(t.runsOn()) }
 	}
 	var restarted []*applyTarget
-	var names []string
+	var restartedNames []string
 	for _, t := range tx.targets {
 		if !t.restart {
 			continue
@@ -1105,13 +1363,19 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 			if note := tx.rollback(); note != "" {
 				message += "; " + note
 			}
-			if note := restartAgain(parent, unanswered, restarted, tx.targets, ready); note != "" {
+			note, notRestarted := restartAgain(parent, unanswered, restarted, tx.targets, ready)
+			if note != "" {
 				message += "; " + note
+			}
+			for _, t := range notRestarted {
+				if left := tx.notBack(); !slices.Contains(left.Restart, t.id) {
+					left.Restart = append(left.Restart, t.id)
+				}
 			}
 			return applyResult{manifestSha: man.Sha256, status: "failed", message: message, restartFailed: true}
 		}
 		restarted = append(restarted, t)
-		names = append(names, t.name)
+		restartedNames = append(restartedNames, t.name)
 	}
 
 	var message string
@@ -1120,9 +1384,9 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 		message = fmt.Sprintf("%s applied and reloaded", summary)
 	case len(restarted) == 1 && len(running) == 1:
 		// No other container answered meanwhile.
-		message = fmt.Sprintf("%s applied; restarted %s, the only one running, so %s did not answer while it restarted; run a replica to keep it answering", summary, names[0], man.ServiceType)
+		message = fmt.Sprintf("%s applied; restarted %s, the only one running, so %s did not answer while it restarted; run a replica to keep it answering", summary, restartedNames[0], man.ServiceType)
 	case len(restarted) > 0:
-		message = fmt.Sprintf("%s applied; restarted %s", summary, strings.Join(names, ", "))
+		message = fmt.Sprintf("%s applied; restarted %s", summary, strings.Join(restartedNames, ", "))
 	case recipe.restart && copyIn:
 		message = fmt.Sprintf("%s applied; every running container had them already, so none restarted", summary)
 	default:
@@ -1150,13 +1414,23 @@ func applyService(parent context.Context, client *http.Client, c config, s state
 	}
 	// A stopped container that missed main.cf changes is not recorded, so it
 	// is given them once it runs.
-	missedSteps := len(postconfArgs) > 0 || len(postconfUnset) > 0
+	missedSteps := len(postconfArgs) > 0
+	for _, p := range tx.unsetting {
+		if p.ContainerID != "" && slices.Contains(tx.stopped, p.ContainerID) {
+			tx.missed = append(tx.missed, p)
+		}
+	}
 	for _, t := range tx.targets {
-		if t.container != "" && (t.running || !missedSteps) {
+		if t.container == "" {
+			continue
+		}
+		filesIn[t.container] = t.id
+		waits := slices.ContainsFunc(tx.missed, func(p unrestoredPostconf) bool { return p.ContainerID == t.id })
+		if t.running || (!missedSteps && !waits) {
 			containers[t.container] = t.id
 		}
 	}
-	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: message, files: written, applied: applied, containers: containers}
+	return applyResult{manifestSha: man.Sha256, status: "succeeded", message: message, files: written, applied: applied, containers: containers, filesIn: filesIn}
 }
 
 // restartTarget restarts a target's container and waits until ready answers
@@ -1233,21 +1507,25 @@ func readyToRestart(ctx context.Context, targets []*applyTarget, t *applyTarget,
 // restarted, and returns a note for the status message. The one that failed
 // goes first: it does not answer, so restarting it costs nothing. The others
 // answer on the new config; each restarts only once the service answers
-// without it, so none is left without a container answering.
-func restartAgain(parent context.Context, failed *applyTarget, restarted, targets []*applyTarget, ready func(*applyTarget) []string) string {
+// without it, so none is left without a container answering. It also returns
+// those that were not restarted, or did not answer again.
+func restartAgain(parent context.Context, failed *applyTarget, restarted, targets []*applyTarget, ready func(*applyTarget) []string) (string, []*applyTarget) {
 	order := slices.Clone(restarted)
 	slices.Reverse(order)
 	if failed != nil {
 		order = append([]*applyTarget{failed}, order...)
 	}
 	var done, notes []string
+	var not []*applyTarget
 	for i, t := range order {
 		if parent.Err() != nil {
 			notes = append(notes, "the agent stopped before restarting "+joinNames(order[i:]))
+			not = append(not, order[i:]...)
 			break
 		}
 		if t.restoreFailed {
 			notes = append(notes, t.name+" not restarted, as its previous config is not all back")
+			not = append(not, t)
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*restartTimeout+30*time.Second)
@@ -1265,6 +1543,7 @@ func restartAgain(parent context.Context, failed *applyTarget, restarted, target
 			if rest := order[i+1:]; len(rest) > 0 {
 				notes = append(notes, joinNames(rest)+" left running the new config")
 			}
+			not = append(not, order[i:]...)
 			break
 		}
 		done = append(done, t.name)
@@ -1272,7 +1551,7 @@ func restartAgain(parent context.Context, failed *applyTarget, restarted, target
 	if len(done) > 0 {
 		notes = append([]string{"restarted " + strings.Join(done, ", ") + " on it"}, notes...)
 	}
-	return strings.Join(notes, "; ")
+	return strings.Join(notes, "; "), not
 }
 
 func joinNames(targets []*applyTarget) string {
@@ -1380,7 +1659,7 @@ func statusMetadata(result applyResult) map[string]any {
 	return metadata
 }
 
-func postStatus(client *http.Client, c config, s state, serviceID string, result applyResult, started, finished time.Time) {
+func statusReport(result applyResult, started, finished time.Time) map[string]any {
 	body := map[string]any{
 		"applyStartedAt":  started.UTC().Format(time.RFC3339),
 		"applyFinishedAt": finished.UTC().Format(time.RFC3339),
@@ -1395,8 +1674,22 @@ func postStatus(client *http.Client, c config, s state, serviceID string, result
 	} else {
 		body["applyError"] = result.message
 	}
+	return body
+}
+
+// postStatus sends an apply's report. settled is false when Robin Admin may
+// take the same report later.
+func postStatus(client *http.Client, c config, s state, serviceID string, body map[string]any) (settled bool) {
 	headers := map[string]string{"Authorization": "Bearer " + s.Credential, "X-Robin-Agent-Id": s.AgentID}
-	_, _ = postJSON(client, c.adminURL+"/api/fleet/agent/services/"+url.PathEscape(serviceID)+"/status", headers, body, nil)
+	code, err := postJSON(client, c.adminURL+"/api/fleet/agent/services/"+url.PathEscape(serviceID)+"/status", headers, body, nil)
+	if err != nil {
+		log.Printf("robin-agent: report the config status of %s: %v", serviceID, err)
+		return false
+	}
+	if code < 200 || code >= 300 {
+		log.Printf("robin-agent: report the config status of %s: HTTP %d", serviceID, code)
+	}
+	return (code >= 200 && code < 300) || code == http.StatusBadRequest
 }
 
 // metricsSample pairs a request-body field with the command that produces its
@@ -1573,8 +1866,6 @@ func pushServiceMetrics(parent context.Context, client *http.Client, c config, s
 	postObservation(body, true, "")
 }
 
-// syncConfig pulls each owned service's manifest and applies any change, and
-// pushes metrics for services the agent can collect for.
 // collectServices lists the services this agent is responsible for, reports
 // what it can do for them, and ships their metrics and logs.
 func collectServices(ctx context.Context, client *http.Client, c config, s state, actions *actionSet) ([]ownedService, bool) {
@@ -1621,29 +1912,53 @@ func offerServices(applies chan []ownedService, services []ownedService) {
 	applies <- services
 }
 
-// runCycles applies config on its own, with applyLoop, and runs cycle, the
-// heartbeat and what goes with it, every interval, offering the applier each
-// list of services cycle gets. Applying config can restart a service and wait
-// for it for minutes: Admin takes an agent with no heartbeat for that long as
-// offline, and refuses it commands. When the agent stops, it returns once the
-// apply under way has stopped at its next step, or put back what it changed.
-func runCycles(ctx context.Context, interval time.Duration, applies chan []ownedService, applyLoop func(), cycle func() ([]ownedService, bool)) {
+// runCycles applies config on its own, with applyLoop, and runs heartbeat and
+// collect every interval, offering the applier each list of services collect
+// gets. Applying config can restart a service and wait for it for minutes, and
+// collecting from many slow services takes as long: Admin takes an agent with
+// no heartbeat for that long as offline, and refuses it commands. So neither
+// holds up the heartbeat, and a collection still under way is not joined by
+// another. When the agent stops, it returns once the collection has ended and
+// the apply under way has stopped at its next step, or put back what it changed.
+func runCycles(ctx context.Context, interval time.Duration, applies chan []ownedService, applyLoop func(), heartbeat func(), collect func() ([]ownedService, bool)) {
 	applied := make(chan struct{})
 	go func() {
 		defer close(applied)
 		applyLoop()
 	}()
+	collected := make(chan struct{}, 1)
+	startCollecting := func() {
+		go func() {
+			if services, listed := collect(); listed {
+				offerServices(applies, services)
+			}
+			collected <- struct{}{}
+		}()
+	}
+	startCollecting()
+	collecting, first := true, true
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			log.Printf("robin-agent: shutting down")
+			if collecting {
+				<-collected
+			}
 			<-applied
 			return
+		case <-collected:
+			collecting = false
+			if first {
+				// Report right away what this agent can do, rather than a cycle later.
+				first = false
+				heartbeat()
+			}
 		case <-ticker.C:
-			if services, listed := cycle(); listed {
-				offerServices(applies, services)
+			heartbeat()
+			if !collecting && ctx.Err() == nil {
+				collecting = true
+				startCollecting()
 			}
 		}
 	}
@@ -1662,6 +1977,7 @@ func applyConfigLoop(ctx context.Context, client *http.Client, c config, s *stat
 	}
 }
 
+// syncConfig pulls each owned service's manifest and applies any change.
 func syncConfig(ctx context.Context, client *http.Client, c config, s *state, services []ownedService) {
 	if s.LastApplied == nil {
 		s.LastApplied = map[string]string{}
@@ -1676,7 +1992,16 @@ func syncConfig(ctx context.Context, client *http.Client, c config, s *state, se
 		started := time.Now()
 		result := applyService(ctx, client, c, *s, svc)
 		if result.status == "" {
-			continue // config unchanged
+			// Config unchanged. Robin Admin may have missed that it was applied,
+			// or heard of a failure since, of a config now withdrawn.
+			if report := s.SuccessReports[svc.ServiceID]; report.Due && report.Body["manifestSha256"] == result.manifestSha &&
+				postStatus(client, c, *s, svc.ServiceID, report.Body) {
+				s.SuccessReports[svc.ServiceID] = successReport{Body: report.Body}
+				if err := saveState(c.statePath, *s); err != nil {
+					log.Printf("robin-agent: warning: could not persist state: %v", err)
+				}
+			}
+			continue
 		}
 		if result.restartFailed {
 			if s.RestartBackoff == nil {
@@ -1692,9 +2017,24 @@ func syncConfig(ctx context.Context, client *http.Client, c config, s *state, se
 				log.Printf("robin-agent: warning: could not persist state: %v", err)
 			}
 		}
-		postStatus(client, c, *s, svc.ServiceID, result, started, time.Now())
+		missed := len(s.MissedPostconf[svc.ServiceID]) > 0 || len(result.missed) > 0
+		if s.MissedPostconf == nil {
+			s.MissedPostconf = map[string][]unrestoredPostconf{}
+		}
+		if len(result.missed) > 0 {
+			s.MissedPostconf[svc.ServiceID] = result.missed
+		} else {
+			delete(s.MissedPostconf, svc.ServiceID)
+		}
+		body := statusReport(result, started, time.Now())
+		settled := postStatus(client, c, *s, svc.ServiceID, body)
 		if result.status == "succeeded" {
+			if s.SuccessReports == nil {
+				s.SuccessReports = map[string]successReport{}
+			}
+			s.SuccessReports[svc.ServiceID] = successReport{Body: body, Due: !settled}
 			delete(s.RestartBackoff, svc.ServiceID)
+			delete(s.Unrestored, svc.ServiceID)
 			s.LastApplied[svc.ServiceID] = result.manifestSha
 			if s.AppliedFiles == nil {
 				s.AppliedFiles = map[string][]string{}
@@ -1704,19 +2044,78 @@ func syncConfig(ctx context.Context, client *http.Client, c config, s *state, se
 				s.AppliedContainers = map[string]map[string]string{}
 			}
 			s.AppliedContainers[svc.ServiceID] = result.containers
+			if s.FilesIn == nil {
+				s.FilesIn = map[string]map[string]string{}
+			}
+			s.FilesIn[svc.ServiceID] = result.filesIn
 			if err := saveState(c.statePath, *s); err != nil {
 				log.Printf("robin-agent: warning: could not persist state: %v", err)
 			}
 			log.Printf("robin-agent: applied config for %s (%s): %s", svc.ServiceID, svc.ServiceType, result.message)
 		} else {
+			if result.unrestored != nil {
+				// The service may not hold the config applied before any more, so
+				// that is applied again, and reported then, when it is wanted.
+				if s.Unrestored == nil {
+					s.Unrestored = map[string]*unrestored{}
+				}
+				s.Unrestored[svc.ServiceID] = result.unrestored
+				delete(s.LastApplied, svc.ServiceID)
+				delete(s.SuccessReports, svc.ServiceID)
+			}
+			// The config applied before may still be the current one: this failure
+			// is not about it when it names none, or another.
+			report, ok := s.SuccessReports[svc.ServiceID]
+			due := report.Body["manifestSha256"] != result.manifestSha
+			changed := ok && report.Due != due
+			if changed {
+				s.SuccessReports[svc.ServiceID] = successReport{Body: report.Body, Due: due}
+			}
+			if changed || missed || result.unrestored != nil || result.begun {
+				if err := saveState(c.statePath, *s); err != nil {
+					log.Printf("robin-agent: warning: could not persist state: %v", err)
+				}
+			}
 			log.Printf("robin-agent: config apply failed for %s: %s", svc.ServiceID, result.message)
 		}
 	}
 }
 
+// aliveLimit is how old the last heartbeat attempt may be before the
+// container health check fails: several cycles.
+const aliveLimit = 3 * time.Minute
+
+func alivePath(statePath string) string { return statePath + ".alive" }
+
+// recordAlive marks that the agent is still sending heartbeats, whether or
+// not Robin Admin answers: a restart would not bring Robin Admin back.
+func recordAlive(c config) {
+	if err := writeFileAtomic(alivePath(c.statePath), nil); err != nil {
+		log.Printf("robin-agent: warning: %v", err)
+	}
+}
+
+func checkAlive(statePath string, now time.Time) error {
+	info, err := os.Stat(alivePath(statePath))
+	if err != nil {
+		return err
+	}
+	if age := now.Sub(info.ModTime()); age > aliveLimit {
+		return fmt.Errorf("no heartbeat attempt for %s", age.Round(time.Second))
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) >= 3 && os.Args[1] == "logs" && os.Args[2] == "preview" {
 		if err := runLogPreview(os.Args[3:]); err != nil {
+			fmt.Fprintln(os.Stderr, "robin-agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "health" {
+		if err := checkAlive(statePathFromEnv(), time.Now()); err != nil {
 			fmt.Fprintln(os.Stderr, "robin-agent:", err)
 			os.Exit(1)
 		}
@@ -1734,7 +2133,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("robin-agent: %v", err)
 	}
-	client := newHTTPClient(c.insecureTLS)
+	if sendsInClear(c.adminURL) {
+		log.Printf("robin-agent: warning: %s is plain HTTP: this agent's credential and the config it is given, with its passwords and keys, can be read on the network", c.adminURL)
+	}
+	client := newHTTPClient(c.adminURL, c.insecureTLS)
 
 	s, ok := loadState(c.statePath)
 	if !ok && c.agentID != "" && c.credential != "" {
@@ -1755,18 +2157,49 @@ func main() {
 		}
 		log.Printf("robin-agent: enrolled as agent %s", s.AgentID)
 	} else {
+		if c.agentID != "" && c.agentID != s.AgentID && (c.credential != "" || c.enrollmentToken != "") {
+			log.Printf("robin-agent: configured as agent %s, not %s as before", c.agentID, s.AgentID)
+		}
 		log.Printf("robin-agent %s: resuming as agent %s", agentVersion, s.AgentID)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	actions := &actionSet{}
-	interval := 30 * time.Second
+	const interval = 30 * time.Second
 	gate := newSSHGate(loadSSHGateConfig(os.Getenv))
 	gate.start(ctx)
-	fetchAccess := fetchSSHAccess(client, c, s)
-	reply, err := heartbeat(client, c, s, nil, gate)
+	finder := &identityFinder{client: client, c: c}
+	for {
+		next, found := runAgent(ctx, client, c, &s, gate, interval, finder)
+		if !found {
+			break
+		}
+		s = s.goOnAs(next)
+		if err := saveState(c.statePath, s); err != nil {
+			log.Printf("robin-agent: warning: could not persist state to %s: %v", c.statePath, err)
+		} else {
+			_ = os.Remove(enrolledPath(c.statePath))
+		}
+		log.Printf("robin-agent: going on as agent %s with a new credential", s.AgentID)
+	}
+	log.Printf("robin-agent: shutting down")
+}
+
+// runAgent runs the agent as s until it stops, or until finder has another
+// identity for it to go on as; it then returns that, once everything that used
+// the current one has stopped.
+func runAgent(parent context.Context, client *http.Client, c config, s *state, gate *sshGate, interval time.Duration, finder *identityFinder) (state, bool) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	actions := &actionSet{}
+	fetchAccess := fetchSSHAccess(client, c, *s)
+	reply, err := heartbeat(client, c, *s, nil, gate)
+	recordAlive(c)
+	if next, found := finder.find(*s, gate, errors.Is(err, errCredentialRejected)); found {
+		gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
+		return next, parent.Err() == nil
+	}
 	if err != nil {
 		log.Printf("robin-agent: initial heartbeat: %v", err)
 	} else {
@@ -1777,32 +2210,41 @@ func main() {
 	// state; everything else needs only who the agent is.
 	id := state{AgentID: s.AgentID, Credential: s.Credential}
 	applies := make(chan []ownedService, 1)
-	services, listed := collectServices(ctx, client, c, id, actions)
-	if listed {
-		applies <- services
-	}
-	// Report right away what this agent can do, rather than a cycle later.
-	probeEnabled := reply.ProbeEnabled
-	if reply, err := heartbeat(client, c, id, actions.serviceReports(), gate); err != nil {
-		log.Printf("robin-agent: heartbeat: %v", err)
-	} else {
-		probeEnabled = reply.ProbeEnabled
-	}
-	probeRuntime := newProbeRuntime(client, c, id, probeEnabled)
-	go probeRuntime.run(ctx)
-	go pollCommands(ctx, c, id, actions)
+	var running sync.WaitGroup
+	probeRuntime := newProbeRuntime(client, c, id, reply.ProbeEnabled)
+	running.Go(func() { probeRuntime.run(ctx) })
 	if security := loadSecurityConfig(); security.enabled {
-		go runHostSecurity(ctx, client, c, id, security)
+		running.Go(func() { runHostSecurity(ctx, client, c, id, security) })
 	}
 
-	runCycles(ctx, interval, applies, func() { applyConfigLoop(ctx, client, c, &s, applies) }, func() ([]ownedService, bool) {
+	var next state
+	found, polling := false, false
+	runCycles(ctx, interval, applies, func() { applyConfigLoop(ctx, client, c, s, applies) }, func() {
 		reply, err := heartbeat(client, c, id, actions.serviceReports(), gate)
+		recordAlive(c)
 		if err != nil {
 			log.Printf("robin-agent: heartbeat: %v", err)
 		} else {
 			probeRuntime.SetEnabled(reply.ProbeEnabled)
 		}
 		gate.sync(ctx, fetchAccess, reply.SSHAccessEtag, err)
-		return collectServices(ctx, client, c, id, actions)
+		if !found && ctx.Err() == nil {
+			if next, found = finder.find(id, gate, errors.Is(err, errCredentialRejected)); found {
+				cancel()
+			}
+		}
+	}, func() ([]ownedService, bool) {
+		services, listed := collectServices(ctx, client, c, id, actions)
+		if !polling {
+			// Polls name the actions the first collection found.
+			polling = true
+			running.Go(func() { pollCommands(ctx, c, id, actions) })
+		}
+		return services, listed
 	})
+	if !found || parent.Err() != nil {
+		return state{}, false
+	}
+	running.Wait()
+	return next, true
 }

@@ -54,3 +54,24 @@ it('uses saved artifacts and the deployed prefix for enrollment commands', async
   fireEvent.click(screen.getByRole('button', { name: 'systemd' }));
   expect(await screen.findByText(/curl -fsSL/, { selector: 'pre' })).toHaveTextContent(settings.agentInstallUrl);
 });
+it('says when the browser did not copy the enrollment command', async () => {
+  const writeText = vi.fn().mockRejectedValueOnce(new Error('blocked')).mockResolvedValueOnce(undefined);
+  vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: undefined, configurable: true, writable: true } }));
+  try {
+    render(<AgentsPage />);
+    fireEvent.change(screen.getByPlaceholderText('Agent name'), { target: { value: 'Worker' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create agent' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Create agent' }));
+    // No clipboard at all, as on a page served over plain HTTP.
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy' }));
+    const failed = await screen.findByRole('button', { name: 'Copy failed; select the text' });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    fireEvent.click(failed);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('Copied')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy failed; select the text' }));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

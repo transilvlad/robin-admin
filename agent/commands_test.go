@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,7 +32,7 @@ func TestCommandExecutionHelper(t *testing.T) {
 	case "child":
 		time.Sleep(3 * time.Second)
 	case "orphan":
-		child := exec.Command(os.Args[0], "-test.run=^TestCommandExecutionHelper$", "--", "child")
+		child := newProcess(context.Background(), os.Args[0], "-test.run=^TestCommandExecutionHelper$", "--", "child")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
@@ -56,7 +55,7 @@ func TestCommandExecutionHelper(t *testing.T) {
 		_, _ = os.Stdout.Write([]byte(target + " reloaded"))
 		os.Exit(0)
 	case "cancelled-pipes":
-		child := exec.Command(os.Args[0], "-test.run=^TestCommandExecutionHelper$", "--", "child")
+		child := newProcess(context.Background(), os.Args[0], "-test.run=^TestCommandExecutionHelper$", "--", "child")
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			t.Fatal(err)

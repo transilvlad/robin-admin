@@ -281,7 +281,7 @@ type nftRunner func(ctx context.Context, script string) error
 func runNFT(ctx context.Context, script string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd := newProcess(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	output, err := cmd.CombinedOutput()
@@ -371,7 +371,7 @@ func (g *sshGate) start(ctx context.Context) {
 		g.mode = "open_outage"
 		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if output, err := exec.CommandContext(listCtx, "nft", "list", "set", "inet", sshGateTable, "armed").Output(); err == nil &&
+		if output, err := newProcess(listCtx, "nft", "list", "set", "inet", sshGateTable, "armed").Output(); err == nil &&
 			strings.Contains(string(output), "tcp") {
 			g.mode = "enforcing"
 		}

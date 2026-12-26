@@ -89,7 +89,29 @@ Command-channel limits:
 - Output posted back to Robin Admin is capped at 4 MiB.
 
 Once enrolled, the credential is cached in the state file; `ROBIN_ENROLLMENT_TOKEN`
-is no longer needed and the agent resumes automatically on restart.
+is no longer needed and the agent resumes automatically on restart. It enrolls
+again when `ROBIN_AGENT_ID` is not the agent it enrolled as, or when Robin Admin
+rejects its credential and a new token is set, and keeps the credential it has
+until Robin Admin accepts the new one.
+
+Before it changes a service's config, the agent notes in the state file that the
+apply is under way. If it is killed before the apply is over, it applies the wanted
+config again in full when it starts, even when that is the config from before. It
+restarts a container that may still run on the earlier config, and removes only
+files it wrote: one that was there before and that it had not overwritten stays.
+
+The agent removes a withdrawn file from a container only where it knows it put the
+file there. After the service's container and the agent's container were both
+recreated, it cannot tell a file on a mounted config folder from one of the image,
+and keeps it: check such a folder for files withdrawn in the meantime.
+
+The state file is readable only by the agent's user (`0600`). Treat it, and any
+backup of it, as a secret: it holds the agent's credential and, after a failed
+apply whose previous config could not all be put back, the contents of those
+files, private keys included, until a later apply puts them back.
+
+`robin-agent health` exits with an error when the agent has not tried to send a
+heartbeat for three minutes; the container image uses it as its health check.
 
 ## Run
 

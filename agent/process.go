@@ -9,6 +9,10 @@ import (
 
 var errProcessOutputLimit = errors.New("output exceeds capture limit")
 
+// newProcess is the only way the agent starts an external program, so that a
+// test binary can refuse every one that is no stand-in (process_guard_test.go).
+var newProcess = exec.CommandContext
+
 // The caller owns the deadline, shared by every subprocess step. Errors omit
 // argv and captured output because both can contain service credentials.
 func captureProcess(ctx context.Context, argv []string, combined bool) ([]byte, error) {
@@ -23,7 +27,7 @@ func captureProcessWithEnv(ctx context.Context, argv []string, combined bool, en
 		return nil, errors.New("missing subprocess")
 	}
 	var stdout, stderr commandOutput
-	process := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	process := newProcess(ctx, argv[0], argv[1:]...)
 	process.Env = env
 	process.WaitDelay = commandWaitDelay
 	process.Stdout, process.Stderr = &stdout, &stderr

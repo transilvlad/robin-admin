@@ -55,18 +55,20 @@ func TestProcessRejectsOverflowOnEitherStream(t *testing.T) {
 }
 
 func TestProcessDeadlineIsSharedAcrossSteps(t *testing.T) {
-	argv := processFixture(t, "short-sleep")
-	ctx, cancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
+	// The first step takes half the budget. The second alone would take 30
+	// seconds, and with a budget of its own all of that.
+	const budget = 6 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	if _, err := captureProcess(ctx, argv, false); err != nil {
+	if _, err := captureProcess(ctx, processFixture(t, "child"), false); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	if _, err := captureProcess(ctx, argv, false); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := captureProcess(ctx, processFixture(t, "stall"), false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("second step must share the exhausted deadline: %v", err)
 	}
-	if time.Since(started) > 500*time.Millisecond {
-		t.Fatal("second step received a fresh budget")
+	if took := time.Since(started); took >= budget-500*time.Millisecond {
+		t.Fatalf("second step took %s; it received a fresh budget", took)
 	}
 }
 
