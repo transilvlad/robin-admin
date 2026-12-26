@@ -17,13 +17,16 @@ vi.mock('../db/queries/security.js', () => ({
 vi.mock('../db/queries/config.js', () => ({
   getConfig: vi.fn(),
 }));
+// The API key the request is made with; a signed-in admin makes it when undefined.
+let requestKey: Partial<ApiKeyRecord> | undefined;
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: (
-    req: { session?: { admin?: { id: number; role: string } } },
+    req: { session?: { admin?: { id: number; role: string } }; apiKey?: unknown },
     _res: unknown,
     next: () => void
   ) => {
-    req.session = { admin: { id: 1, role: 'admin' } };
+    req.session = requestKey ? {} : { admin: { id: 1, role: 'admin' } };
+    if (requestKey) req.apiKey = makeApiKeyRecord({ id: 50, role: 'admin', createdBy: 7, ...requestKey });
     next();
   },
 }));
@@ -33,6 +36,7 @@ vi.mock('../middleware/rbac.js', () => ({
 vi.mock('../middleware/audit.js', () => ({
   AuditActions: { API_KEY_CREATE: 'api_key.create', API_KEY_REVOKE: 'api_key.revoke', API_KEY_DELETE: 'api_key.delete' },
   logAudit: vi.fn(),
+  transactionAudit: vi.fn(async () => vi.fn()),
 }));
 
 const mockGetConfig = vi.mocked(configQueries.getConfig);
@@ -54,6 +58,8 @@ function makeApiKeyRecord(overrides: Partial<ApiKeyRecord> = {}): ApiKeyRecord {
     revokedAt: null,
     lastUsedAt: null,
     lastUsedIp: null,
+    approvalSkipKnownAddress: false,
+    approvalUsers: [],
     ...overrides,
   };
 }
@@ -78,6 +84,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  requestKey = undefined;
   mockGetConfig.mockResolvedValue({
     apiKeyMaxLifetimeDays: API_KEY_MAX_LIFETIME_DAYS,
   } as Awaited<ReturnType<typeof configQueries.getConfig>>);
@@ -108,7 +115,7 @@ describe('POST /api-keys expiry defaulting (SEC-13)', () => {
     expect(response.status).toBe(201);
     expect(mockCreateApiKey).toHaveBeenCalledWith(expect.objectContaining({
       scopes: ['logs:read', 'logs:manage'],
-    }));
+    }), expect.any(Function));
   });
 
   it('defaults an omitted expiresAt to the configured max lifetime instead of never expiring', async () => {
@@ -198,6 +205,59 @@ describe('POST /api-keys approval options', () => {
     expect(mockUsers).toHaveBeenLastCalledWith(['user@example.test']);
     expect(mockCreateApiKey).toHaveBeenCalledWith(expect.objectContaining({
       approvalSkipKnownAddress: true, approvalUsers: ['6a8f0c1e-0b4e-4c7e-9d55-3f1a2b3c4d5e'],
-    }));
+    }), expect.any(Function));
+  });
+});
+
+describe('POST /api-keys made with an API key', () => {
+  const create = async (own: Partial<ApiKeyRecord>, body: Record<string, unknown>) => {
+    requestKey = own;
+    const response = await createKey({ name: 'child', role: 'admin', ...body });
+    return response.status;
+  };
+
+  it('never gives a scope the key does not have itself', async () => {
+    for (const scope of ['*', 'users:read', 'dkim:read-key', 'approvals:request']) {
+      expect(await create({ scopes: ['admin:*'] }, { scopes: ['admin:*', scope] }), scope).toBe(403);
+    }
+    // No wildcard covers these two.
+    expect(await create({ scopes: ['*'] }, { scopes: ['approvals:request'] })).toBe(403);
+    expect(await create({ scopes: ['*'] }, { scopes: ['module-alerts:publish'] })).toBe(403);
+    expect(mockCreateApiKey).not.toHaveBeenCalled();
+
+    expect(await create({ scopes: ['admin:*', 'users:read'] }, { scopes: ['admin:*', 'users:read'] })).toBe(201);
+    expect(await create({ scopes: ['*'] }, { scopes: ['*'] })).toBe(201);
+    expect(await create({ scopes: ['*'] }, { scopes: ['admin:*', 'users:read', 'dkim:read-key'] })).toBe(201);
+    expect(await create({ scopes: ['*', 'approvals:request'] }, { scopes: ['approvals:request'] })).toBe(201);
+  });
+
+  it('never gives access from addresses the key is not allowed from', async () => {
+    const own = { scopes: ['*'], allowedCidrs: ['198.51.100.0/24', '2001:db8::/32'] };
+    for (const allowedCidrs of [undefined, '0.0.0.0/0', '198.51.0.0/16', '198.51.100.7,203.0.113.1', '2001:db8::/16', 'nonsense']) {
+      expect(await create(own, { scopes: ['*'], allowedCidrs }), String(allowedCidrs)).toBe(403);
+    }
+    expect(mockCreateApiKey).not.toHaveBeenCalled();
+    expect(await create(own, { scopes: ['*'], allowedCidrs: '198.51.100.7, 198.51.100.128/25, 2001:db8:1::/48' })).toBe(201);
+  });
+
+  it('never widens whom approvals are asked of, or how', async () => {
+    const [jane, john] = [{ uid: 'uid-jane', email: 'jane@example.test' }, { uid: 'uid-john', email: 'john@example.test' }];
+    const own = { scopes: ['*', 'approvals:request'], approvalUsers: [jane.uid] };
+    const scopes = ['approvals:request'];
+    expect(await create(own, { scopes })).toBe(403);
+    vi.mocked(securityQueries.adminUidsByEmail).mockResolvedValueOnce([jane, john]);
+    expect(await create(own, { scopes, approvalUsers: [jane.email, john.email] })).toBe(403);
+    vi.mocked(securityQueries.adminUidsByEmail).mockResolvedValue([jane]);
+    expect(await create(own, { scopes, approvalUsers: [jane.email], approvalSkipKnownAddress: true })).toBe(403);
+    expect(mockCreateApiKey).not.toHaveBeenCalled();
+    expect(await create(own, { scopes, approvalUsers: [jane.email] })).toBe(201);
+    expect(await create({ ...own, approvalSkipKnownAddress: true }, { scopes, approvalUsers: [jane.email], approvalSkipKnownAddress: true })).toBe(201);
+  });
+
+  it('gives the new key the administrator of the key that made it', async () => {
+    expect(await create({ scopes: ['*'] }, { scopes: ['*'] })).toBe(201);
+    expect(mockCreateApiKey).toHaveBeenLastCalledWith(expect.objectContaining({ createdBy: 7 }), expect.any(Function));
+    expect(await create({ scopes: ['*'], createdBy: null }, { scopes: ['*'] })).toBe(201);
+    expect(mockCreateApiKey).toHaveBeenLastCalledWith(expect.objectContaining({ createdBy: null }), expect.any(Function));
   });
 });

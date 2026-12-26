@@ -3,6 +3,7 @@
  */
 
 import { Router, Request, Response } from 'express';
+import type { PoolClient } from 'pg';
 import {
   getAllAdmins,
   getAdminById,
@@ -15,11 +16,12 @@ import {
 import { hashAdminPassword, validatePasswordStrength } from '../services/password.js';
 import { requireAuth } from '../middleware/auth.js';
 import { parseList, validateCidrOrIp } from '../middleware/security.js';
-import { requireAdmin } from '../middleware/rbac.js';
-import { logAudit, AuditActions } from '../middleware/audit.js';
+import { hasRole, requireAdmin } from '../middleware/rbac.js';
+import { logAudit, transactionAudit, AuditActions, type AuditContext } from '../middleware/audit.js';
 import { logger } from '../logger.js';
-import type { AdminRole } from '../types/index.js';
+import type { Admin, AdminRole } from '../types/index.js';
 import { routeParam } from './params.js';
+import { listUsableApiKeyNames } from '../db/queries/security.js';
 import { grantApprovalBypass } from '../db/queries/approvals.js';
 
 const router = Router();
@@ -168,14 +170,13 @@ router.post('/', async (req: Request, res: Response) => {
 
     // Hash password and create admin
     const passwordHash = await hashAdminPassword(password);
-    const admin = await createAdmin(name, email, passwordHash, role, parsedAllowedCidrs.value, disabled === true);
-
-    // Audit log
-    await logAudit(req, AuditActions.ADMIN_CREATE, {
-      entityType: 'admin',
-      entityId: admin.id.toString(),
-      newValues: { name: admin.name, email: admin.email, role: admin.role, allowedCidrs: admin.allowedCidrs, disabled: admin.disabled },
-    });
+    const audit = await transactionAudit(req);
+    const admin = await createAdmin(name, email, passwordHash, role, parsedAllowedCidrs.value, disabled === true,
+      (client, created) => audit(client, AuditActions.ADMIN_CREATE, {
+        entityType: 'admin',
+        entityId: created.id.toString(),
+        newValues: { name: created.name, email: created.email, role: created.role, allowedCidrs: created.allowedCidrs, disabled: created.disabled },
+      }));
 
     logger.info('Admin created', { email: admin.email, role: admin.role });
 
@@ -343,23 +344,62 @@ router.put('/:id', async (req: Request, res: Response) => {
       updates.disabled = disabled;
     }
 
-    const admin = await updateAdmin(id, updates);
+    const disabling = updates.disabled === true && !oldAdmin.disabled;
+    const demoted = updates.role !== undefined && !hasRole(updates.role, oldAdmin.role);
+    const sameCidrs = updates.allowedCidrs?.join() === oldAdmin.allowedCidrs.join();
+    // Disabling or demoting an account, and nothing that could give access with it.
+    const onlyRemovesAccess = (disabling || demoted)
+      && updates.passwordHash === undefined
+      && !(updates.disabled === false && oldAdmin.disabled)
+      && (updates.role === undefined || hasRole(oldAdmin.role, updates.role))
+      && (updates.email === undefined || updates.email.toLowerCase() === oldAdmin.email)
+      && (updates.allowedCidrs === undefined || sameCidrs);
 
-    // A stolen or otherwise-stale session shouldn't survive the account being
-    // disabled or given a new password. Keep the current
-    // session alive if an admin is editing their own record this way.
-    if (updates.disabled === true || updates.passwordHash !== undefined) {
-      const exceptSid = req.session.admin?.id === id ? req.sessionID : undefined;
-      await invalidateAdminSessions(id, exceptSid);
+    let stoppedApiKeys: string[] = [];
+    let limitedApiKeys: string[] = [];
+    // What comes with the change; in its transaction when a client is given, which may run it again.
+    const complete = async (updated: Admin | null, write: (entry: AuditContext) => Promise<void>, client?: PoolClient) => {
+      stoppedApiKeys = [];
+      limitedApiKeys = [];
+      // A stolen or otherwise-stale session shouldn't survive the account being
+      // disabled or given a new password. Keep the current
+      // session alive if an admin is editing their own record this way.
+      if (updates.disabled === true || updates.passwordHash !== undefined) {
+        const exceptSid = req.session.admin?.id === id ? req.sessionID : undefined;
+        await invalidateAdminSessions(id, exceptSid, client);
+      }
+
+      if (disabling) stoppedApiKeys = await listUsableApiKeyNames(id, client);
+      if (demoted && !updated?.disabled) limitedApiKeys = await listUsableApiKeyNames(id, client);
+
+      await write({
+        entityType: 'admin',
+        entityId: id.toString(),
+        oldValues: { name: oldAdmin.name, email: oldAdmin.email, role: oldAdmin.role, allowedCidrs: oldAdmin.allowedCidrs, disabled: oldAdmin.disabled },
+        newValues: {
+          name: updated?.name, email: updated?.email, role: updated?.role, allowedCidrs: updated?.allowedCidrs, disabled: updated?.disabled,
+          ...(updates.passwordHash !== undefined && { passwordChanged: true }),
+          ...(stoppedApiKeys.length > 0 && { stoppedKeys: stoppedApiKeys }),
+          ...(limitedApiKeys.length > 0 && { limitedKeys: limitedApiKeys }),
+        },
+      });
+    };
+
+    let admin: Admin | null;
+    if (onlyRemovesAccess) {
+      // The form sends every field. Writing back one that was not changed here could undo what another
+      // admin changed since oldAdmin was read, such as disabling the account.
+      admin = await updateAdmin(id, {
+        ...(updates.name?.trim() !== oldAdmin.name && { name: updates.name }),
+        ...(updates.role !== oldAdmin.role && { role: updates.role }),
+        ...(updates.disabled === true && { disabled: true }),
+      });
+      await complete(admin, (entry) => logAudit(req, AuditActions.ADMIN_UPDATE, entry));
+    } else {
+      const audit = await transactionAudit(req);
+      admin = await updateAdmin(id, updates, (client, updated) =>
+        complete(updated, (entry) => audit(client, AuditActions.ADMIN_UPDATE, entry), client));
     }
-
-    // Audit log
-    await logAudit(req, AuditActions.ADMIN_UPDATE, {
-      entityType: 'admin',
-      entityId: id.toString(),
-      oldValues: { name: oldAdmin.name, email: oldAdmin.email, role: oldAdmin.role, allowedCidrs: oldAdmin.allowedCidrs, disabled: oldAdmin.disabled },
-      newValues: { name: admin?.name, email: admin?.email, role: admin?.role, allowedCidrs: admin?.allowedCidrs, disabled: admin?.disabled },
-    });
 
     if (req.session.admin?.id === id && admin) {
       req.session.admin = {
@@ -375,8 +415,20 @@ router.put('/:id', async (req: Request, res: Response) => {
     res.json({
       success: true,
       data: admin,
+      ...(updates.disabled === true && { affectedApiKeys: stoppedApiKeys }),
+      ...(stoppedApiKeys.length > 0 && {
+        message: `API keys they created stop working while the account is disabled: ${stoppedApiKeys.join(', ')}`,
+      }),
+      ...(demoted && { limitedApiKeys }),
+      ...(limitedApiKeys.length > 0 && {
+        message: `API keys they created are limited to what a user with the ${updates.role} role may do: ${limitedApiKeys.join(', ')}`,
+      }),
     });
   } catch (error) {
+    if ((error as Error).name === 'LastAdminError') {
+      res.status(400).json({ success: false, error: (error as Error).message });
+      return;
+    }
     logger.error('Failed to update admin', { error: (error as Error).message });
 
     if ((error as Error).message.includes('duplicate key')) {
@@ -439,7 +491,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
       }
     }
 
-    await deleteAdmin(id);
+    const { revokedApiKeys } = await deleteAdmin(id);
     await invalidateAdminSessions(id);
 
     // Audit log
@@ -447,15 +499,23 @@ router.delete('/:id', async (req: Request, res: Response) => {
       entityType: 'admin',
       entityId: id.toString(),
       oldValues: { email: admin.email, role: admin.role },
+      newValues: revokedApiKeys.length > 0 ? { revokedKeys: revokedApiKeys } : undefined,
     });
 
-    logger.info('Admin deleted', { id, email: admin.email });
+    logger.info('Admin deleted', { id, email: admin.email, revokedApiKeys: revokedApiKeys.length });
 
     res.json({
       success: true,
-      message: 'Admin deleted successfully',
+      message: revokedApiKeys.length > 0
+        ? `Admin deleted. API keys they created were revoked: ${revokedApiKeys.join(', ')}`
+        : 'Admin deleted successfully',
+      affectedApiKeys: revokedApiKeys,
     });
   } catch (error) {
+    if ((error as Error).name === 'LastAdminError') {
+      res.status(400).json({ success: false, error: (error as Error).message });
+      return;
+    }
     logger.error('Failed to delete admin', { error: (error as Error).message });
     res.status(500).json({
       success: false,
@@ -479,14 +539,14 @@ router.post('/:id/approval-bypass', async (req: Request, res: Response) => {
       res.status(400).json({ success: false, error: 'Another administrator must allow this for you' });
       return;
     }
-    const until = await grantApprovalBypass(id);
+    const audit = await transactionAudit(req);
+    const until = await grantApprovalBypass(id, (client, allowedUntil) => audit(client, AuditActions.APPROVAL_BYPASS, {
+      entityType: 'admin', entityId: String(id), newValues: { until: allowedUntil.toISOString() },
+    }));
     if (!until) {
       res.status(404).json({ success: false, error: 'Admin not found' });
       return;
     }
-    await logAudit(req, AuditActions.APPROVAL_BYPASS, {
-      entityType: 'admin', entityId: String(id), newValues: { until: until.toISOString() },
-    });
     res.json({ success: true, data: { until } });
   } catch (error) {
     logger.error('Failed to allow sign-in without approval', { error: (error as Error).message });

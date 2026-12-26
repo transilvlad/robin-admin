@@ -133,8 +133,8 @@ Keys are managed from **Administration -> Access** or the admin-only API-key end
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api-keys` | List API key metadata |
-| POST | `/api-keys` | Create an API key and return the one-time plaintext secret |
+| GET | `/api-keys` | List API key metadata; `ownerless` marks a usable key without a recorded creator, `limitedToRole` one held to the role of a creator who is no longer an admin |
+| POST | `/api-keys` | Create an API key and return the one-time plaintext secret; made with an API key, it cannot have [more rights than that key](authentication.md#automation-api-keys) |
 | POST | `/api-keys/:id/revoke` | Revoke an API key |
 | DELETE | `/api-keys/:id` | Delete an API key record |
 | GET | `/security/ip-jail` | List IP jail entries (`includeInactive=true` optional) |
@@ -205,7 +205,7 @@ Errors:
 | Auto aliases | `GET /auto-aliases`, `POST /auto-aliases`, `PUT /auto-aliases/:id`, `DELETE /auto-aliases/:id` |
 | Queue | `GET /queue?page=&limit=&state=&protocol=&search=`, `GET /queue/stats`, `GET /queue/nodes`, `GET /queue/:uid`, `POST /queue/:uid/retry`, `POST /queue/:uid/bounce`, `DELETE /queue/:uid`, `POST /queue/bulk/{retry,bounce,delete}` `{uids}`, `POST /queue/adopt` `{fromNode \| unowned: true, dryRun}` (admin); each takes `?serviceId=` for the Robin service to ask |
 | Robin metrics | `GET /metrics/live`, `GET /metrics/history`, `GET /metrics/raw`, `GET /metrics/stats` |
-| Robin config | `GET /robin-config/files`, `GET /robin-config/server-ids`, `GET /robin-config/file/:fileName?serverId=`, `PUT /robin-config/:serverId/:fileName`, `DELETE /robin-config/:serverId/:fileName`, `POST /robin-config/reload` |
+| Robin config (`PUT` takes `{config, expectedSha256?}`: the `sha256` of the version the change is based on, or `null` for a new file; HTTP 409 when the file has changed since) | `GET /robin-config/files`, `GET /robin-config/server-ids`, `GET /robin-config/file/:fileName?serverId=`, `PUT /robin-config/:serverId/:fileName`, `DELETE /robin-config/:serverId/:fileName`, `POST /robin-config/reload` |
 | Dashboard | `GET /dashboard`, `GET /dashboard/fleet` |
 | Fleet | `GET /fleet/services`, `GET /fleet/services/enabled`, `GET /fleet/services/:serviceId` plus create/update/delete and health checks |
 | Fleet capabilities | `GET /fleet/capabilities` (per service: each feature's `available` and `reason`; per type: what any enabled service can do), `GET /fleet/capabilities/matrix` (the same rules for every setup, for Fleet → Docs) |
@@ -278,7 +278,8 @@ Module responses include these runtime fields in addition to the catalog/install
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/config/reporting-usage` | Return raw DMARC, TLSRPT, and forensic report counts, date ranges, and storage usage |
-| POST | `/config/cleanup-reporting` | Delete raw DMARC, TLSRPT, and forensic reports older than the configured reporting retention window |
+| POST | `/config/cleanup-reporting` | Delete raw DMARC, TLSRPT, and forensic reports older than `retentionDays` (required, 1 to 3650) |
+| POST | `/config/cleanup-audit-log` | Delete audit log entries older than `retentionDays` (required, 1 to 3650) |
 
 ## Security settings endpoints
 
@@ -320,7 +321,7 @@ Rspamd is managed as an isolated integration. Availability depends on readable m
 | POST | `/rspamd/dkim/domains` | Create DKIM domain policy |
 | PUT | `/rspamd/dkim/domains/:id` | Update domain, signing domain, and rotation policy |
 | GET | `/rspamd/dkim/signing-stats` | For each domain, messages Robin signed and failed to sign over the last 24 hours: `{ domainId, signed, failures, failuresByReason }`, with `signed` and `failures` `null` when no Robin reported them |
-| GET | `/rspamd/dkim/domains/:id/selectors` | List selector history for one domain; a staged selector carries `delivery` (`mode`, `delivered`, and `pending` Robin services) |
+| GET | `/rspamd/dkim/domains/:id/selectors` | List selector history for one domain; a staged selector carries `delivery` (`mode`, `delivered`, `pending` signers, and a `reason` when it waits for more than an agent) |
 | POST | `/rspamd/dkim/domains/:id/keys` | Generate a key for a domain, staged; `409` while the domain has a staged key |
 | POST | `/rspamd/dkim/domains/:id/rotate` | Generate a replacement key, staged; `409` while the domain has a staged key |
 | POST | `/rspamd/dkim/domains/:id/import` | Import a PEM private key (`selector`, `privateKey`), staged; `409` while the domain has a staged key |

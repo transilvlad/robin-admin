@@ -7,8 +7,8 @@ import { adminUidsByEmail, createApiKey, deleteApiKey, listApiKeys, revokeApiKey
 import { getConfig } from '../db/queries/config.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
-import { logAudit, AuditActions } from '../middleware/audit.js';
-import { parseList } from '../middleware/security.js';
+import { logAudit, transactionAudit, AuditActions } from '../middleware/audit.js';
+import { cidrsWithin, hasApiKeyScope, parseList } from '../middleware/security.js';
 import { logger } from '../logger.js';
 import type { AdminRole } from '../types/index.js';
 import { routeParam } from './params.js';
@@ -52,6 +52,31 @@ const VALID_SCOPES = new Set([
   'api:read',
   'api:write',
 ]);
+
+// No wildcard covers these; their routes ask for the scope by name.
+const NAMED_ONLY_SCOPES = new Set(['approvals:request', 'module-alerts:publish']);
+
+/** What the key making the request asks for beyond its own rights, or null. */
+function beyondOwnRights(
+  req: Request,
+  wanted: { scopes: string[]; allowedCidrs: string[]; approvalSkipKnownAddress: boolean; approvalUsers: string[] },
+): string | null {
+  const own = req.apiKey;
+  if (!own) return null;
+  const scopes = wanted.scopes.filter((scope) => (
+    NAMED_ONLY_SCOPES.has(scope) ? !own.scopes.includes(scope) : !hasApiKeyScope(req, scope)
+  ));
+  if (scopes.length > 0) return `scopes it does not have: ${scopes.join(', ')}`;
+  if (own.allowedCidrs.length > 0 && (wanted.allowedCidrs.length === 0 || !cidrsWithin(wanted.allowedCidrs, own.allowedCidrs))) {
+    return 'addresses outside its own allowed CIDRs';
+  }
+  if (wanted.approvalSkipKnownAddress && !own.approvalSkipKnownAddress) return 'approvals without asking at a known address';
+  if (wanted.scopes.includes('approvals:request') && own.approvalUsers.length > 0
+    && (wanted.approvalUsers.length === 0 || !wanted.approvalUsers.every((uid) => own.approvalUsers.includes(uid)))) {
+    return 'approvals from users outside its own list';
+  }
+  return null;
+}
 
 router.use(requireAuth);
 router.use(requireAdmin);
@@ -104,6 +129,18 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
+    const cidrs = parseList(allowedCidrs);
+    const beyond = beyondOwnRights(req, {
+      scopes: requestedScopes,
+      allowedCidrs: cidrs,
+      approvalSkipKnownAddress: approvals && approvalSkipKnownAddress === true,
+      approvalUsers: users.map((user) => user.uid),
+    });
+    if (beyond) {
+      res.status(403).json({ success: false, error: `An API key cannot create a key with ${beyond}` });
+      return;
+    }
+
     const cfg = await getConfig();
     const maxLifetimeMs = cfg.apiKeyMaxLifetimeDays * 24 * 60 * 60 * 1000;
     let expiry: Date;
@@ -127,25 +164,25 @@ router.post('/', async (req: Request, res: Response) => {
       expiry = new Date(Date.now() + maxLifetimeMs);
     }
 
+    const audit = await transactionAudit(req);
     const result = await createApiKey({
       name: name.trim(),
       role,
       scopes: requestedScopes,
-      allowedCidrs: parseList(allowedCidrs),
-      createdBy: req.session.admin?.id ?? null,
+      allowedCidrs: cidrs,
+      // A key made with a key belongs to the same administrator, and ends with them.
+      createdBy: req.apiKey ? req.apiKey.createdBy : req.session.admin?.id ?? null,
       expiresAt: expiry,
       approvalSkipKnownAddress: approvals && approvalSkipKnownAddress === true,
       approvalUsers: users.map((user) => user.uid),
-    });
-
-    await logAudit(req, AuditActions.API_KEY_CREATE, {
+    }, (client, key) => audit(client, AuditActions.API_KEY_CREATE, {
       entityType: 'api-key',
-      entityId: String(result.key.id),
+      entityId: String(key.id),
       newValues: {
-        name: result.key.name, role: result.key.role, scopes: result.key.scopes,
-        ...(approvals && { approvalSkipKnownAddress: result.key.approvalSkipKnownAddress, approvalUsers: result.key.approvalUsers }),
+        name: key.name, role: key.role, scopes: key.scopes,
+        ...(approvals && { approvalSkipKnownAddress: key.approvalSkipKnownAddress, approvalUsers: key.approvalUsers }),
       },
-    });
+    }));
 
     res.status(201).json({
       success: true,

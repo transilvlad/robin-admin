@@ -5,7 +5,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Activity, Bell, Plus, Edit, Trash2, Shield, Eye, Pencil, KeyRound, ShieldOff, X, Users, Radio } from 'lucide-react';
-import { adminsApi, apiKeysApi, ApiError, type ApiKey } from '../api/client';
+import { adminsApi, apiKeysApi, ApiError, type AffectedApiKeys, type ApiKey } from '../api/client';
 import { AdminNotice, SettingsCard, StatusBadge } from '../components/administration/AdminPrimitives';
 import { Table } from '../components/ui/Table';
 import { Button } from '../components/ui/Button';
@@ -147,14 +147,23 @@ export function AdminsPage() {
     setShowModal(true);
   };
 
+  const showAffectedApiKeys = ({ affectedApiKeys = [], limitedApiKeys = [] }: AffectedApiKeys) => {
+    if (affectedApiKeys.length === 0 && limitedApiKeys.length === 0) return;
+    setNotice(affectedApiKeys.length > 0
+      ? `These API keys, created by that administrator, stopped working: ${affectedApiKeys.join(', ')}`
+      : `These API keys, created by that administrator, can now do no more than their new role allows: ${limitedApiKeys.join(', ')}`);
+    void fetchApiKeys();
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setNotice('');
     setIsSaving(true);
 
     try {
       if (editingAdmin) {
-        await adminsApi.update(editingAdmin.id, {
+        const response = await adminsApi.update(editingAdmin.id, {
           name: formName,
           email: formEmail,
           password: formPassword || undefined,
@@ -162,6 +171,7 @@ export function AdminsPage() {
           allowedCidrs: formAllowedCidrs,
           disabled: formDisabled,
         });
+        showAffectedApiKeys(response);
       } else {
         if (!formPassword) {
           setFormError('Password is required');
@@ -197,8 +207,10 @@ export function AdminsPage() {
     }
     if (!(await confirm(`Delete admin ${admin.name} <${admin.email}>?`))) return;
 
+    setNotice('');
     try {
-      await adminsApi.delete(admin.id);
+      const response = await adminsApi.delete(admin.id);
+      showAffectedApiKeys(response);
       fetchAdmins();
     } catch (err) {
       alert(err instanceof ApiError ? err.message : 'Failed to delete admin');
@@ -458,7 +470,15 @@ export function AdminsPage() {
                         <span>{key.keyPrefix}...</span>
                         <StatusBadge tone="info">{key.role}</StatusBadge>
                         <span>{key.scopes.join(', ')}</span>
+                        {key.ownerless && <StatusBadge tone="warning">No owner</StatusBadge>}
+                        {key.limitedToRole && <StatusBadge tone="warning">Limited to {key.limitedToRole}</StatusBadge>}
                       </div>
+                      {key.ownerless && (
+                        <div className="mt-1 text-xs text-amber-700 dark:text-amber-300">The administrator who created this key no longer exists. Revoke it if nothing uses it any more.</div>
+                      )}
+                      {key.limitedToRole && (
+                        <div className="mt-1 text-xs text-amber-700 dark:text-amber-300">The administrator who created this key is no longer an admin, so it can do no more than their role allows and can no longer send data in, read DKIM keys or ask for sign-in approvals. Replace it if it needs more.</div>
+                      )}
                       <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">Last used {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : 'never'}{key.lastUsedIp ? ` from ${key.lastUsedIp}` : ''}</div>
                     </div>
                     {!key.revokedAt && <Button variant="danger" onClick={() => handleRevokeApiKey(key.id)}>Revoke</Button>}
