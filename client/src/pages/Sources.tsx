@@ -15,6 +15,7 @@ import {
 import { PageHeader } from '../components/ui/PageHeader';
 import { Table, type Column } from '../components/ui/Table';
 import { reportingApi } from '../api/client';
+import { useCanEdit } from '../hooks/useAuth';
 import { TimeframeControl } from '../components/reporting/TimeframeControl';
 import { useTimeframe } from '../components/reporting/useTimeframe';
 import {
@@ -65,6 +66,7 @@ const REVIEW_ACTIONS: { state: SourceReviewState; label: string }[] = [
 const PAGE_SIZE = 50;
 
 export default function SourcesPage() {
+  const canEdit = useCanEdit();
   const { query, from, to, setRange, clear } = useTimeframe();
 
   const [bucket, setBucket] = useState<SourceBucket | 'all'>('non_compliant');
@@ -227,7 +229,7 @@ export default function SourcesPage() {
         title="Sources"
         description="Every service sending mail as your domains, grouped across the whole fleet. Work the non-compliant and unknown buckets; forwarders are benign by definition."
         actions={
-          <button
+          canEdit && <button
             className="btn btn-secondary"
             onClick={resolveNames}
             disabled={resolving}
@@ -345,7 +347,7 @@ export default function SourcesPage() {
         <SourceDetail
           source={selected}
           onClose={() => setSelected(null)}
-          onReview={applyReview}
+          onReview={canEdit ? applyReview : undefined}
           timeframeQueryString={new URLSearchParams(
             Object.entries(query).filter(([, v]) => v) as [string, string][]
           ).toString()}
@@ -363,7 +365,7 @@ function SourceDetail({
 }: {
   source: SourceAggregate;
   onClose: () => void;
-  onReview: (source: SourceAggregate, state: SourceReviewState) => void;
+  onReview?: (source: SourceAggregate, state: SourceReviewState) => void;
   timeframeQueryString: string;
 }) {
   const reasons = Object.entries(source.breakdown.byReason).filter(([, v]) => v > 0);
@@ -498,7 +500,7 @@ function SourceDetail({
             Applies to this service across every domain it sends for. Current:{' '}
             <span className="font-medium">{source.reviewState}</span>
           </p>
-          <div className="mt-3 flex flex-wrap gap-2">
+          {onReview && <div className="mt-3 flex flex-wrap gap-2">
             {REVIEW_ACTIONS.map((a) => (
               <button
                 key={a.state}
@@ -509,7 +511,7 @@ function SourceDetail({
                 {a.label}
               </button>
             ))}
-          </div>
+          </div>}
         </section>
 
         <Link

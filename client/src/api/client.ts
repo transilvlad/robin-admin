@@ -46,6 +46,7 @@ import type {
   QueueNodes,
   QueueBounceResult,
   QueueDeleteResult,
+  QueueRetryResult,
   QueueAdoptResult,
    AuditLogEntry,
    AdminModule,
@@ -250,6 +251,12 @@ const REQUEST_TIMEOUT_MS = 30_000;
 // The server gives a change to Robin's queue five minutes, as it works item by item.
 const QUEUE_CHANGE_TIMEOUT_MS = 5.5 * 60_000;
 let csrfToken: string | null = null;
+// The account this tab shows. Another tab can replace the browser's session.
+let accountId: number | null = null;
+// Set once the browser turned out to be signed in to another account: what this
+// tab shows is not that account's, so it changes nothing more until it is
+// reloaded, or signed in again itself.
+let accountChanged = false;
 
 /**
  * Custom error class for API errors.
@@ -266,6 +273,32 @@ class ApiError extends Error {
   }
 }
 
+function otherAccountError(): ApiError {
+  return new ApiError('Another account is now signed in to this browser. Reload the page to continue.', 403);
+}
+
+/**
+ * Gets the CSRF token of the browser's session, once that session is known to
+ * be this tab's account. The token comes first: if the session is replaced in
+ * between, the token is the old session's and the server refuses it.
+ */
+async function fetchCsrfToken(): Promise<string | null> {
+  let token: string | null;
+  try {
+    const response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include' });
+    token = (await parseResponseBody(response)).data?.csrfToken ?? null;
+  } catch {
+    return null;
+  }
+  if (token && accountId !== null) {
+    const current = await request<ApiResponse<CurrentUser>>('/auth/me');
+    if (current.data?.id !== accountId) {
+      accountChanged = true;
+    }
+  }
+  return token;
+}
+
 /**
  * Core request function for all API calls.
  * 
@@ -280,23 +313,20 @@ class ApiError extends Error {
 async function request<T>(
   endpoint: string,
   options: RequestInit = {},
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  retryStaleToken = true
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(method);
   const csrfExempt = endpoint === '/auth/login'
     || endpoint === '/setup';
 
-  if (unsafe && !csrfExempt && !csrfToken) {
-    try {
-      const csrfResponse = await fetch(`${API_BASE}/auth/csrf`, {
-        credentials: 'include',
-      });
-      const csrfData = await parseResponseBody(csrfResponse);
-      csrfToken = csrfData.data?.csrfToken ?? null;
-    } catch {
-      csrfToken = null;
+  if (unsafe && !csrfExempt) {
+    if (!csrfToken && !accountChanged) {
+      const token = await fetchCsrfToken();
+      if (!accountChanged) csrfToken = token;
     }
+    if (accountChanged) throw otherAccountError();
   }
 
   const headers = new Headers(options.headers as HeadersInit | undefined);
@@ -340,6 +370,14 @@ async function request<T>(
   const data = await parseResponseBody(response);
   if (data?.data?.csrfToken) {
     csrfToken = data.data.csrfToken;
+  }
+
+  // A sign-in from another tab replaced the session, and with it the token.
+  // The server refused before doing anything, so one retry is safe; it gets a
+  // token only if the session is still this account's.
+  if (unsafe && retryStaleToken && response.status === 403 && data.error === 'Invalid CSRF token') {
+    csrfToken = null;
+    return request<T>(endpoint, options, timeoutMs, false);
   }
 
   if (!response.ok || data.success === false) {
@@ -422,24 +460,49 @@ export interface PendingApproval {
 }
 
 // Auth API
+function signedInAs<T extends ApiResponse<object>>(response: T): T {
+  if (response.data && 'id' in response.data) {
+    accountId = response.data.id as number;
+    accountChanged = false;
+  }
+  return response;
+}
+
+function forgetAccount(): void {
+  csrfToken = null;
+  accountId = null;
+}
+
 export const authApi = {
   login: (email: string, password: string) =>
     request<ApiResponse<CurrentUser | { approval: PendingApproval }>>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    }),
+    }).then(signedInAs),
 
   /** Waits up to 25 seconds for the pending sign-in's approval. */
   loginApproval: () =>
-    request<ApiResponse<CurrentUser | { status: 'pending' }>>('/auth/login/approval?wait=25'),
+    request<ApiResponse<CurrentUser | { status: 'pending' }>>('/auth/login/approval?wait=25').then(signedInAs),
 
   logout: () =>
-    request<ApiResponse>('/auth/logout', { method: 'POST' }).finally(() => {
-      csrfToken = null;
-    }),
+    request<ApiResponse>('/auth/logout', { method: 'POST' }).then(
+      (response) => {
+        forgetAccount();
+        return response;
+      },
+      (error) => {
+        if (error instanceof ApiError && error.status === 401) forgetAccount();
+        throw error;
+      },
+    ),
 
   me: () =>
-    request<ApiResponse<CurrentUser>>('/auth/me'),
+    request<ApiResponse<CurrentUser>>('/auth/me').then((response) => {
+      // The account the tab loaded as stays its account.
+      if (accountId === null) return signedInAs(response);
+      if (response.data && response.data.id !== accountId) accountChanged = true;
+      return response;
+    }),
 
   getSetupStatus: () =>
     request<ApiResponse<SetupStatus>>('/setup/status'),
@@ -482,6 +545,17 @@ export interface ApiKey {
   lastUsedIp: string | null;
   approvalSkipKnownAddress: boolean;
   approvalUsers: string[];
+  /** Usable, but the account that created it no longer exists. */
+  ownerless?: boolean;
+  /** Usable, but held to this role: the account that created it is no longer an admin. */
+  limitedToRole?: AdminRole;
+}
+
+/** API keys that stopped working with the account that created them. */
+export interface AffectedApiKeys {
+  affectedApiKeys?: string[];
+  /** API keys now limited to the lowered role of the account that created them. */
+  limitedApiKeys?: string[];
 }
 
 export interface CreatedApiKey extends ApiKey {
@@ -776,20 +850,8 @@ export const rspamdApi = {
       body: JSON.stringify({ confirm: true }),
     }),
 
-  importTrainingFile: async (label: 'spam' | 'ham', fileName: string, bytes: ArrayBuffer, serviceId?: string) => {
-    if (!csrfToken) {
-      try {
-        const csrfResponse = await fetch(`${API_BASE}/auth/csrf`, {
-          credentials: 'include',
-        });
-        const csrfData = await csrfResponse.json();
-        csrfToken = csrfData.data?.csrfToken ?? null;
-      } catch {
-        csrfToken = null;
-      }
-    }
-
-    return request<ApiResponse<{
+  importTrainingFile: (label: 'spam' | 'ham', fileName: string, bytes: ArrayBuffer, serviceId?: string) =>
+    request<ApiResponse<{
       job: RspamdTrainingImportJob | null;
       samples: RspamdTrainingSample[];
       skipped: Array<{ fileName: string; reason: string }>;
@@ -799,8 +861,7 @@ export const rspamdApi = {
       headers: {
         'Content-Type': 'application/octet-stream',
       },
-    });
-  },
+    }),
 
   getImport: (id: number) =>
     request<ApiResponse<RspamdTrainingImportJob>>(`/rspamd/training/imports/${id}`),
@@ -845,10 +906,10 @@ export const profileApi = {
   get: () =>
     request<ApiResponse<CurrentUser>>('/profile'),
 
-  update: (name: string, email: string) =>
+  update: (name: string, email: string, currentPassword?: string) =>
     request<ApiResponse<CurrentUser>>('/profile', {
       method: 'PUT',
-      body: JSON.stringify({ name, email }),
+      body: JSON.stringify({ name, email, currentPassword }),
     }),
 
   changePassword: (currentPassword: string, newPassword: string) =>
@@ -951,14 +1012,16 @@ export const configApi = {
       };
     }>>('/config/reporting-usage'),
 
-  cleanupReporting: () =>
+  cleanupReporting: (retentionDays: number) =>
     request<ApiResponse<{ dmarc: number; tlsrpt: number; forensic: number; total: number }>>('/config/cleanup-reporting', {
       method: 'POST',
+      body: JSON.stringify({ retentionDays }),
     }),
 
-  cleanupAuditLog: () =>
+  cleanupAuditLog: (retentionDays: number) =>
     request<ApiResponse<{ deleted: number }>>('/config/cleanup-audit-log', {
       method: 'POST',
+      body: JSON.stringify({ retentionDays }),
     }),
 
   rotateIngestionSecret: (secret: string) =>
@@ -1074,13 +1137,13 @@ export const adminsApi = {
     }),
 
   update: (id: number, data: { name?: string; email?: string; password?: string; role?: AdminRole; allowedCidrs?: string; disabled?: boolean }) =>
-    request<ApiResponse<Admin>>(`/admins/${id}`, {
+    request<ApiResponse<Admin> & AffectedApiKeys>(`/admins/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
 
   delete: (id: number) =>
-    request<ApiResponse>(`/admins/${id}`, { method: 'DELETE' }),
+    request<ApiResponse & AffectedApiKeys>(`/admins/${id}`, { method: 'DELETE' }),
 };
 
 // Users API
@@ -1212,7 +1275,7 @@ export const queueApi = {
     }, QUEUE_CHANGE_TIMEOUT_MS),
 
   retry: (uid: string, serviceId?: string) =>
-    request<ApiResponse>(queuePath(`/${encodeURIComponent(uid)}/retry`, serviceId), { method: 'POST' }, QUEUE_CHANGE_TIMEOUT_MS),
+    request<ApiResponse<QueueRetryResult>>(queuePath(`/${encodeURIComponent(uid)}/retry`, serviceId), { method: 'POST' }, QUEUE_CHANGE_TIMEOUT_MS),
 
   delete: (uid: string, serviceId?: string) =>
     request<ApiResponse<QueueDeleteResult>>(queuePath(`/${encodeURIComponent(uid)}`, serviceId), { method: 'DELETE' }, QUEUE_CHANGE_TIMEOUT_MS),
@@ -1221,7 +1284,7 @@ export const queueApi = {
     request<ApiResponse<QueueBounceResult>>(queuePath(`/${encodeURIComponent(uid)}/bounce`, serviceId), { method: 'POST' }, QUEUE_CHANGE_TIMEOUT_MS),
 
   bulkRetry: (uids: string[], serviceId?: string) =>
-    request<ApiResponse>(queuePath('/bulk/retry', serviceId), {
+    request<ApiResponse<QueueRetryResult>>(queuePath('/bulk/retry', serviceId), {
       method: 'POST',
       body: JSON.stringify({ uids }),
     }, QUEUE_CHANGE_TIMEOUT_MS),
@@ -1311,7 +1374,7 @@ export const robinConfigApi = {
 
   // Force Robin to re-pull config from the DB and hot-reload (Robin self-syncs).
   reload: (serviceId?: string) =>
-    request<ApiResponse<{ status?: string; message?: string; applied: boolean; restartRequired?: boolean }>>(
+    request<ApiResponse<{ status?: string; message?: string; applied: boolean; restartRequired?: boolean; sync?: import('../types/robin-config').RobinConfigSync }>>(
       '/robin-config/reload',
       { method: 'POST', body: JSON.stringify({ serviceId }) }
     ),
@@ -1327,10 +1390,11 @@ export const robinConfigApi = {
   get: (serverId: string, fileName: string) =>
     request<ApiResponse<import('../types/robin-config').ConfigEntry>>(`/robin-config/${serverId}/${fileName}`),
 
-  update: (serverId: string, fileName: string, config: Record<string, unknown>) =>
+  /** expectedSha256: the version edited, or null for a new file; left out, the save replaces whatever is stored. */
+  update: (serverId: string, fileName: string, config: Record<string, unknown>, expectedSha256?: string | null) =>
     request<ApiResponse<import('../types/robin-config').ConfigEntry>>(
       `/robin-config/${serverId}/${fileName}`,
-      { method: 'PUT', body: JSON.stringify({ config }) }
+      { method: 'PUT', body: JSON.stringify({ config, expectedSha256 }) }
     ),
 
   getClamavLink: (serverId: string) =>
@@ -1344,6 +1408,11 @@ export const robinConfigApi = {
 
   delete: (serverId: string, fileName: string) =>
     request<ApiResponse<void>>(`/robin-config/${serverId}/${fileName}`, { method: 'DELETE' }),
+};
+
+export const robinApi = {
+  sendTest: (payload: Record<string, unknown>) =>
+    request<ApiResponse<Record<string, unknown>>>('/robin/send', { method: 'POST', body: JSON.stringify(payload) }),
 };
 
 export const clamavApi = {

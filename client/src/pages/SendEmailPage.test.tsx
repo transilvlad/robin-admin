@@ -1,18 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SendEmailPage } from './SendEmailPage';
 
-const { robinConfigGet, useServicesMock, fetchMock } = vi.hoisted(() => ({
+const { robinConfigGet, useServicesMock, fetchMock, auth } = vi.hoisted(() => ({
+  auth: { canEdit: true },
   robinConfigGet: vi.fn(),
   useServicesMock: vi.fn(),
   fetchMock: vi.fn(),
 }));
 
-vi.mock('../api/client', () => ({
+// The real request helper runs, so the test sees the headers the server checks.
+vi.mock('../api/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../api/client')>(),
   robinConfigApi: {
     get: robinConfigGet,
   },
 }));
+
+vi.mock('../hooks/useAuth', () => ({ useCanEdit: () => auth.canEdit }));
 
 vi.mock('../context/ServiceContext', () => ({
   useServices: () => useServicesMock(),
@@ -60,12 +65,14 @@ describe('SendEmailPage', () => {
   beforeEach(() => {
     cleanup();
     vi.clearAllMocks();
+    auth.canEdit = true;
     vi.stubGlobal('fetch', fetchMock);
     robinConfigGet.mockResolvedValue({ data: null });
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, data: { queued: true } }),
-    });
+    fetchMock.mockImplementation(async (url: string) => new Response(JSON.stringify(
+      url.endsWith('/auth/csrf')
+        ? { success: true, data: { csrfToken: 'csrf-test-token' } }
+        : { success: true, data: { queued: true } },
+    )));
     useServicesMock.mockReturnValue(buildServicesState(true));
   });
 
@@ -77,6 +84,14 @@ describe('SendEmailPage', () => {
     expect(await screen.findByText('No enabled Robin service is currently selected.')).toBeInTheDocument();
   });
 
+  it('does not offer sending to a viewer, whom the server refuses', async () => {
+    auth.canEdit = false;
+    render(<SendEmailPage />);
+
+    expect(await screen.findByText('Sending needs the editor role.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /send email/i })).toBeDisabled();
+  });
+
   it('includes the selected Robin service id when queueing a delivery test', async () => {
     render(<SendEmailPage />);
 
@@ -84,11 +99,11 @@ describe('SendEmailPage', () => {
     fireEvent.change(screen.getByLabelText('Recipients'), { target: { value: 'recipient@example.test' } });
     fireEvent.click(screen.getByRole('button', { name: /send email/i }));
 
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalled();
-    });
+    expect(await screen.findByText('Email queued successfully!')).toBeInTheDocument();
 
-    const [, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1] as [string, RequestInit];
+    expect(url).toMatch(/\/robin\/send$/);
+    expect(new Headers(init.headers).get('X-CSRF-Token')).toBe('csrf-test-token');
     expect(JSON.parse(String(init.body))).toMatchObject({
       serviceId: 'robin-east',
       envelopes: [{

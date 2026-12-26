@@ -31,7 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { clamavApi, robinConfigApi } from '../api/client';
+import { ApiError, clamavApi, robinConfigApi } from '../api/client';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Spinner } from '../components/ui/Spinner';
 import { appIcons } from '../constants/appIcons';
@@ -58,10 +58,11 @@ import { StalwartConfigForm } from '../components/robin-config/StalwartConfigFor
 import { UsersConfigForm } from '../components/robin-config/UsersConfigForm';
 import { VaultConfigForm } from '../components/robin-config/VaultConfigForm';
 import { JsonConfigForm } from '../components/robin-config/JsonConfigForm';
+import { useConfirm } from '../context/ConfirmContext';
 import { useServices } from '../context/ServiceContext';
 import type { ClamavConfigState } from '../types';
 import { largestMessageSizeLimit, withOverride } from '../utils/clamavStreamLimit';
-import type { ConfigFileInfo, ConfigFileData } from '../types/robin-config';
+import type { ConfigFileInfo, ConfigFileData, RobinConfigSync } from '../types/robin-config';
 
 // Icon mapping for config files
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -114,7 +115,34 @@ const LABELS: Record<string, string> = {
   'stalwart.json5': 'Stalwart',
 };
 
+// Robin also lists the files it had no reason to write.
+const BENIGN_SKIP = /\((?:no change|excluded)\)$/;
+
+/** The stored files and override settings that Robin did not take over. */
+function SyncProblems({ sync }: { sync?: RobinConfigSync }) {
+  const skipped = (sync?.skippedFiles ?? []).filter((entry) => !BENIGN_SKIP.test(entry));
+  const ignored = Object.entries(sync?.ignoredOverrides ?? {}).filter(([, paths]) => paths.length > 0);
+  if (skipped.length === 0 && ignored.length === 0) return null;
+  return (
+    <div role="alert" className="mb-6 rounded-lg bg-amber-50 p-4 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+      {skipped.length > 0 && (
+        <>
+          <p className="font-medium">Robin did not take over these files:</p>
+          <ul className="mb-2 list-disc pl-5">{skipped.map((entry) => <li key={entry}>{entry}</li>)}</ul>
+        </>
+      )}
+      {ignored.length > 0 && (
+        <>
+          <p className="font-medium">Robin ignores these override settings:</p>
+          <ul className="list-disc pl-5">{ignored.map(([file, paths]) => <li key={file}>{file}: {paths.join(', ')}</li>)}</ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function RobinConfigPage() {
+  const confirm = useConfirm();
   const { clamavServices, robinServices = [] } = useServices();
   const [files, setFiles] = useState<ConfigFileInfo[]>([]);
   const [serverIds, setServerIds] = useState<string[]>([]);
@@ -133,6 +161,10 @@ export function RobinConfigPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [hasChanges, setHasChanges] = useState(false);
+  const [syncResult, setSyncResult] = useState<RobinConfigSync>();
+  const [isTextInvalid, setIsTextInvalid] = useState(false);
+  // Set when a save was refused because the stored file is newer than the one edited.
+  const [hasConflict, setHasConflict] = useState(false);
   const [showSaveAsModal, setShowSaveAsModal] = useState(false);
   const [newServerId, setNewServerId] = useState('');
   const [clamavLink, setClamavLink] = useState<string | null>(null);
@@ -143,6 +175,17 @@ export function RobinConfigPage() {
   // Counts ClamAV link requests, and selection changes, so a slow answer is
   // not applied to another file or server.
   const clamavLinkRequest = useRef(0);
+  const selection = `${selectedServerId}/${selectedFile}`;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const configRequest = useRef(0);
+
+  useEffect(() => {
+    if (!hasChanges) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasChanges]);
 
   // Fetch files list and server IDs
   const fetchFiles = useCallback(async () => {
@@ -177,10 +220,18 @@ export function RobinConfigPage() {
 
   // Fetch specific config file
   const fetchConfig = useCallback(async () => {
-    if (!selectedFile) return;
+    // A save that ends after the selection moved on must not load its own file here.
+    if (!selectedFile || selectionRef.current !== `${selectedServerId}/${selectedFile}`) return;
 
+    const request = ++configRequest.current;
     setIsLoadingConfig(true);
     setError('');
+    // Another file's content must not stay behind to be saved under this name.
+    setConfigData(null);
+    setEditedConfig(null);
+    setHasChanges(false);
+    setIsTextInvalid(false);
+    setHasConflict(false);
     try {
       const [response, clamavLinkResponse] = await Promise.all([
         robinConfigApi.getFile(selectedFile, selectedServerId),
@@ -188,6 +239,7 @@ export function RobinConfigPage() {
           ? robinConfigApi.getClamavLink(selectedServerId)
           : Promise.resolve(null),
       ]);
+      if (request !== configRequest.current) return;
       setConfigData(response.data ?? null);
       
       // For non-default server, merge base with override for editing
@@ -207,14 +259,10 @@ export function RobinConfigPage() {
         setClamavLinkInherited(false);
         setLinkedClamavConfig(null);
       }
-      
-      setHasChanges(false);
     } catch (err) {
-      setError('Failed to load configuration');
-      setConfigData(null);
-      setEditedConfig(null);
+      if (request === configRequest.current) setError('Failed to load configuration');
     } finally {
-      setIsLoadingConfig(false);
+      if (request === configRequest.current) setIsLoadingConfig(false);
     }
   }, [selectedFile, selectedServerId]);
 
@@ -281,18 +329,30 @@ export function RobinConfigPage() {
     setSuccess('');
   };
 
+  const mayDiscardChanges = async () => !hasChanges
+    || await confirm(`Discard the unsaved changes to ${LABELS[selectedFile ?? ''] ?? selectedFile}?`);
+
+  const selectFile = async (fileName: string) => {
+    if (fileName !== selectedFile && await mayDiscardChanges()) setSelectedFile(fileName);
+  };
+
+  const selectServer = async (serverId: string) => {
+    if (serverId !== selectedServerId && await mayDiscardChanges()) setSelectedServerId(serverId);
+  };
+
   // Save config
-  const handleSave = async () => {
-    if (!selectedFile || !editedConfig) return;
+  const handleSave = async (overwrite = false) => {
+    if (!selectedFile || !editedConfig || !configData) return;
 
     setIsSaving(true);
     setError('');
     setSuccess('');
+    setHasConflict(false);
 
     try {
       // For non-default server, save only the override
       let configToSave = editedConfig;
-      if (selectedServerId !== 'default' && configData?.base.config) {
+      if (selectedServerId !== 'default') {
         // Extract only changed fields
         const overrideConfig: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(editedConfig)) {
@@ -303,7 +363,14 @@ export function RobinConfigPage() {
         configToSave = overrideConfig;
       }
 
-      await robinConfigApi.update(selectedServerId, selectedFile, configToSave);
+      const loaded = selectedServerId === 'default' ? configData.base : configData.override;
+      const saved = (await robinConfigApi.update(
+        selectedServerId, selectedFile, configToSave, overwrite ? undefined : loaded?.sha256 ?? null,
+      )).data;
+      if (saved) {
+        // Should a later step fail, the next save starts from this version.
+        setConfigData(selectedServerId === 'default' ? { ...configData, base: saved } : { ...configData, override: saved });
+      }
       if (selectedFile === 'clamav.json5' && clamavLink !== loadedClamavLink) {
         await robinConfigApi.setClamavLink(selectedServerId, clamavLink);
         setLoadedClamavLink(clamavLink);
@@ -316,7 +383,8 @@ export function RobinConfigPage() {
       await fetchConfig(); // Refresh to get updated data
       await fetchFiles(); // Refresh server IDs list
     } catch (err) {
-      setError('Failed to save configuration');
+      setHasConflict(err instanceof ApiError && err.status === 409);
+      setError(err instanceof ApiError ? err.message : 'Failed to save configuration');
     } finally {
       setIsSaving(false);
     }
@@ -353,7 +421,10 @@ export function RobinConfigPage() {
         return;
       }
 
-      await robinConfigApi.update(serverId, selectedFile, overrideConfig);
+      const existing = (await robinConfigApi.getFile(selectedFile, serverId)).data?.override;
+      if (existing && !(await confirm(`Server "${serverId}" already has an override of this file. Replace it?`))) return;
+
+      await robinConfigApi.update(serverId, selectedFile, overrideConfig, existing?.sha256 ?? null);
       if (selectedFile === 'clamav.json5' && clamavLink) {
         await robinConfigApi.setClamavLink(serverId, clamavLink);
       }
@@ -367,7 +438,7 @@ export function RobinConfigPage() {
       await fetchFiles(); // Refresh server IDs list
       await fetchConfig();
     } catch (err) {
-      setError('Failed to save configuration');
+      setError(err instanceof ApiError ? err.message : 'Failed to save configuration');
     } finally {
       setIsSaving(false);
     }
@@ -476,6 +547,7 @@ export function RobinConfigPage() {
           <JsonConfigForm
             config={editedConfig}
             onChange={handleConfigChange}
+            onValidityChange={(valid) => { setIsTextInvalid(!valid); setHasChanges(true); }}
           />
         );
     }
@@ -486,8 +558,10 @@ export function RobinConfigPage() {
     setError('');
     setSuccess('');
     setRuntimeStatus(null);
+    setSyncResult(undefined);
     try {
       const res = await robinConfigApi.reload(reloadServiceId);
+      setSyncResult(res.data?.sync);
       if (res.data?.applied !== true) throw new Error('Robin did not confirm configuration application.');
       setApplyState(res.data.restartRequired ? 'restart-needed' : 'applied');
       setSuccess(res.data.restartRequired
@@ -536,7 +610,7 @@ export function RobinConfigPage() {
                 Refresh
               </button>
               <label className="text-sm">Reload target
-                <select className="input" value={reloadServiceId} disabled={isSyncing || isCheckingRuntime} onChange={e => { setReloadServiceId(e.target.value); setApplyState('unknown'); setSuccess(''); setRuntimeStatus(null); }}>
+                <select className="input" value={reloadServiceId} disabled={isSyncing || isCheckingRuntime} onChange={e => { setReloadServiceId(e.target.value); setApplyState('unknown'); setSuccess(''); setRuntimeStatus(null); setSyncResult(undefined); }}>
                   <option value="default">Configured default endpoint</option>
                   {robinServices.map(service => <option key={service.serviceId} value={service.serviceId}>{service.name}</option>)}
                 </select>
@@ -558,6 +632,8 @@ export function RobinConfigPage() {
         {applyState === 'restart-needed' && 'Runtime apply state: restart needed for settings reported by Robin.'}
       </p>
 
+      <SyncProblems sync={runtimeStatus ? runtimeStatus.sync as RobinConfigSync | undefined : syncResult} />
+
       {runtimeStatus && <details className="card mb-4 p-4" open>
         <summary>Loaded source fingerprints and reload capability</summary>
         <p className="my-2 text-sm text-gray-500">Reported by the selected Robin process, not inferred from database saves. Hashes cover normalized parsed source before secret expansion, not live listener or pool settings.</p>
@@ -567,7 +643,13 @@ export function RobinConfigPage() {
       {error && (
         <div className="bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 p-4 rounded-lg mb-6 flex items-center gap-2">
           <AlertTriangle className="w-5 h-5" />
-          {error}
+          <span className="flex-1">{error}{hasConflict && ' Your edits are still in the form below.'}</span>
+          {hasConflict && (
+            <>
+              <button type="button" className="btn btn-secondary" onClick={async () => { if (await mayDiscardChanges()) await fetchConfig(); }}>Load the newer version</button>
+              <button type="button" className="btn btn-secondary" onClick={async () => { if (await confirm('Replace the newer version with the one in this form?')) await handleSave(true); }}>Save mine over it</button>
+            </>
+          )}
         </div>
       )}
 
@@ -603,7 +685,8 @@ export function RobinConfigPage() {
                   return (
                     <button
                       key={file.fileName}
-                      onClick={() => setSelectedFile(file.fileName)}
+                      onClick={() => void selectFile(file.fileName)}
+                      disabled={isSaving}
                       className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-sm transition-colors ${
                         isActive
                           ? 'bg-robin-orange/10 text-robin-orange'
@@ -646,7 +729,8 @@ export function RobinConfigPage() {
                       <label className="text-sm text-gray-600 dark:text-gray-400">Server:</label>
                       <select
                         value={selectedServerId}
-                        onChange={(e) => setSelectedServerId(e.target.value)}
+                        onChange={(e) => void selectServer(e.target.value)}
+                        disabled={isSaving}
                         className="input py-1.5 text-sm"
                       >
                         {serverIds.map((id) => (
@@ -667,7 +751,7 @@ export function RobinConfigPage() {
                     {/* Save As button */}
                     <button
                       onClick={() => setShowSaveAsModal(true)}
-                      disabled={isSaving}
+                      disabled={isSaving || !configData || isTextInvalid}
                       className="btn btn-secondary"
                     >
                       <Copy className="w-4 h-4" />
@@ -675,8 +759,8 @@ export function RobinConfigPage() {
                     </button>
                     {/* Save button */}
                     <button
-                      onClick={handleSave}
-                      disabled={isSaving || !hasChanges}
+                      onClick={() => void handleSave()}
+                      disabled={isSaving || !hasChanges || isTextInvalid}
                       className="btn btn-primary"
                     >
                       {isSaving ? (
@@ -711,7 +795,7 @@ export function RobinConfigPage() {
                     <Spinner className="text-robin-orange" />
                   </div>
                 ) : (
-                  renderConfigForm()
+                  <fieldset disabled={isSaving} className="min-w-0">{renderConfigForm()}</fieldset>
                 )}
               </div>
             </div>

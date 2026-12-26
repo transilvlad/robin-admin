@@ -719,6 +719,14 @@ export interface ConfigFileData {
   } | null;
 }
 
+// What Robin did with the stored files at its last sync
+export interface RobinConfigSync {
+  // File name and reason, such as "server.json5 (rejected payload)"
+  skippedFiles?: string[];
+  // File name to the override settings Robin does not use
+  ignoredOverrides?: Record<string, string[]>;
+}
+
 // Config file definitions for UI
 export interface ConfigFileDefinition {
   fileName: string;

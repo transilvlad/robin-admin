@@ -91,6 +91,8 @@ export function AlertSettingsPage() {
   const [pauseReason, setPauseReason] = useState('');
   const [deliveryRetentionDays, setDeliveryRetentionDays] = useState(30);
   const [policy, setPolicy] = useState(operationsDefaults);
+  // What the server holds, so that a save sends only what was changed here.
+  const [savedPolicy, setSavedPolicy] = useState({ policy, deliveryRetentionDays });
   const [activeTab, setActiveTab] = useState<AlertTab>(() => {
     const saved = localStorage.getItem('robin-admin.alerts.tab');
     return saved === 'rules' || saved === 'policy' || saved === 'deliveries' ? saved : 'webhooks';
@@ -102,18 +104,21 @@ export function AlertSettingsPage() {
       const [webhooks, history] = await Promise.all([alertsApi.listWebhooks(), alertsApi.listDeliveries()]);
       setData(webhooks.data ?? null);
       setDeliveries(history.data ?? []);
-      if (webhooks.data?.runtime.deliveryRetentionDays) {
-        setDeliveryRetentionDays(webhooks.data.runtime.deliveryRetentionDays);
-      }
       const runtime = webhooks.data?.runtime;
-      if (runtime) setPolicy({
-        ...operationsDefaults(), alertsEnabled: runtime.enabled, alertInstanceName: runtime.instanceName,
-        alertEvaluationIntervalMs: runtime.evaluationIntervalMs,
-        alertDeliveryIntervalMs: runtime.workerIntervalMs, alertDeliveryConcurrency: runtime.deliveryConcurrency,
-        alertDeliveryExpiryMs: runtime.deliveryExpiryMs,
-        alertDeliveryMaxAttempts: runtime.maxAttempts, alertRetryBaseMs: runtime.baseRetryDelayMs,
-        alertRetryMaxMs: runtime.maxRetryDelayMs,
-      });
+      if (runtime) {
+        const loadedPolicy = {
+          ...operationsDefaults(), alertsEnabled: runtime.enabled, alertInstanceName: runtime.instanceName,
+          alertEvaluationIntervalMs: runtime.evaluationIntervalMs,
+          alertDeliveryIntervalMs: runtime.workerIntervalMs, alertDeliveryConcurrency: runtime.deliveryConcurrency,
+          alertDeliveryExpiryMs: runtime.deliveryExpiryMs,
+          alertDeliveryMaxAttempts: runtime.maxAttempts, alertRetryBaseMs: runtime.baseRetryDelayMs,
+          alertRetryMaxMs: runtime.maxRetryDelayMs,
+        };
+        const loadedRetentionDays = runtime.deliveryRetentionDays || 30;
+        setPolicy(loadedPolicy);
+        setDeliveryRetentionDays(loadedRetentionDays);
+        setSavedPolicy({ policy: loadedPolicy, deliveryRetentionDays: loadedRetentionDays });
+      }
       setError('');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load alerts');
@@ -229,12 +234,8 @@ export function AlertSettingsPage() {
   const saveAlertPolicy = () => {
     void run('Alert policy saved', async () => {
       await configApi.update({
-        alertDeliveryRetentionDays: deliveryRetentionDays, alertsEnabled: policy.alertsEnabled,
-        alertInstanceName: policy.alertInstanceName, alertEvaluationIntervalMs: policy.alertEvaluationIntervalMs,
-        alertDeliveryIntervalMs: policy.alertDeliveryIntervalMs, alertDeliveryConcurrency: policy.alertDeliveryConcurrency,
-        alertDeliveryExpiryMs: policy.alertDeliveryExpiryMs,
-        alertDeliveryMaxAttempts: policy.alertDeliveryMaxAttempts, alertRetryBaseMs: policy.alertRetryBaseMs,
-        alertRetryMaxMs: policy.alertRetryMaxMs,
+        ...Object.fromEntries(Object.entries(policy).filter(([key, value]) => value !== savedPolicy.policy[key as keyof typeof policy])),
+        ...(deliveryRetentionDays !== savedPolicy.deliveryRetentionDays && { alertDeliveryRetentionDays: deliveryRetentionDays }),
       });
     });
   };
@@ -270,7 +271,7 @@ export function AlertSettingsPage() {
 
       <MetricTabs tabs={ALERT_TABS} activeTab={activeTab} onChange={setActiveTab} />
 
-      {activeTab === 'webhooks' && (
+      {data && activeTab === 'webhooks' && (
         <div className="grid gap-6 xl:grid-cols-[360px_1fr]" data-testid="alert-cards">
           <section className="card p-5">
             <h2 className="text-base font-semibold">Alert routing</h2>
@@ -362,7 +363,7 @@ export function AlertSettingsPage() {
 
       {activeTab === 'rules' && <TelemetryAlertRules />}
 
-      {activeTab === 'policy' && (
+      {data && activeTab === 'policy' && (
         <section className="space-y-4">
             <h2 className="text-base font-semibold">Delivery policy</h2>
             <label className="flex items-center gap-3 text-sm">

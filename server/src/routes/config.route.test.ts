@@ -257,12 +257,40 @@ describe('config route validation', () => {
     const mockCleanupOldAuditLog = vi.mocked(configQueries.cleanupOldAuditLog);
     mockCleanupOldAuditLog.mockResolvedValue(42);
 
-    const response = await fetch(`${baseUrl}/config/cleanup-audit-log`, { method: 'POST' });
+    const response = await fetch(`${baseUrl}/config/cleanup-audit-log`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ retentionDays: 90 }),
+    });
 
     expect(response.status).toBe(200);
-    expect(mockCleanupOldAuditLog).toHaveBeenCalledOnce();
+    expect(mockCleanupOldAuditLog).toHaveBeenCalledExactlyOnceWith(90);
     await expect(response.json()).resolves.toMatchObject({
       data: { deleted: 42 },
     });
+  });
+
+  it.each(['cleanup-reporting', 'cleanup-audit-log'])('refuses %s without the period the administrator confirmed', async (action) => {
+    for (const body of [{}, { retentionDays: 0 }, { retentionDays: '30' }, { retentionDays: 3651 }]) {
+      const response = await fetch(`${baseUrl}/config/${action}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(vi.mocked(configQueries.cleanupOldReportingReports)).not.toHaveBeenCalled();
+    expect(vi.mocked(configQueries.cleanupOldAuditLog)).not.toHaveBeenCalled();
+  });
+
+  it('deletes reports by the confirmed period', async () => {
+    vi.mocked(configQueries.cleanupOldReportingReports).mockResolvedValue({ dmarc: 1, tlsrpt: 0, forensic: 0, total: 1 });
+    const response = await fetch(`${baseUrl}/config/cleanup-reporting`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ retentionDays: 365 }),
+    });
+    expect(response.status).toBe(200);
+    expect(vi.mocked(configQueries.cleanupOldReportingReports)).toHaveBeenCalledExactlyOnceWith(365);
   });
 });

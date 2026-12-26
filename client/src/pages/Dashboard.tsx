@@ -193,6 +193,7 @@ export function DashboardPage() {
   const [telemetrySources, setTelemetrySources] = useState<TelemetrySources | null>(null);
   const [sheriffOverview, setSheriffOverview] = useState<SheriffOverview | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [preferencesLoaded, setPreferencesLoaded] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
   const dismissSetup = () => {
     setShowSetup(false);
@@ -218,6 +219,7 @@ export function DashboardPage() {
     dashboardApi.getPreferences().then(response => {
       if (cancelled) return;
       setHidden(new Set(response.data?.hidden ?? []));
+      setPreferencesLoaded(true);
       setShowSetup(response.data?.setupGuide === true);
     }).catch(() => {});
     return () => { cancelled = true; };
@@ -251,6 +253,7 @@ export function DashboardPage() {
     const next = new Set(hidden);
     if (next.has(id)) next.delete(id); else next.add(id);
     setHidden(next);
+    if (!preferencesLoaded) return; // saving would replace the stored choices this view never read
     try { await dashboardApi.savePreferences([...next]); } catch { /* keep local state */ }
   };
 

@@ -4,11 +4,12 @@
 
 import { useState, useEffect } from 'react';
 import { Send, RefreshCw, AlertCircle, CheckCircle } from 'lucide-react';
-import { robinConfigApi } from '../api/client';
+import { robinApi, robinConfigApi } from '../api/client';
 import { PageServiceSelector } from '../components/fleet/PageServiceSelector';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Spinner } from '../components/ui/Spinner';
 import { appIcons } from '../constants/appIcons';
+import { useCanEdit } from '../hooks/useAuth';
 import { useServices } from '../context/ServiceContext';
 
 interface SendEmailForm {
@@ -32,6 +33,7 @@ interface ClientConfig {
 }
 
 export function SendEmailPage() {
+  const canEdit = useCanEdit();
   const { selectedRobinService } = useServices();
   const [form, setForm] = useState<SendEmailForm>({
     mail: '',
@@ -109,21 +111,8 @@ export function SendEmailPage() {
 
     try {
       // Use Robin's /client/queue endpoint via our backend.
-      const apiBase = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api`;
-      const response = await fetch(`${apiBase}/robin/send`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(casePayload),
-      });
-      
-      const data = await response.json();
-      
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to send email');
-      }
-      
-      setResponse(data);
+      const data = await robinApi.sendTest(casePayload);
+      setResponse(data as unknown as Record<string, unknown>);
       setSuccess('Email queued successfully!');
     } catch (err: unknown) {
       const error = err as Error;
@@ -317,11 +306,12 @@ export function SendEmailPage() {
           </div>
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-3">
+          {!canEdit && <p className="text-sm text-gray-500 dark:text-gray-400">Sending needs the editor role.</p>}
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={isSending}
+            disabled={isSending || !canEdit}
           >
             {isSending ? (
               <>

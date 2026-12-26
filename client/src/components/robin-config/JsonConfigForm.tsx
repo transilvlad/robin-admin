@@ -8,10 +8,12 @@ import { AlertCircle } from 'lucide-react';
 interface JsonConfigFormProps {
   config: Record<string, unknown>;
   onChange: (config: Record<string, unknown>) => void;
+  /** Told whether the text is a valid configuration; onChange is not called while it is not. */
+  onValidityChange?: (valid: boolean) => void;
   disabled?: boolean;
 }
 
-export function JsonConfigForm({ config, onChange, disabled }: JsonConfigFormProps) {
+export function JsonConfigForm({ config, onChange, onValidityChange, disabled }: JsonConfigFormProps) {
   const [jsonText, setJsonText] = useState(() => JSON.stringify(config, null, 2));
   const [error, setError] = useState('');
   // The last config we emitted via onChange. Lets the sync effect tell our own
@@ -32,11 +34,14 @@ export function JsonConfigForm({ config, onChange, disabled }: JsonConfigFormPro
     setJsonText(text);
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Not an object');
       setError('');
+      onValidityChange?.(true);
       lastEmittedRef.current = parsed;
       onChange(parsed);
     } catch (e) {
       setError('Invalid JSON');
+      onValidityChange?.(false);
     }
   };
 

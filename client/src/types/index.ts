@@ -66,6 +66,8 @@ export interface QueueItem {
   retryCount: number;
   protocol: string | null;
   sessionUid: string | null;
+  /** Robin cannot read the item's stored message; missing from Robin versions before it reported it. */
+  unreadable?: boolean;
   lastError: string | null;
 }
 
@@ -115,8 +117,17 @@ export interface QueueNodes {
   owners: QueueRowsReport[] | null;
 }
 
+export interface QueueRetryResult {
+  retriedCount: number;
+  notReady?: string[];
+  /** Items whose stored message Robin cannot read; missing from Robin versions before it reported them. */
+  unreadable?: string[];
+}
+
 export interface QueueDeleteResult {
   deletedCount: number;
+  /** Items whose stored message Robin cannot read, left in the queue; missing from older Robin versions. */
+  unreadable?: string[];
   /** Items a worker is delivering, left in the queue; missing from Robin versions before it reported them. */
   notReady?: string[];
 }
@@ -125,6 +136,8 @@ export interface QueueBounceResult {
   bouncedCount: number;
   notReady: string[];
   notNotified: string[];
+  /** Items whose stored message Robin cannot read, left in the queue. */
+  unreadable: string[];
   /** Items bounced by the service running their owner node, counted by service. */
   forwarded: Record<string, number>;
   notForwarded: Array<{ uid: string; nodeId: string; reason: string }>;
@@ -141,6 +154,8 @@ export interface QueueAdoptResult {
   missingFiles: string[];
   /** Rows being delivered; adopt them once they are released. */
   notReady: string[];
+  /** Rows whose stored message Robin cannot read; missing from Robin versions before it reported them. */
+  unreadable?: string[];
 }
 
 // Audit log entry
@@ -1193,6 +1208,8 @@ export interface AdminModule {
   updateAvailable: boolean;
   active: boolean;
   activationStatus: ModuleActivationStatus;
+  /** The Robin Admin version the latest module version needs, when this server is older. */
+  newerRobinAdminRequired: string | null;
   installerActions: Array<'install' | 'upgrade' | 'start' | 'stop' | 'uninstall'>;
   installerUpgradeStrategy: 'stage-first' | 'maintenance' | null;
   activationMessage: string | null;
@@ -1543,13 +1560,15 @@ export interface RspamdDkimSigningStats {
 /** Whether the signers that need a staged key have it. */
 export interface RspamdDkimKeyDelivery {
   /**
-   * agent: some Robin gets keys from its fleet agent and must have applied
-   * this one. direct: Robin reads the active key from Robin Admin's API.
+   * agent: some signer, a Robin or an Rspamd, needs the key's file placed and
+   * must have it. direct: Robin reads the active key from Robin Admin's API.
    */
   mode: 'direct' | 'agent';
   delivered: boolean;
-  /** Robin services still waiting for the key. */
+  /** Names of the signing services still waiting for the key. */
   pending: string[];
+  /** Why the key waits, where waiting alone may not be enough. */
+  reason?: string;
 }
 
 export interface RspamdDkimSelector {

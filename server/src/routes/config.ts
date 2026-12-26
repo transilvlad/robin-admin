@@ -688,21 +688,34 @@ router.get('/reporting-usage', requireAdmin, async (_req: Request, res: Response
   }
 });
 
+/** The retention period the administrator confirmed, or null after answering 400. */
+function confirmedRetentionDays(req: Request, res: Response): number | null {
+  const days = req.body?.retentionDays;
+  if (!Number.isInteger(days) || days < 1 || days > 3650) {
+    res.status(400).json({ success: false, error: 'retentionDays must be a whole number between 1 and 3650' });
+    return null;
+  }
+  return days;
+}
+
 /**
  * POST /api/config/cleanup-reporting
  * Manually trigger raw reporting cleanup (admin only).
  */
 router.post('/cleanup-reporting', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const result = await cleanupOldReportingReports();
+    const retentionDays = confirmedRetentionDays(req, res);
+    if (retentionDays === null) return;
+    const result = await cleanupOldReportingReports(retentionDays);
     
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'reporting',
-      newValues: { action: 'cleanup', deletedReports: result },
+      newValues: { action: 'cleanup', retentionDays, deletedReports: result },
     });
     
     logger.info('Reporting cleanup triggered', {
       adminId: req.session.admin?.id,
+      retentionDays,
       deletedReports: result,
     });
     
@@ -725,15 +738,18 @@ router.post('/cleanup-reporting', requireAdmin, async (req: Request, res: Respon
  */
 router.post('/cleanup-audit-log', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const deleted = await cleanupOldAuditLog();
+    const retentionDays = confirmedRetentionDays(req, res);
+    if (retentionDays === null) return;
+    const deleted = await cleanupOldAuditLog(retentionDays);
 
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'audit-log',
-      newValues: { action: 'cleanup', deleted },
+      newValues: { action: 'cleanup', retentionDays, deleted },
     });
 
     logger.info('Audit log cleanup triggered', {
       adminId: req.session.admin?.id,
+      retentionDays,
       deleted,
     });
 

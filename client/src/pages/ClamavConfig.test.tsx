@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ClamavConfigPage } from './ClamavConfig';
 
@@ -90,5 +90,17 @@ describe('ClamavConfigPage', () => {
     // A managed clamd value from the API is reflected in an input.
     expect(await screen.findByDisplayValue('clamav')).toBeInTheDocument();
     await waitFor(() => expect(getRenderedConfig).toHaveBeenCalledWith('cl1'));
+  });
+
+  it('does not offer one scope\'s values for saving to a scope that failed to load', async () => {
+    render(<MemoryRouter><ClamavConfigPage /></MemoryRouter>);
+    expect(await screen.findByDisplayValue('clamav')).toBeInTheDocument();
+
+    getConfig.mockRejectedValue(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    expect(await screen.findByText('Failed to load ClamAV configuration')).toBeInTheDocument();
+    expect(screen.queryByDisplayValue('clamav')).not.toBeInTheDocument();
+    expect(updateConfig).not.toHaveBeenCalled();
   });
 });

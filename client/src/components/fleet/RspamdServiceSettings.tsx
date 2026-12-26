@@ -12,16 +12,18 @@ export function RspamdServiceSettings({ serviceId, onSaved }: { serviceId: strin
   const [hasPassword, setHasPassword] = useState(false);
   const [trainingDir, setTrainingDir] = useState('');
   const [storeDir, setStoreDir] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await rspamdApi.getSettings(serviceId);
-      const settings = res.data?.settings;
-      setHasPassword(Boolean(settings?.hasControllerPassword));
-      setTrainingDir(settings?.rspamdTrainingDir ?? '');
-      setStoreDir(settings?.rspamdStoreDir ?? '');
+      const settings = (await rspamdApi.getSettings(serviceId)).data?.settings;
+      if (!settings) throw new Error('Rspamd settings missing');
+      setHasPassword(Boolean(settings.hasControllerPassword));
+      setTrainingDir(settings.rspamdTrainingDir ?? '');
+      setStoreDir(settings.rspamdStoreDir ?? '');
+      setLoaded(true);
     } catch {
       setMessage({ tone: 'error', text: 'Could not load the Rspamd settings' });
     }
@@ -65,12 +67,12 @@ export function RspamdServiceSettings({ serviceId, onSaved }: { serviceId: strin
       >
         <label className="space-y-1 text-sm">
           <span className="block font-medium text-gray-700 dark:text-gray-300">Training directory</span>
-          <input className="input" value={trainingDir} onChange={(event) => setTrainingDir(event.target.value)} placeholder="/mnt/rspamd/store/training" />
+          <input className="input" disabled={!loaded} value={trainingDir} onChange={(event) => setTrainingDir(event.target.value)} placeholder="/mnt/rspamd/store/training" />
           <span className="block text-xs text-gray-500 dark:text-gray-400">Where imported training samples are kept. Rspamd → Training needs it.</span>
         </label>
         <label className="space-y-1 text-sm">
           <span className="block font-medium text-gray-700 dark:text-gray-300">Store directory</span>
-          <input className="input" value={storeDir} onChange={(event) => setStoreDir(event.target.value)} placeholder="/mnt/rspamd/store" />
+          <input className="input" disabled={!loaded} value={storeDir} onChange={(event) => setStoreDir(event.target.value)} placeholder="/mnt/rspamd/store" />
           <span className="block text-xs text-gray-500 dark:text-gray-400">Keeps scanned messages so a scan can be replayed or learned.</span>
         </label>
         <div className="flex items-center justify-end gap-3 md:col-span-2">
@@ -79,7 +81,7 @@ export function RspamdServiceSettings({ serviceId, onSaved }: { serviceId: strin
               {message.text}
             </span>
           )}
-          <Button type="submit" variant="secondary" isLoading={saving}>Save storage</Button>
+          <Button type="submit" variant="secondary" isLoading={saving} disabled={!loaded}>Save storage</Button>
         </div>
       </form>
     </section>

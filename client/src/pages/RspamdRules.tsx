@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import { ApiError, rspamdApi } from '../api/client';
 import type {
@@ -396,12 +396,15 @@ export function RspamdRulesPage() {
   const [fileManagement, setFileManagement] = useState<RspamdRulesFileManagement>(EMPTY_STATE.fileManagement);
   const [workspace, setWorkspace] = useState<Workspace>('actions');
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoaded, setIsLoaded] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
   const serviceId = selectedRspamdService?.serviceId;
+  const serviceRef = useRef(serviceId);
+  serviceRef.current = serviceId;
 
   const load = useCallback(async () => {
     if (!serviceId) {
@@ -413,17 +416,21 @@ export function RspamdRulesPage() {
     }
 
     setIsLoading(true);
+    setIsLoaded(false);
     setError('');
     try {
       const response = await rspamdApi.getRules(serviceId);
-      const nextState = response.data ?? EMPTY_STATE;
-      setState(nextState);
-      setDraft(nextState.document);
-      setFileManagement(nextState.fileManagement);
+      if (serviceRef.current !== serviceId) return;
+      if (!response.data) throw new Error('Rspamd rules missing');
+      setState(response.data);
+      setDraft(response.data.document);
+      setFileManagement(response.data.fileManagement);
+      setIsLoaded(true);
     } catch (err) {
+      if (serviceRef.current !== serviceId) return;
       setError(err instanceof ApiError ? err.message : 'Failed to load Rspamd rules');
     } finally {
-      setIsLoading(false);
+      if (serviceRef.current === serviceId) setIsLoading(false);
     }
   }, [serviceId]);
 
@@ -507,6 +514,29 @@ export function RspamdRulesPage() {
 
   if (isLoading) {
     return <div className="flex justify-center py-8"><Spinner className="text-robin-orange" /></div>;
+  }
+
+  // Without the stored rules, a save would replace them with an empty set.
+  if (!isLoaded) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          icon={appIcons.rspamdRules}
+          title="Rspamd rules"
+          description={<>Structured rule management for <strong>{selectedRspamdService?.name ?? serviceId}</strong>.</>}
+          actions={
+            <>
+              <PageServiceSelector serviceType="rspamd" capability="rules" />
+              <Button variant="secondary" onClick={() => load()}>
+                <RefreshCw className="h-4 w-4" />
+                Refresh
+              </Button>
+            </>
+          }
+        />
+        <div className="rounded-lg bg-red-100 p-3 text-red-700 dark:bg-red-900/20 dark:text-red-400">{error}</div>
+      </div>
+    );
   }
 
   return (

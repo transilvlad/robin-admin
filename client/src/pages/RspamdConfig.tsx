@@ -69,6 +69,7 @@ export function RspamdConfigPage() {
       setBaseState(baseRes?.data ?? null);
     } catch (err) {
       if (scopeRef.current !== req) return;
+      setState(null); // another scope's values must not be saved to this one
       setError(err instanceof ApiError ? err.message : 'Failed to load Rspamd configuration');
     } finally {
       if (scopeRef.current === req) setLoading(false);

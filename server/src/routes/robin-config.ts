@@ -24,6 +24,7 @@
  * JSON5 parsing happens in the UI, not here.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { Router, Request, Response, NextFunction } from 'express';
 import { createHash } from 'crypto';
 import { query } from '../db/connection.js';
@@ -375,6 +376,13 @@ router.get('/:serverId/:fileName', requireAuth, requireAdmin, async (req: Reques
   }
 });
 
+/** The top-level settings that differ; names only, since values can hold secrets. */
+function changedKeys(before: unknown, after: Record<string, unknown>): string[] {
+  const old = (before && typeof before === 'object' ? before : {}) as Record<string, unknown>;
+  return [...new Set([...Object.keys(old), ...Object.keys(after)])]
+    .filter((key) => !isDeepStrictEqual(old[key], after[key]));
+}
+
 /**
  * Update or create a configuration file.
  * PUT /api/robin-config/:serverId/:fileName
@@ -383,7 +391,13 @@ router.put('/:serverId/:fileName', requireAuth, requireAdmin, async (req: Reques
   try {
     const serverId = routeParam(req, 'serverId');
     const fileName = routeParam(req, 'fileName');
-    const { config } = req.body;
+    // The hash of the version the editor started from, or null for a file that did
+    // not exist. With it, a save over someone else's change is refused.
+    const { config, expectedSha256 } = req.body;
+
+    if (expectedSha256 !== undefined && expectedSha256 !== null && typeof expectedSha256 !== 'string') {
+      return res.status(400).json({ success: false, error: 'expectedSha256 must be a hash or null' });
+    }
 
     if (!config || typeof config !== 'object') {
       return res.status(400).json({
@@ -411,19 +425,37 @@ router.put('/:serverId/:fileName', requireAuth, requireAdmin, async (req: Reques
     const sha256 = computeSha256(config);
     const updatedEpoch = Math.floor(Date.now() / 1000);
 
-    await query(`
-      INSERT INTO ${await getRobinConfigTableSqlIdentifier()} (server_id, file_name, payload_json, updated_epoch, sha256)
-      VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (server_id, file_name) DO UPDATE SET
-        payload_json = $3,
-        updated_epoch = $4,
-        sha256 = $5
-    `, [serverId, fileName, JSON.stringify(config), updatedEpoch, sha256]);
+    const table = await getRobinConfigTableSqlIdentifier();
+    const previous = (await query<{ payload_json: unknown; sha256: string }>(
+      `SELECT payload_json, sha256 FROM ${table} WHERE server_id = $1 AND file_name = $2`,
+      [serverId, fileName],
+    )).rows[0];
+    const values = [serverId, fileName, JSON.stringify(config), updatedEpoch, sha256];
+    const saved = typeof expectedSha256 === 'string'
+      ? await query(`
+          UPDATE ${table} SET payload_json = $3, updated_epoch = $4, sha256 = $5
+          WHERE server_id = $1 AND file_name = $2 AND sha256 = $6
+        `, [...values, expectedSha256])
+      : await query(`
+          INSERT INTO ${table} (server_id, file_name, payload_json, updated_epoch, sha256)
+          VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (server_id, file_name) ${expectedSha256 === null ? 'DO NOTHING' : `DO UPDATE SET
+            payload_json = $3,
+            updated_epoch = $4,
+            sha256 = $5`}
+        `, values);
+    if (expectedSha256 !== undefined && saved.rowCount === 0) {
+      return res.status(409).json({
+        success: false,
+        error: 'This file was changed by someone else since you opened it. Reload it and apply your change again.',
+      });
+    }
 
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'robin-config',
       entityId: `${serverId}/${fileName}`,
-      newValues: { serverId, fileName },
+      oldValues: { sha256: previous?.sha256 ?? null },
+      newValues: { serverId, fileName, sha256, changedKeys: changedKeys(previous?.payload_json, config) },
     });
 
     logger.info('Robin config updated', { serverId, fileName, sha256 });
@@ -460,10 +492,10 @@ router.delete('/:serverId/:fileName', requireAuth, requireAdmin, async (req: Req
       });
     }
 
-    const result = await query(`
+    const result = await query<{ sha256: string }>(`
       DELETE FROM ${await getRobinConfigTableSqlIdentifier()}
       WHERE server_id = $1 AND file_name = $2
-      RETURNING server_id
+      RETURNING sha256
     `, [serverId, fileName]);
 
     if (result.rowCount === 0) {
@@ -476,6 +508,7 @@ router.delete('/:serverId/:fileName', requireAuth, requireAdmin, async (req: Req
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'robin-config',
       entityId: `${serverId}/${fileName}`,
+      oldValues: { sha256: result.rows[0].sha256 },
       newValues: { action: 'delete', serverId, fileName },
     });
 

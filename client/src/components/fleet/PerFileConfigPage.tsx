@@ -154,7 +154,7 @@ export function PerFileConfigPage({
       {loading ? (
         <div className="flex justify-center py-8"><Spinner className="text-robin-orange" /></div>
       ) : files.length === 0 ? (
-        <div className="card p-8 text-center text-gray-500 dark:text-gray-400">No configuration files for this service.</div>
+        !error && <div className="card p-8 text-center text-gray-500 dark:text-gray-400">No configuration files for this service.</div>
       ) : (
         <div className="flex flex-col gap-6 lg:flex-row">
           {/* Sidebar file list */}

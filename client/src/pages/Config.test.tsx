@@ -279,6 +279,39 @@ describe('ConfigPageView', () => {
     ipJailCreate.mockResolvedValue({ data: { id: 1 } });
   });
 
+  it('offers no form and no save when the configuration cannot be loaded', async () => {
+    configGet.mockRejectedValueOnce(new ApiError('Database is unavailable', 503));
+    renderPage('security');
+
+    expect(await screen.findByText('Database is unavailable')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /save settings/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(await screen.findByRole('button', { name: /save settings/i })).toBeInTheDocument();
+    expect(configUpdate).not.toHaveBeenCalled();
+  });
+
+  it('says so when only the runtime details cannot be loaded', async () => {
+    configGetRuntime.mockRejectedValueOnce(new ApiError('Runtime unavailable', 503));
+    renderPage('integration');
+
+    expect(await screen.findByText(/details on this page could not be loaded: Runtime unavailable/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Enable mailboxes' })).toBeInTheDocument();
+  });
+
+  it('saves only the settings that were changed', async () => {
+    renderPage('integration');
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Enable monitoring' }));
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
+    await waitFor(() => expect(configUpdate).toHaveBeenCalledExactlyOnceWith({ monitoringEnabled: true }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /save settings/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Enable fleet' }));
+    fireEvent.click(screen.getByRole('button', { name: /save settings/i }));
+    await waitFor(() => expect(configUpdate).toHaveBeenLastCalledWith({ fleetEnabled: true }));
+  });
+
   it('saves integration config without any singleton rspamd settings call', async () => {
     renderPage('integration');
 
@@ -477,11 +510,13 @@ describe('ConfigPageView', () => {
     expect(screen.getByText('TLSRPT reports')).toBeInTheDocument();
     expect(screen.getByText('Forensic reports')).toBeInTheDocument();
 
+    fireEvent.change(retention, { target: { value: '90' } });
     fireEvent.click(screen.getByRole('button', { name: /cleanup old reports/i }));
+    expect(await screen.findByText(/older than 90 days/)).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => {
-      expect(cleanupReporting).toHaveBeenCalledOnce();
+      expect(cleanupReporting).toHaveBeenCalledExactlyOnceWith(90);
     });
     expect(await screen.findByText('Cleaned up 6 old reports (1 DMARC, 2 TLSRPT, 3 forensic)')).toBeInTheDocument();
   });
@@ -494,12 +529,15 @@ describe('ConfigPageView', () => {
     expect(retention).toHaveAttribute('min', '0');
     expect(retention).toHaveAttribute('max', '3650');
     expect(retention).toHaveValue(0);
+    expect(screen.getByRole('button', { name: /cleanup old audit log entries/i })).toBeDisabled();
 
+    fireEvent.change(retention, { target: { value: '180' } });
     fireEvent.click(screen.getByRole('button', { name: /cleanup old audit log entries/i }));
+    expect(await screen.findByText(/older than 180 days/)).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
 
     await waitFor(() => {
-      expect(cleanupAuditLog).toHaveBeenCalledOnce();
+      expect(cleanupAuditLog).toHaveBeenCalledExactlyOnceWith(180);
     });
     expect(await screen.findByText('Cleaned up 42 old audit log entries')).toBeInTheDocument();
   });

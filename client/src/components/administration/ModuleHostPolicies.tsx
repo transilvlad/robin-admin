@@ -42,7 +42,7 @@ export const ModuleHostPolicies = forwardRef<ModuleHostPoliciesHandle, { disable
   useImperativeHandle(ref, () => ({
     reset: load,
     async saveAll() {
-      if (disabled || loading || saving) return false;
+      if (disabled || loading || saving || !trust) return false; // trust is set only once the policies loaded
       for (const policy of policies) if (!(await save(policy))) return false;
       return true;
     },

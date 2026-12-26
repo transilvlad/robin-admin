@@ -67,6 +67,7 @@ export function PostgresConfigPage() {
       setRendered(renderedRes.data?.managed ?? '');
     } catch (err) {
       if (scopeRef.current !== req) return;
+      setManaged(null); // another scope's values must not be saved to this one
       setError(err instanceof ApiError ? err.message : 'Failed to load Postgres configuration');
     } finally {
       if (scopeRef.current === req) setLoading(false);

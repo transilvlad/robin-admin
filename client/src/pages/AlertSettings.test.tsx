@@ -179,9 +179,15 @@ describe('AlertSettingsPage', () => {
     fireEvent.change(screen.getByLabelText('Delivery concurrency'), { target: { value: '2' } });
     fireEvent.click(screen.getByLabelText('Enable alert evaluation and delivery'));
     fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
-    await waitFor(() => expect(configUpdate).toHaveBeenCalledWith({ alertsEnabled: false, alertInstanceName: 'Staging',
-      alertEvaluationIntervalMs: 30000, alertDeliveryIntervalMs: 5000, alertDeliveryConcurrency: 2,
-      alertDeliveryExpiryMs: 3600000, alertDeliveryMaxAttempts: 5, alertRetryBaseMs: 30000, alertRetryMaxMs: 900000, alertDeliveryRetentionDays: 30 }));
+    await waitFor(() => expect(configUpdate).toHaveBeenCalledWith({ alertsEnabled: false, alertInstanceName: 'Staging', alertDeliveryConcurrency: 2 }));
+  });
+
+  it('offers no policy to save when the settings cannot be loaded', async () => {
+    alertsApi.listWebhooks.mockRejectedValueOnce(new Error('offline'));
+    render(<AlertSettingsPage />);
+    expect(await screen.findByText('Failed to load alerts')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Policy' }));
+    expect(screen.queryByRole('button', { name: 'Save policy' })).not.toBeInTheDocument();
   });
 
   it('renders all fixed alert types with thresholds and applicability', async () => {

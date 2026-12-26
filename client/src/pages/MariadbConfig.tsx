@@ -62,6 +62,7 @@ export function MariadbConfigPage() {
       setRendered(renderedRes.data?.managed ?? '');
     } catch (err) {
       if (scopeRef.current !== requested) return;
+      setState(null); // another scope's values must not be saved to this one
       setError(err instanceof ApiError ? err.message : 'Failed to load MariaDB configuration');
     } finally {
       if (scopeRef.current === requested) setLoading(false);

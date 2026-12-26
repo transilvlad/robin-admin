@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, authApi, clientErrorsApi, logsApi, queueApi } from './client';
+import { ApiError, authApi, clientErrorsApi, logsApi, profileApi, queueApi } from './client';
 
 describe('API client response handling', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -38,6 +38,91 @@ describe('API client response handling', () => {
     expect(String(url)).toMatch(/\/api\/client-errors$/);
     expect(options).toMatchObject({ method: 'POST', credentials: 'include', keepalive: true });
     expect(new Headers(options?.headers).get('X-CSRF-Token')).toBe('test-csrf');
+  });
+
+  describe('when another tab replaces the browser session', () => {
+    /** A freshly loaded tab, and the session the browser holds. */
+    async function freshTab() {
+      vi.resetModules();
+      const { authApi: auth, profileApi: profile } = await import('./client');
+      const session = { account: 1, token: 'first' };
+      const sent: Array<string | null> = [];
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/auth/me')) return Response.json({ success: true, data: { id: session.account } });
+        if (url.endsWith('/auth/csrf')) return Response.json({ success: true, data: { csrfToken: session.token } });
+        if (url.endsWith('/auth/login')) {
+          Object.assign(session, { account: 2, token: 'signed-in-here' });
+          return Response.json({ success: true, data: { id: 2 } });
+        }
+        sent.push(new Headers(init?.headers).get('X-CSRF-Token'));
+        return sent[sent.length - 1] === session.token
+          ? Response.json({ success: true, data: {} })
+          : Response.json({ success: false, error: 'Invalid CSRF token' }, { status: 403 });
+      });
+      await auth.me();
+      return { auth, session, sent, change: () => profile.changePassword('a', 'b') };
+    }
+    const refused = { status: 403, message: expect.stringContaining('Another account') };
+
+    it('fetches a new token once for the same account, without a reload', async () => {
+      const { session, sent, change } = await freshTab();
+      await change();
+      session.token = 'second';
+      await change();
+      await change();
+      expect(sent).toEqual(['first', 'first', 'second', 'second']);
+    });
+
+    it('refuses every change once another account is signed in', async () => {
+      const { auth, session, sent, change } = await freshTab();
+      await change();
+      Object.assign(session, { account: 2, token: 'theirs' });
+      await expect(change()).rejects.toMatchObject(refused);
+      await expect(change()).rejects.toMatchObject(refused);
+      await expect(change()).rejects.toMatchObject(refused);
+      // Asking who is signed in does not make this tab theirs, and it does not sign them out.
+      await auth.me();
+      await expect(change()).rejects.toMatchObject(refused);
+      await expect(auth.logout()).rejects.toMatchObject(refused);
+      expect(sent).toEqual(['first', 'first']);
+      // Signing in here does.
+      await auth.login('b@example.test', 'b');
+      await change();
+      expect(sent[sent.length - 1]).toBe('signed-in-here');
+    });
+
+    it('refuses the first change of a tab too, and changes sent together', async () => {
+      const { session, sent, change } = await freshTab();
+      Object.assign(session, { account: 2, token: 'theirs' });
+      const results = await Promise.allSettled([change(), change()]);
+      expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+      await expect(change()).rejects.toMatchObject(refused);
+      expect(sent).toEqual([]);
+    });
+
+    it('sends no change when it cannot tell who is signed in', async () => {
+      const { sent, change } = await freshTab();
+      const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input).endsWith('/auth/me')
+        ? Response.json({ success: false, error: 'busy' }, { status: 503 }) : answer(input, init)));
+      await expect(change()).rejects.toMatchObject({ status: 503 });
+      expect(sent).toEqual([]);
+    });
+  });
+
+  it('gives up when the new token is refused too', async () => {
+    const changes: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/auth/me')) return Response.json({ success: true, data: { id: 1 } });
+      if (url.endsWith('/auth/csrf')) return Response.json({ success: true, data: { csrfToken: 'refused' } });
+      changes.push(url);
+      return Response.json({ success: false, error: 'Invalid CSRF token' }, { status: 403 });
+    });
+    await authApi.me();
+    await expect(profileApi.changePassword('a', 'b')).rejects.toMatchObject({ status: 403, message: 'Invalid CSRF token' });
+    expect(changes).toHaveLength(2);
   });
 
   it('sends exact Logs filters without splitting commas', async () => {

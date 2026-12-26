@@ -16,11 +16,12 @@ import { appIcons } from '../constants/appIcons';
 import { useFeatures } from '../context/FeaturesContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { useIsAdmin } from '../hooks/useAuth';
+import { settleAll } from '../utils/settleAll';
 import { OperationsPolicyFields } from '../components/administration/OperationsPolicyFields';
 import { ModuleHostPolicies, type ModuleHostPoliciesHandle } from '../components/administration/ModuleHostPolicies';
 import { ModuleIdentityRotation } from '../components/administration/ModuleIdentityRotation';
 import { BeaconDevices } from '../components/beacon/BeaconDevices';
-import { operationsDefaults, type OperationsPolicy } from '../constants/operationsSettings';
+import type { OperationsPolicy } from '../constants/operationsSettings';
 
 export type ConfigSection =
   | 'security'
@@ -266,84 +267,9 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
   const confirm = useConfirm();
   const isAdmin = useIsAdmin();
   const { refresh: refreshFeatures } = useFeatures();
-  const [config, setConfig] = useState<AdminConfig>({
-    ...operationsDefaults(),
-    beaconEnabled: true,
-    beaconLeaseMinutes: 120,
-    beaconIpv6Prefix: 64,
-    beaconExpireOnUserDisable: true,
-    beaconAutoUpdate: true,
-    beaconUpdateBaseUrl: 'https://github.com/transilvlad/robin-admin/releases',
-    beaconLoginApproval: 'off',
-    beaconLoginApprovalRequired: false,
-    reportingRetentionDays: 365,
-    reportingCacheMiB: 128,
-    reportingCacheEntries: 200,
-    reportingCacheTtlSeconds: 300,
-    reportingSourceConcurrency: 2,
-    reportingSourceQueueSize: 8,
-    reportingSourceQueueWaitMs: 30000,
-    auditLogRetentionDays: 0,
-    gravatarEnabled: true,
-    gravatarDefault: 'monsterid',
-    reportingMtaStsChecksEnabled: false,
-    reportingTlsrptChecksEnabled: false,
-    reportingDaneChecksEnabled: false,
-    reportingBimiChecksEnabled: false,
-    reportingIntegrationEnabled: false,
-    sessionTimeoutMinutes: 60,
-    sessionAbsoluteLifetimeMinutes: 1440,
-    maxLoginAttempts: 5,
-    loginLockoutMinutes: 15,
-    loginProtectionEnabled: true,
-    loginMaxAttemptsPerEmail: 5,
-    loginMaxAttemptsPerIp: 20,
-    globalIpAllowlist: '',
-    ingestionAuthRequired: true,
-    ingestionAllowedCidrs: '',
-    ingestionSecretConfigured: false,
-    csrfProtectionEnabled: true,
-    allowedOrigins: '',
-    trustedProxyCidrs: '',
-    allowPrivateServiceUrls: false,
-    apiKeyMaxLifetimeDays: 365,
-    fleetEnabled: false,
-    mailboxesEnabled: false,
-    monitoringEnabled: false,
-    telemetryEnabled: false,
-    logsEnabled: false,
-    modulesEnabled: false,
-    robinConfigTableName: 'robin_config_store',
-    alertDeliveryRetentionDays: 30,
-    reportingDefaultWindowDays: 30,
-    reportingStaleAfterDays: 7,
-    reportingAnalysisDebounceMs: 10000,
-    reportingAnalysisConcurrency: 4,
-    reportingNonCompliantRateThreshold: 0.02,
-    reportingNonCompliantMinVolume: 10,
-    reportingNonCompliantAbsoluteFloor: 100,
-    detectionUnknownSenderMinVolume: 50,
-    detectionSpoofingMinFailCount: 100,
-    detectionMisconfiguredMinVolume: 1000,
-    detectionDmarcFailingPassRate: 0.95,
-    detectionTlsFailureRate: 0.1,
-    detectionTlsMinFailures: 10,
-    detectionForensicSpikeMultiplier: 2,
-    detectionForensicSpikeMinRecent: 3,
-    detectionForensicClusterMinOccurrences: 2,
-    detectionForensicClusterMaxIssues: 10,
-    detectionRequiredRuns: 2,
-    detectionGraceRuns: 2,
-    sourceIdentityTtlDays: 30,
-    sourceIdentityConcurrency: 12,
-    sourceIdentityTimeoutMs: 3000,
-    dnsResolvers: '1.1.1.1,8.8.8.8,9.9.9.9',
-    senderEnrichmentDnsTimeoutMs: 3000,
-    metricsPollIntervalMs: 60000,
-    metricsRetentionDays: 14,
-    logDefaultLines: 200,
-    logMaxLines: 1000,
-  });
+  const [loadedConfig, setConfig] = useState<AdminConfig | null>(null);
+  // What the server holds, so that a save sends only what was changed here.
+  const [savedConfig, setSavedConfig] = useState<AdminConfig | null>(null);
   const [reportingUsage, setReportingUsage] = useState<ReportingUsageStats | null>(null);
   const [runtime, setRuntime] = useState<RuntimeConfig | null>(null);
   const [ipJailEntries, setIpJailEntries] = useState<IpJailEntry[]>([]);
@@ -359,6 +285,7 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
   const [isSaving, setIsSaving] = useState(false);
   const [isCleaningReporting, setIsCleaningReporting] = useState(false);
   const [isCleaningAuditLog, setIsCleaningAuditLog] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const modulePoliciesRef = useRef<ModuleHostPoliciesHandle>(null);
@@ -387,27 +314,34 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
   }, [showInactiveJail]);
 
   const fetchConfig = async () => {
+    setLoadError('');
     try {
-      const [configResponse, jailResponse] = await Promise.all([
-        configApi.get(),
+      const configResponse = await configApi.get();
+      if (!configResponse.data) throw new Error('The server returned no configuration');
+      setConfig(configResponse.data);
+      setSavedConfig(configResponse.data);
+    } catch (err) {
+      setLoadError(err instanceof ApiError ? err.message : 'Failed to load the configuration');
+      setIsLoading(false);
+      return;
+    }
+    try {
+      const [jailResponse, runtimeResponse, usageResponse] = await settleAll([
         isAdmin ? ipJailApi.list(showInactiveJail) : Promise.resolve(null),
-      ]);
-      const runtimeResponse = isAdmin ? await configApi.getRuntime() : null;
-      if (configResponse.data) {
-        setConfig(configResponse.data);
-      }
+        isAdmin ? configApi.getRuntime() : Promise.resolve(null),
+        section === 'reporting' && isAdmin ? configApi.getReportingUsage() : Promise.resolve(null),
+      ] as const);
       if (runtimeResponse?.data) {
         setRuntime(runtimeResponse.data);
       }
       if (jailResponse?.data) {
         setIpJailEntries(jailResponse.data);
       }
-      if (section === 'reporting' && isAdmin) {
-        const usageResponse = await configApi.getReportingUsage();
+      if (usageResponse) {
         setReportingUsage(usageResponse.data ?? null);
       }
     } catch (err) {
-      console.error('Failed to load config');
+      setLoadError(`Some details on this page could not be loaded: ${err instanceof ApiError ? err.message : 'request failed'}`);
     } finally {
       setIsLoading(false);
     }
@@ -467,7 +401,7 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
     if (!isAdmin) return;
     try {
       await configApi.rotateIngestionSecret(ingestionSecret);
-      setConfig({ ...config, ingestionSecretConfigured: true });
+      setConfig((current) => current && { ...current, ingestionSecretConfigured: true });
       setIngestionSecret('');
       setSuccess('Ingestion secret rotated');
     } catch (err) {
@@ -499,7 +433,12 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
         setSuccess('Module policies saved successfully');
         return;
       }
-      await configApi.update(config);
+      if (!loadedConfig || !savedConfig) return;
+      const changes: Partial<AdminConfig> = Object.fromEntries(
+        Object.entries(loadedConfig).filter(([key, value]) => value !== savedConfig[key as keyof AdminConfig])
+      );
+      await configApi.update(changes);
+      setSavedConfig({ ...savedConfig, ...changes });
       await refreshFeatures();
       setSuccess('Configuration saved successfully');
     } catch (err) {
@@ -514,40 +453,42 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
   };
 
   const handleCleanupReporting = async () => {
-    if (!isAdmin) return;
-    
-    if (!(await confirm(`This will delete DMARC, TLSRPT, and forensic reports older than ${config.reportingRetentionDays} days. Continue?`))) {
+    if (!isAdmin || !loadedConfig) return;
+
+    const retentionDays = loadedConfig.reportingRetentionDays;
+    if (!(await confirm(`This will delete DMARC, TLSRPT, and forensic reports older than ${retentionDays} days. Continue?`))) {
       return;
     }
 
     setIsCleaningReporting(true);
     try {
-      const response = await configApi.cleanupReporting();
+      const response = await configApi.cleanupReporting(retentionDays);
       const deleted = response.data ?? { dmarc: 0, tlsrpt: 0, forensic: 0, total: 0 };
       setSuccess(`Cleaned up ${deleted.total} old reports (${deleted.dmarc} DMARC, ${deleted.tlsrpt} TLSRPT, ${deleted.forensic} forensic)`);
       const usageResponse = await configApi.getReportingUsage();
       setReportingUsage(usageResponse.data ?? null);
     } catch (err) {
-      setError('Failed to cleanup reporting reports');
+      setError(err instanceof ApiError ? err.message : 'Failed to cleanup reporting reports');
     } finally {
       setIsCleaningReporting(false);
     }
   };
 
   const handleCleanupAuditLog = async () => {
-    if (!isAdmin) return;
+    if (!isAdmin || !loadedConfig) return;
 
-    if (!(await confirm(`This will delete audit log entries older than ${config.auditLogRetentionDays} days. Continue?`))) {
+    const retentionDays = loadedConfig.auditLogRetentionDays;
+    if (!(await confirm(`This will delete audit log entries older than ${retentionDays} days. Continue?`))) {
       return;
     }
 
     setIsCleaningAuditLog(true);
     try {
-      const response = await configApi.cleanupAuditLog();
+      const response = await configApi.cleanupAuditLog(retentionDays);
       const deleted = response.data?.deleted ?? 0;
       setSuccess(`Cleaned up ${deleted} old audit log entries`);
     } catch (err) {
-      setError('Failed to cleanup audit log');
+      setError(err instanceof ApiError ? err.message : 'Failed to cleanup audit log');
     } finally {
       setIsCleaningAuditLog(false);
     }
@@ -578,6 +519,27 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
       subtitle: 'Report-backed workspaces, posture advisories, and raw evidence retention.',
     },
   }[section];
+
+  // Without the stored values there is nothing safe to edit or save.
+  if (!loadedConfig) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          icon={pageMeta.icon}
+          title={pageMeta.title}
+          description={pageMeta.subtitle}
+          actions={(
+            <Button variant="secondary" onClick={() => { setIsLoading(true); void fetchConfig(); }}>
+              <RefreshCw className="w-4 h-4" />
+              Try again
+            </Button>
+          )}
+        />
+        <AdminNotice tone="error">{loadError || 'Failed to load the configuration'}</AdminNotice>
+      </div>
+    );
+  }
+  const config = loadedConfig;
 
   const avatarDefaultsCard = show('integration') ? (
     <SectionCard
@@ -1031,6 +993,8 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
         ) : undefined}
       />
 
+      {loadError && <AdminNotice tone="error">{loadError}</AdminNotice>}
+
       {error && <AdminNotice tone="error">{error}</AdminNotice>}
 
       {success && <AdminNotice tone="success">{success}</AdminNotice>}
@@ -1208,6 +1172,7 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
                   variant="danger"
                   onClick={handleCleanupAuditLog}
                   isLoading={isCleaningAuditLog}
+                  disabled={config.auditLogRetentionDays === 0}
                 >
                   <Trash2 className="w-4 h-4" />
                   Cleanup old audit log entries
