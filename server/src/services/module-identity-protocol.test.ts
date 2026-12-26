@@ -4,7 +4,7 @@ import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { SignJWT, exportJWK } from 'jose';
 import {
   createIdentityVerifier, createMemoryReplayStore, createPostgresReplayStore, bodyDigest, identityHeadersDigest, IDENTITY_TYPE,
-  ReplayStoreUnavailableError, replayTableStatements, type ReplayStore,
+  ISSUED_AT_CLOCK_SKEW_MS, ReplayStoreUnavailableError, replayTableStatements, type ReplayStore,
 } from './module-identity-protocol.js';
 
 const pair = generateKeyPairSync('ed25519');
@@ -37,6 +37,19 @@ for (const [label, changes] of Object.entries({
 })) test(`rejects invalid ${label}`, async () => {
   await assert.rejects(createIdentityVerifier(trust, 'example', 0)(await token(changes), 'POST', '/import?a=1', body));
 });
+test('accepts an issue time slightly ahead of this clock, once, but no late use', async () => {
+  const issued = (offsetMs: number, lifetime = 30) => {
+    const issuedAtMs = Date.now() + offsetMs;
+    const iat = Math.floor(issuedAtMs / 1000);
+    return token({ issuedAtMs, iat, exp: iat + lifetime });
+  };
+  const verify = createIdentityVerifier(trust, 'example', 0);
+  const ahead = await issued(ISSUED_AT_CLOCK_SKEW_MS - 1000);
+  assert.equal((await verify(ahead, 'POST', '/import?a=1', body)).role, 'admin');
+  await assert.rejects(verify(ahead, 'POST', '/import?a=1', body), /replay/);
+  await assert.rejects(verify(await issued(ISSUED_AT_CLOCK_SKEW_MS + 5000), 'POST', '/import?a=1', body), /binding/);
+  await assert.rejects(verify(await issued(-3000, 1), 'POST', '/import?a=1', body), /exp/);
+});
 test('rejects another key, unknown kid, wrong token type and unsigned input', async () => {
   const verify = createIdentityVerifier(trust, 'example', 0);
   await assert.rejects(verify(await token({}, {}, generateKeyPairSync('ed25519').privateKey), 'POST', '/import?a=1', body));
@@ -64,6 +77,16 @@ test('the memory store drops expired IDs and refuses new ones when full', async 
   assert.equal(await store.consume('c', now + 30000), true);
   assert.equal(await store.consume('d', now + 30000), false);
   assert.equal(await store.consume('b', now + 30000), false);
+});
+test('the memory store takes no assertion that a run before the restart could have taken', async () => {
+  const now = Date.now();
+  const iat = Math.floor(now / 1000);
+  const assertion = await token({ issuedAtMs: now, iat, exp: iat + 30 });
+  const verify = (startedAt: number) => createIdentityVerifier(trust, 'example', startedAt)(assertion, 'POST', '/import?a=1', body);
+  // Issued by a clock up to 5 seconds ahead, it may have been used before this start.
+  await assert.rejects(verify(now - 1));
+  await assert.rejects(verify(now - 5_000));
+  assert.equal((await verify(now - 5_001)).adminId, 7);
 });
 test('replicas sharing a durable store accept an assertion once between them, even one minted before they started', async () => {
   const seen = new Set<string>();

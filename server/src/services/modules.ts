@@ -26,6 +26,7 @@ import {
 } from '../db/queries/modules.js';
 import { extractInstallerRuntime, getAvailableInstallerActions, getInstallerUpgradeStrategy, type ModuleInstallerAction, type ModuleUpgradeStrategy } from './module-installer.js';
 import { catalogModuleToUpsert, parseCatalogV1, parseEntitledModuleRelease } from './module-contract.js';
+import { beaconReleaseVersion } from './beacon-release.js';
 import { probeModuleRuntime, type ModuleRuntimeStatus } from './module-runtime.js';
 
 export type { ModuleRuntimeStatus } from './module-runtime.js';
@@ -50,6 +51,8 @@ export interface ModuleViewModel extends ModuleSummary {
   deploymentLabel: string;
   requiresLicense: boolean;
   updateAvailable: boolean;
+  /** The Robin Admin version the latest module version needs, when this server is older; null otherwise. */
+  newerRobinAdminRequired: string | null;
   active: boolean;
   activationStatus: ModuleActivationStatus;
   activationMessage: string | null;
@@ -596,6 +599,10 @@ export function buildModuleViewModel(
       && summary.latestVersion
       && compareModuleVersions(summary.latestVersion, installedVersion) > 0,
   );
+  const minimumAdminVersion = summary.metadata?.minimumRobinAdminVersion;
+  const adminVersion = beaconReleaseVersion()?.replace(/^v/, '');
+  const newerRobinAdminRequired = typeof minimumAdminVersion === 'string' && adminVersion
+    && compareModuleVersions(minimumAdminVersion, adminVersion) > 0 ? minimumAdminVersion : null;
   const now = Date.now();
   const verifiedLease = !requiresLicense ? null : verifySheriffLeaseToken(summary.leaseToken, {
     moduleSlug: summary.slug,
@@ -659,6 +666,7 @@ export function buildModuleViewModel(
     deploymentLabel: new URL(config.publicBaseUrl).host,
     requiresLicense,
     updateAvailable,
+    newerRobinAdminRequired,
     active: activationStatus === 'active' || activationStatus === 'grace',
     activationStatus,
     activationMessage,

@@ -134,6 +134,17 @@ describe('module license view model', () => {
     expect(model.updateAvailable).toBe(false);
   });
 
+  it('says which Robin Admin the latest version needs only when this one is older', async () => {
+    const { buildModuleViewModel } = await import('./modules.js');
+    const required = (minimumRobinAdminVersion?: string) => buildModuleViewModel(buildSummary({ metadata: { minimumRobinAdminVersion } }), {
+      runtimeAvailable: true, runtimeStatus: 'reachable', runtimeMessage: null,
+    }).newerRobinAdminRequired;
+
+    expect(required('999.0.0')).toBe('999.0.0');
+    expect(required('1.0.0')).toBeNull();
+    expect(required(undefined)).toBeNull();
+  });
+
   it('rejects cached leases with invalid signatures', async () => {
     const { buildModuleViewModel } = await import('./modules.js');
     const instanceFingerprint = 'f'.repeat(64);

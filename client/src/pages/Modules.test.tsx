@@ -73,6 +73,23 @@ describe('ModulesPage', () => {
     await waitFor(() => expect(apiMocks.installerAction).toHaveBeenCalledWith('robin-tools', 'upgrade', true));
   });
 
+  it('offers no install or upgrade for a module version that needs a newer Robin Admin', () => {
+    const entry = {
+      slug: 'robin-tools', displayName: 'Robin Tools', tier: 'free', installerActions: ['install', 'upgrade'],
+      latestVersion: '2.0.0', newerRobinAdminRequired: '3.1.0', active: true, activationStatus: 'active',
+      runtimeStatus: 'reachable', metadata: {},
+    };
+    mockState.modules = [
+      { ...entry, installed: true, installedSource: 'installer', installedVersion: '1.0.0', updateAvailable: true },
+      { ...entry, slug: 'robin-qa', displayName: 'Robin QA', installed: false, installedVersion: null, updateAvailable: false },
+    ];
+    render(<ModulesPage />);
+    expect(screen.getByRole('button', { name: /^update$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^install/i })).toBeDisabled();
+    expect(screen.getByText('Robin Tools 2.0.0 needs Robin Admin 3.1.0 or later. Upgrade Robin Admin first.')).toBeInTheDocument();
+    expect(screen.getByText('Robin QA 2.0.0 needs Robin Admin 3.1.0 or later. Upgrade Robin Admin first.')).toBeInTheDocument();
+  });
+
   it('keeps the runtime badge but removes the duplicate runtime message block', () => {
     mockState.modules = [
       {

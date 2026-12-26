@@ -104,7 +104,10 @@ Installer actions are advertised only when the authenticated host capability
 endpoint is reachable, in Docker mode, and approves the module. Capability reads
 are shared and cached for five seconds, with a 1.5-second request deadline.
 Compose/bootstrap runtimes are managed by their owning deployment, not these
-controls. Install/upgrade additionally require an approved release version;
+controls. Installing or upgrading to the catalogue's latest version is refused with
+HTTP 409 when its `minimumRobinAdminVersion` is newer than this Robin Admin; the
+module's `newerRobinAdminRequired` field then holds the version it needs.
+Install/upgrade additionally require an approved release version;
 start/stop/uninstall require installer ownership and matching Docker labels.
 Lifecycle management of older installed versions uses approved canonical container
 names, not permission to pull an old image. If those names change, retain the old
@@ -254,7 +257,10 @@ The reference verifier accepts each assertion once, through a replay store:
 - `createMemoryReplayStore()` keeps assertion IDs in the process, up to
   200,000 unexpired ones (about 6,600 requests a second at Admin's 30-second
   assertions). It supports one backend process: a restart forgets the IDs, so
-  the verifier rejects assertions issued before the process started.
+  the verifier rejects every assertion that an earlier run could have accepted:
+  those issued up to 5 seconds after the process started, as a sender's clock
+  may run that far ahead. Requests are refused for the first 5 seconds after
+  each start, longer for a sender whose clock runs behind.
 - `createPostgresReplayStore(query, table)` keeps them in the backend's
   PostgreSQL database, so every replica and a restarted process refuse an
   assertion already used. Create its table with `replayTableStatements(table)`
@@ -262,8 +268,10 @@ The reference verifier accepts each assertion once, through a replay store:
   verifier throws `ReplayStoreUnavailableError`; answer it with 503, not 401.
 
 Robin Tools uses the PostgreSQL store. Use an in-memory store only for a
-single process. Synchronise clocks across services because expiry checks
-allow no leeway. Each retry requires a fresh assertion. Applications must
+single process that may refuse requests for a few seconds after a start.
+
+Synchronise clocks across services. An assertion issued up to 5 seconds in the
+future is accepted, but expiry checks allow no leeway. Each retry requires a fresh assertion. Applications must
 handle duplicate operations separately.
 
 Signing prevents a leaked proxy secret from forging user identities. It does not

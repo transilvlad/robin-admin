@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import router, { moduleAssetRoutes } from './module-backends.js';
 
 const mocks = vi.hoisted(() => ({ runtime: vi.fn(), sign: vi.fn<(...args: unknown[]) => Promise<string>>(async () => 'signed-identity') }));
@@ -87,3 +87,36 @@ it('rejects oversized module asset responses before buffering them', async () =>
   expect(response.status).toBe(502);
   expect(await response.json()).toMatchObject({ success: false, error: 'Module response is too large.' });
 });
+
+/** Sends a request line as it is; fetch would tidy the path first. */
+function rawGet(requestTarget: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect((server.address() as AddressInfo).port, '127.0.0.1', () => {
+      socket.write(`GET ${requestTarget} HTTP/1.1\r\nHost: admin.example.test\r\nConnection: close\r\n\r\n`);
+    });
+    let answer = '';
+    socket.on('data', (chunk) => { answer += chunk.toString(); });
+    socket.on('end', () => resolve(answer));
+    socket.on('error', reject);
+  });
+}
+
+it('asks the module, not a host the request line names, for an asset', async () => {
+  let asked = 0;
+  const other = express().use((_req, res) => { asked += 1; res.send('other host'); }).listen(0, '127.0.0.1');
+  await listening(other);
+  try {
+    const answer = await rawGet(`${address(other)}/modules/example-module/remoteEntry.js`);
+    expect(answer).toContain('module response');
+    expect(asked).toBe(0);
+    expect(requests.map(({ path }) => path)).toEqual(['/modules/example-module/remoteEntry.js']);
+  } finally {
+    await close(other);
+  }
+});
+
+it.each(['/api/modules/example-module/%2e%2e/admin', '/api/modules/example-module/a/%2E%2E/%2e%2e/admin', '/api/modules/example-module/%2e/users'])(
+  'refuses the dot segments in %s', async (path) => {
+    expect(await rawGet(path)).toMatch(/^HTTP\/1\.1 400 /);
+    expect(requests).toEqual([]);
+  });

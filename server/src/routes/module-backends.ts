@@ -32,6 +32,10 @@ function getForwardPath(req: Request): string {
   // Express 5 hands a named wildcard over as decoded path segments; re-encode
   // each so an encoded slash inside a segment stays inside it.
   const segments = req.params.path;
+  // A dot segment would climb out of the module's configured path.
+  if (Array.isArray(segments) && segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new ModuleAccessError('Invalid module path.', 400);
+  }
   const wildcard = Array.isArray(segments) && segments.length > 0 ? `/${segments.map(encodeURIComponent).join('/')}` : '';
   const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
   return `${wildcard}${query}`;
@@ -176,7 +180,9 @@ async function proxyModuleAsset(moduleSlug: string, req: Request, res: Response)
   }
 
   const policy = await getModuleHostPolicy(moduleSlug);
-  const response = await fetch(new URL(req.originalUrl, targetBase), {
+  // Built from the matched slug and path, not req.originalUrl: a request line
+  // with a full URL would name a host of its own.
+  const response = await fetch(new URL(`/modules/${encodeURIComponent(moduleSlug)}${getForwardPath(req)}`, targetBase), {
     method: req.method,
     headers: {
       accept: req.get('accept') ?? '*/*',

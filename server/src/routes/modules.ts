@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin, requireViewer } from '../middleware/rbac.js';
+import { logAudit, AuditActions } from '../middleware/audit.js';
 import {
   dispatchModuleInstallerAction,
   getModuleInstallerJob,
@@ -118,9 +119,10 @@ router.get('/', async (_req: Request, res: Response) => {
   }
 });
 
-router.post('/sync', requireAdmin, async (_req: Request, res: Response) => {
+router.post('/sync', requireAdmin, async (req: Request, res: Response) => {
   try {
     const result = await syncModuleCatalogFromSherif('manual');
+    await logAudit(req, AuditActions.MODULE_SYNC, { entityType: 'module' });
     res.json({
       success: true,
       data: result,
@@ -154,6 +156,7 @@ router.post('/:slug/activate', requireAdmin, async (req: Request, res: Response)
 
   try {
     const moduleState = await activateModuleLicense(moduleSlug, licenseKey);
+    await logAudit(req, AuditActions.MODULE_LICENSE_ACTIVATE, { entityType: 'module', entityId: moduleSlug });
     res.json({
       success: true,
       data: moduleState,
@@ -181,12 +184,21 @@ router.post('/:slug/refresh-license', requireAdmin, async (req: Request, res: Re
     await refreshModuleLicenseIfNeeded(slug, true);
     const moduleState = await getModuleForUi(slug);
     if (!moduleState) return res.status(404).json({ success: false, error: 'Module not found' });
+    await logAudit(req, AuditActions.MODULE_LICENSE_REFRESH, { entityType: 'module', entityId: slug });
     res.json({ success: true, data: moduleState });
   } catch (error) {
     logError('Failed to refresh module license', error, slug);
     res.status(502).json({ success: false, error: 'Failed to refresh module license' });
   }
 });
+
+const INSTALLER_AUDIT_ACTIONS: Record<ModuleInstallerAction, string> = {
+  install: AuditActions.MODULE_INSTALL,
+  upgrade: AuditActions.MODULE_UPGRADE,
+  start: AuditActions.MODULE_START,
+  stop: AuditActions.MODULE_STOP,
+  uninstall: AuditActions.MODULE_UNINSTALL,
+};
 
 async function handleInstallerAction(action: ModuleInstallerAction, req: Request, res: Response) {
   const moduleSlug = String(routeParam(req, 'slug') || '').trim();
@@ -233,6 +245,13 @@ async function handleInstallerAction(action: ModuleInstallerAction, req: Request
         error: 'Module version is required',
       });
     }
+    // The catalog states the requirement of the latest version only.
+    if ((action === 'install' || action === 'upgrade') && moduleState.newerRobinAdminRequired && version === moduleState.latestVersion) {
+      return res.status(409).json({
+        success: false,
+        error: `${moduleState.displayName} ${version} needs Robin Admin ${moduleState.newerRobinAdminRequired} or later. Upgrade Robin Admin first.`,
+      });
+    }
 
     const result = await dispatchModuleInstallerAction(
       action,
@@ -244,6 +263,12 @@ async function handleInstallerAction(action: ModuleInstallerAction, req: Request
       req.body?.maintenanceAcknowledged === true,
     );
     trackInstallerJobToCompletion(result.jobId, moduleSlug);
+    await logAudit(req, INSTALLER_AUDIT_ACTIONS[action], {
+      entityType: 'module',
+      entityId: moduleSlug,
+      oldValues: { version: moduleState.installedVersion },
+      newValues: { version, jobId: result.jobId },
+    });
     res.status(202).json({
       success: true,
       data: result,

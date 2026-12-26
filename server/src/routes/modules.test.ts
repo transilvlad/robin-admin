@@ -6,6 +6,7 @@ import router from './modules.js';
 import * as modulesService from '../services/modules.js';
 import * as moduleInstallerService from '../services/module-installer.js';
 import { getConfig } from '../db/queries/config.js';
+import { logAudit } from '../middleware/audit.js';
 
 vi.mock('../middleware/auth.js', () => ({
   getCurrentAdmin: () => ({
@@ -46,6 +47,10 @@ vi.mock('../services/module-installer.js', () => ({
       super(message);
     }
   },
+}));
+
+vi.mock('../middleware/audit.js', async (original) => ({
+  ...await original<typeof import('../middleware/audit.js')>(), logAudit: vi.fn(),
 }));
 
 vi.mock('../db/queries/config.js', () => ({
@@ -494,5 +499,34 @@ describe('modules routes', () => {
 
     expect(jobResponse.status).toBe(200);
     expect(mockFinalizeModuleInstallerAction).toHaveBeenCalledWith('install', 'robin-tools', '1.0.0', jobData);
+  });
+
+  it('refuses a version that needs a newer Robin Admin', async () => {
+    mockGetConfig.mockResolvedValue({ modulesEnabled: true } as never);
+    mockGetModuleForUi.mockResolvedValue(buildModuleView({ latestVersion: '2.0.0', newerRobinAdminRequired: '9.0.0' }) as never);
+
+    const response = await fetch(`${baseUrl}/robin-tools/install`, { method: 'POST' });
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toContain('needs Robin Admin 9.0.0');
+    expect(mockDispatchModuleInstallerAction).not.toHaveBeenCalled();
+  });
+
+  it('audits an installer action and a licence activation without the key', async () => {
+    mockGetConfig.mockResolvedValue({ modulesEnabled: true } as never);
+    mockGetModuleForUi.mockResolvedValue(buildModuleView({ newerRobinAdminRequired: null }) as never);
+    mockDispatchModuleInstallerAction.mockResolvedValue({ jobId: 'job-audit' } as never);
+    mockGetModuleInstallerJob.mockResolvedValue({ status: 'failed' } as never);
+    mockActivateModuleLicense.mockResolvedValue(buildModuleView() as never);
+    vi.mocked(logAudit).mockClear();
+
+    expect((await fetch(`${baseUrl}/robin-tools/install`, { method: 'POST' })).status).toBe(202);
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'module.install', expect.objectContaining({
+      entityId: 'robin-tools', newValues: { version: '0.1.0', jobId: 'job-audit' },
+    }));
+    await fetch(`${baseUrl}/robin-tools/activate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ licenseKey: 'test-licence-key' }),
+    });
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'module.license_activate', { entityType: 'module', entityId: 'robin-tools' });
   });
 });

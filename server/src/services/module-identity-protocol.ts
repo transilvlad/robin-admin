@@ -7,6 +7,8 @@ const requestBodies = new WeakMap<object, Buffer>();
 export function captureIdentityBody(req: object, _res: object, body: Buffer): void { requestBodies.set(req, body); }
 export function identityRequestBody(req: object): Buffer { return requestBodies.get(req) ?? Buffer.alloc(0); }
 
+/** How far ahead of this host's clock an assertion's issue time may be. Expiry has no such allowance. */
+export const ISSUED_AT_CLOCK_SKEW_MS = 5_000;
 export const IDENTITY_TYPE = 'robin-module-identity+jwt';
 export function pinnedIdentityTrust(inline: string): string {
   const file = process.env.ROBIN_ADMIN_IDENTITY_TRUST_FILE;
@@ -114,8 +116,10 @@ export function createPostgresReplayStore(query: ReplayQuery, table = 'module_id
 }
 
 /**
- * One verifier per backend process. With the default in-process store a
- * restart rejects assertions minted before this process, and replicas would
+ * One verifier per backend process. The default in-process store forgets on a
+ * restart which assertions were used, so the verifier then rejects every one
+ * that could have been: those issued up to the clock allowance after this
+ * process started. Requests fail for that long after a start. Replicas would
  * not see each other's assertions: multi-replica backends pass a shared store.
  */
 export function createIdentityVerifier(trustJson: string, audience: string, startedAt = processStartedAt, replay: ReplayStore = createMemoryReplayStore()) {
@@ -136,9 +140,9 @@ export function createIdentityVerifier(trustJson: string, audience: string, star
     validateIdentity(payload);
     const now = Date.now();
     if (!Number.isInteger(payload.iat) || !Number.isInteger(payload.exp) || payload.exp! - payload.iat! > 60
-        || payload.exp! <= payload.iat! || payload.iat! > Math.floor(now / 1000)
+        || payload.exp! <= payload.iat! || payload.iat! > Math.floor((now + ISSUED_AT_CLOCK_SKEW_MS) / 1000)
         || typeof payload.issuedAtMs !== 'number' || !Number.isInteger(payload.issuedAtMs)
-        || (!replay.durable && payload.issuedAtMs < startedAt) || payload.issuedAtMs > now
+        || (!replay.durable && payload.issuedAtMs <= startedAt + ISSUED_AT_CLOCK_SKEW_MS) || payload.issuedAtMs > now + ISSUED_AT_CLOCK_SKEW_MS
         || Math.floor(payload.issuedAtMs / 1000) !== payload.iat
         || typeof payload.jti !== 'string' || !/^[0-9a-f-]{36}$/i.test(payload.jti)
         || payload.aud !== audience || payload.method !== method.toUpperCase() || payload.target !== target

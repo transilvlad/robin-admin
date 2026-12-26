@@ -295,6 +295,9 @@ function ModuleCard({
   const showInstallerAction = isAdmin && installerActions.length > 0;
   const showPurchaseLink = moduleEntry.tier === 'paid' && Boolean(purchaseUrl);
   const purchaseLinkLabel = moduleEntry.installed ? 'Licensing' : 'Purchase';
+  const adminTooOld = moduleEntry.newerRobinAdminRequired
+    ? `${moduleEntry.displayName} ${moduleEntry.latestVersion ?? ''} needs Robin Admin ${moduleEntry.newerRobinAdminRequired} or later. Upgrade Robin Admin first.`
+    : undefined;
   const progress = installerJob ? installerProgress(installerJob) : null;
 
   return (
@@ -302,6 +305,11 @@ function ModuleCard({
       {deprecated && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
           This module is deprecated. It remains available, but the publisher recommends migrating away from it.
+        </div>
+      )}
+      {isAdmin && adminTooOld && (!moduleEntry.installed || moduleEntry.updateAvailable) && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+          {adminTooOld}
         </div>
       )}
       <div className="flex items-start gap-4">
@@ -473,8 +481,8 @@ function ModuleCard({
             <Button
               onClick={() => onInstallerAction('install')}
               isLoading={installerAction === 'install'}
-              disabled={deliveryUnavailable || installerAction !== null}
-              title={deliveryUnavailable ? 'Publisher delivery is currently unavailable.' : undefined}
+              disabled={deliveryUnavailable || Boolean(adminTooOld) || installerAction !== null}
+              title={deliveryUnavailable ? 'Publisher delivery is currently unavailable.' : adminTooOld}
             >
               <Download className="h-4 w-4" />
               Install
@@ -486,7 +494,8 @@ function ModuleCard({
                   variant="secondary"
                   onClick={() => onInstallerAction('upgrade')}
                   isLoading={installerAction === 'upgrade'}
-                  disabled={deliveryUnavailable || installerAction !== null}
+                  disabled={deliveryUnavailable || Boolean(adminTooOld) || installerAction !== null}
+                  title={adminTooOld}
                 >
                   <RefreshCw className="h-4 w-4" />
                   Update
