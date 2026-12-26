@@ -14,6 +14,9 @@ services:
     environment:
       - NODE_ENV=production
       - COOKIE_SECURE=true
+      # The gateway on each network it shares with Robin Admin: a bare name
+      # resolves on only one of them.
+      - TRUSTED_PROXY_HOST=${TRUSTED_PROXY_HOST-admin-gateway,admin-gateway.suite-admin,admin-gateway.suite}
       - DB_NAME=${DB_NAME:-robin}
       - DB_USER=${DB_USER:-robin}
       - ROBIN_API_ENABLED=true

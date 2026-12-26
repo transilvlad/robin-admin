@@ -205,6 +205,11 @@ docker exec suite-admin cat /tmp/robin-admin-setup-id
 
 Default HTTPS entrypoint: `https://localhost:3443` (`ADMIN_HTTPS_PORT`).
 
+**Upgrading from 1.8.0 or older with IP allowlists:** they now check the real
+client address instead of the gateway's. Add your clients' ranges first, or
+nobody can sign in; see
+[the upgrade steps](doc/authentication.md#upgrading-allowlists-now-see-the-real-client).
+
 The bundled suite includes the base Admin stack and the suite overlay. Start optional modules after Admin is ready. Set `SUITE_LOG_MOUNT` to the absolute path of the host’s suite log directory. Set `ROBIN_LOG_MOUNT` only if the MTA stores logs elsewhere. Relative paths in remote Compose includes resolve inside the downloaded project. See [co-located agents](doc/agent-co-location.md#worked-reference-the-bundled-suite).
 
 ### Monitoring, telemetry and logs
@@ -309,8 +314,8 @@ checksums without creating a GitHub Release or publishing images. Pushing a
 matching `v*` tag remains the explicit publication action.
 
 Client assets compile on Buildx's native `BUILDPLATFORM`; only the nginx runtime
-targets `linux/amd64` and `linux/arm64`. CI checks this boundary and requires all
-three versioned image jobs to succeed before creating the release. Run
+targets `linux/amd64` and `linux/arm64`. CI checks this boundary and requires every
+image, Robin Agent and Beacon to be built, scanned and published before the release. Run
 `node .github/scripts/check-release-build.mjs` locally to check these contracts.
 A successful native, SHA-tagged production build does not validate the
 multi-architecture release path, and fixing `main` does not change an existing tag.

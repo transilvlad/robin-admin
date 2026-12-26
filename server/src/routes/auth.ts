@@ -2,6 +2,7 @@
  * Authentication routes.
  */
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Router, Request, Response } from 'express';
 import { getAdminByEmail, getAdminById, resetAdminPasswordWithRecoveryToken, updateLastLogin } from '../db/queries/admins.js';
 import { ApprovalError, consumeApproval } from '../db/queries/approvals.js';
@@ -9,17 +10,18 @@ import { MAX_APPROVAL_WAIT_SECONDS, waitForApproval } from '../services/approval
 import { startLoginApproval } from '../services/login-approval.js';
 import { updateAdmin } from '../db/queries/admins.js';
 import { query } from '../db/connection.js';
-import { hashAdminPassword, validatePasswordStrength, verifyAdminPassword } from '../services/password.js';
+import { hashAdminPassword, spendPasswordCheck, validatePasswordStrength, verifyAdminPassword } from '../services/password.js';
 import { requireAuth } from '../middleware/auth.js';
-import { logAudit, AuditActions } from '../middleware/audit.js';
+import { logAudit, transactionAudit, AuditActions } from '../middleware/audit.js';
 import { needsSetup } from '../db/schema.js';
 import { getConfig } from '../db/queries/config.js';
 import {
   countRecentFailedLogins,
+  getAccountLoginPressure,
   getActiveLoginLock,
   recordLoginAttempt,
 } from '../db/queries/security.js';
-import { getCsrfToken, getTrustedClientIp } from '../middleware/security.js';
+import { getClientRateKey, getCsrfToken, getTrustedClientIp } from '../middleware/security.js';
 import { logger } from '../logger.js';
 import { rateLimit } from 'express-rate-limit';
 import { config } from '../config.js';
@@ -31,7 +33,7 @@ const router = Router();
 // Rate limit for login attempts
 // Each poll waits up to 25 seconds, so a waiting sign-in needs only a few a minute.
 const approvalPollLimiter = rateLimit({
-  keyGenerator: (req) => getTrustedClientIp(req),
+  keyGenerator: (req) => getClientRateKey(req),
   windowMs: 60_000,
   max: 30,
   standardHeaders: true,
@@ -42,7 +44,7 @@ const approvalPollLimiter = rateLimit({
 const loginLimiter = rateLimit({
   // The same client IP as every other security decision, not Express's req.ip,
   // which trusts one X-Forwarded-For hop even when nothing proxies the request.
-  keyGenerator: (req) => getTrustedClientIp(req),
+  keyGenerator: (req) => getClientRateKey(req),
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.loginMaxRequests,
   message: {
@@ -54,7 +56,7 @@ const loginLimiter = rateLimit({
 });
 
 const recoveryLimiter = rateLimit({
-  keyGenerator: (req) => getTrustedClientIp(req),
+  keyGenerator: (req) => getClientRateKey(req),
   windowMs: 15 * 60 * 1000,
   max: 5,
   message: {
@@ -114,12 +116,13 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
           userAgent,
           success: false,
           failureReason: 'locked',
-          lockedUntil: activeLock,
+          lockedUntil: activeLock.until,
+          locksIp: activeLock.locksIp,
         });
         await logAudit(req, AuditActions.ADMIN_LOGIN_LOCKED, {
           entityType: 'admin',
           entityId: normalizedEmail,
-          newValues: { ipAddress, lockedUntil: activeLock.toISOString() },
+          newValues: { ipAddress, lockedUntil: activeLock.until.toISOString() },
         });
         res.status(429).json({
           success: false,
@@ -127,10 +130,12 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
         });
         return;
       }
+      await slowDownGuessing(normalizedEmail, ipAddress, cfg);
     }
 
     const admin = await getAdminByEmail(normalizedEmail);
     if (!admin) {
+      await spendPasswordCheck(password);
       await handleFailedLogin(req, normalizedEmail, ipAddress, userAgent, 'invalid_credentials');
       res.status(401).json({
         success: false,
@@ -140,6 +145,7 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
     }
 
     if (admin.disabled) {
+      await spendPasswordCheck(password);
       await handleFailedLogin(req, normalizedEmail, ipAddress, userAgent, 'disabled');
       res.status(401).json({
         success: false,
@@ -187,6 +193,22 @@ router.post('/login', loginLimiter, async (req: Request, res: Response) => {
     });
   }
 });
+
+// Guesses spread over many addresses never reach one address's limit. Past this
+// many times the account's limit, each try waits. It is never a lock, which
+// would keep the owner out, and addresses the account signs in from do not wait.
+const ACCOUNT_SLOWDOWN_FACTOR = 5;
+const ACCOUNT_SLOWDOWN_MS = 5_000;
+
+async function slowDownGuessing(email: string, ipAddress: string, cfg: Awaited<ReturnType<typeof getConfig>>): Promise<void> {
+  const threshold = cfg.loginMaxAttemptsPerEmail * ACCOUNT_SLOWDOWN_FACTOR;
+  const { failures, knownAddress } = await getAccountLoginPressure({ email, ipAddress, windowMinutes: cfg.loginLockoutMinutes });
+  if (failures < threshold || knownAddress) return;
+  if (failures % threshold === 0) {
+    logger.warn('Many failed sign-ins for one account from different addresses; slowing further tries', { email, failures });
+  }
+  await sleep(ACCOUNT_SLOWDOWN_MS);
+}
 
 function storedPendingLogin(req: Request, approvalId: string): Promise<boolean> {
   return new Promise(resolve => {
@@ -352,16 +374,17 @@ router.post('/recovery/reset', recoveryLimiter, async (req: Request, res: Respon
       res.status(400).json({ success: false, error: validation.valid ? 'Recovery token is required' : validation.errors.join('; ') });
       return;
     }
-    const admin = await resetAdminPasswordWithRecoveryToken(hashEmailToken(token), await hashAdminPassword(password));
+    const audit = await transactionAudit(req);
+    const admin = await resetAdminPasswordWithRecoveryToken(hashEmailToken(token), await hashAdminPassword(password),
+      (client, { id, email }) => audit(client, AuditActions.ADMIN_PASSWORD_RECOVERY_COMPLETED, {
+        entityType: 'admin',
+        entityId: String(id),
+        newValues: { email },
+      }));
     if (!admin) {
       res.status(400).json({ success: false, error: 'Recovery token is invalid or expired' });
       return;
     }
-    await logAudit(req, AuditActions.ADMIN_PASSWORD_RECOVERY_COMPLETED, {
-      entityType: 'admin',
-      entityId: String(admin.id),
-      newValues: { email: admin.email },
-    });
     res.json({ success: true });
   } catch (error) {
     logger.error('Password recovery reset failed', { error: (error as Error).message });
@@ -378,6 +401,7 @@ async function handleFailedLogin(
 ): Promise<void> {
   const cfg = await getConfig();
   let lockedUntil: Date | null = null;
+  let locksIp = false;
 
   if (cfg.loginProtectionEnabled) {
     const counts = await countRecentFailedLogins({
@@ -387,9 +411,10 @@ async function handleFailedLogin(
     });
     const nextEmailFailures = counts.byEmail + 1;
     const nextIpFailures = counts.byIp + 1;
+    locksIp = nextIpFailures >= cfg.loginMaxAttemptsPerIp;
     if (
       nextEmailFailures >= cfg.loginMaxAttemptsPerEmail ||
-      nextIpFailures >= cfg.loginMaxAttemptsPerIp ||
+      locksIp ||
       nextEmailFailures >= cfg.maxLoginAttempts
     ) {
       lockedUntil = new Date(Date.now() + cfg.loginLockoutMinutes * 60 * 1000);
@@ -403,6 +428,7 @@ async function handleFailedLogin(
     success: false,
     failureReason: reason,
     lockedUntil,
+    locksIp,
   });
 
   await logAudit(req, lockedUntil ? AuditActions.ADMIN_LOGIN_LOCKED : AuditActions.ADMIN_LOGIN_FAILED, {

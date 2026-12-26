@@ -16,6 +16,8 @@ services:
     extra_hosts: !reset []
     environment:
       - HOST=${HOST:-127.0.0.1}
+      # The host's proxy connects over loopback, which is always trusted.
+      - TRUSTED_PROXY_HOST=${TRUSTED_PROXY_HOST-}
       - DB_HOST=${DB_HOST:-127.0.0.1}
       - TELEMETRY_STORE_URL=${TELEMETRY_STORE_URL:-http://127.0.0.1:8428}
       - LOGS_STORE_URL=${LOGS_STORE_URL:-http://127.0.0.1:${LOGS_STORE_PORT:-9428}}

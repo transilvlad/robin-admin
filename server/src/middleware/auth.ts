@@ -32,10 +32,10 @@ declare module 'express-session' {
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   if (req.apiKey) {
     const requiredScope = requiredScopeForRequest(req);
-    if (!hasApiKeyScope(req, requiredScope)) {
+    if (!requiredScope || !hasApiKeyScope(req, requiredScope)) {
       res.status(403).json({
         success: false,
-        error: `API key scope required: ${requiredScope}`,
+        error: requiredScope ? `API key scope required: ${requiredScope}` : 'API keys cannot be used for this path',
       });
       return;
     }

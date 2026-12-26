@@ -3,8 +3,12 @@
  */
 
 import crypto from 'crypto';
+import { ipKeyGenerator } from 'express-rate-limit';
 import ipaddr from 'ipaddr.js';
-import { getClient, query } from '../connection.js';
+import type { PoolClient } from 'pg';
+import { query } from '../connection.js';
+import { inTransaction, type WithinChange } from '../transaction.js';
+import { createAuditEntry } from './audit.js';
 import type { AdminRole } from '../../types/index.js';
 
 export interface ApiKeyRecord {
@@ -24,10 +28,18 @@ export interface ApiKeyRecord {
   approvalSkipKnownAddress: boolean;
   /** Admin uids the key may send approval requests to; empty means any active user. */
   approvalUsers: string[];
+  /** Usable, though no administrator is recorded as its creator: disabling or deleting one does not stop it. */
+  ownerless?: boolean;
+  /** Usable, but held to this role: the administrator who created it is no longer an admin. */
+  limitedToRole?: AdminRole;
 }
 
 export interface ApiKeyWithHash extends ApiKeyRecord {
   keyHash: string;
+  /** The admin who created the key is disabled; the key is refused until they are enabled again. */
+  creatorDisabled?: boolean;
+  /** The current role of the admin who created the key, which the key never exceeds; null without one. */
+  creatorRole?: AdminRole | null;
 }
 
 export interface IpJailEntry {
@@ -118,16 +130,23 @@ export function generateApiKey(): { plainText: string; prefix: string; hash: str
 }
 
 export async function listApiKeys(): Promise<ApiKeyRecord[]> {
-  const result = await query<ApiKeyRow>(`
+  const result = await query<ApiKeyRow & { creator_role: AdminRole | null }>(`
     SELECT id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
            created_at, expires_at, revoked_at, last_used_at, last_used_ip,
-           approval_skip_known, approval_users::text[]
+           approval_skip_known, approval_users::text[],
+           (SELECT a.role FROM admins a WHERE a.id = created_by) AS creator_role
     FROM admin_api_keys
     ORDER BY created_at DESC
   `);
   return result.rows.map((row) => {
     const { keyHash: _keyHash, ...safe } = mapApiKey(row);
-    return safe;
+    const usable = !safe.revokedAt && (!safe.expiresAt || safe.expiresAt > new Date());
+    // A key an install provisions from a file never had a creator.
+    return {
+      ...safe,
+      ownerless: usable && safe.createdBy === null && !safe.keyPrefix.startsWith('boot_'),
+      ...(usable && row.creator_role && row.creator_role !== 'admin' && { limitedToRole: row.creator_role }),
+    };
   });
 }
 
@@ -140,30 +159,33 @@ export async function createApiKey(data: {
   expiresAt: Date | null;
   approvalSkipKnownAddress?: boolean;
   approvalUsers?: string[];
-}): Promise<{ key: ApiKeyRecord; plainText: string }> {
+}, within?: WithinChange<ApiKeyRecord>): Promise<{ key: ApiKeyRecord; plainText: string }> {
   const generated = generateApiKey();
-  const result = await query<ApiKeyRow>(
-    `INSERT INTO admin_api_keys
-       (name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by, expires_at, approval_skip_known, approval_users)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-     RETURNING id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
-               created_at, expires_at, revoked_at, last_used_at, last_used_ip,
-               approval_skip_known, approval_users::text[]`,
-    [
-      data.name,
-      generated.prefix,
-      generated.hash,
-      data.role,
-      data.scopes,
-      data.allowedCidrs,
-      data.createdBy,
-      data.expiresAt,
-      data.approvalSkipKnownAddress ?? false,
-      data.approvalUsers ?? [],
-    ]
-  );
-  const { keyHash: _keyHash, ...safe } = mapApiKey(result.rows[0]);
-  return { key: safe, plainText: generated.plainText };
+  return inTransaction(async (client) => {
+    const result = await client.query<ApiKeyRow>(
+      `INSERT INTO admin_api_keys
+         (name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by, expires_at, approval_skip_known, approval_users)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       RETURNING id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
+                 created_at, expires_at, revoked_at, last_used_at, last_used_ip,
+                 approval_skip_known, approval_users::text[]`,
+      [
+        data.name,
+        generated.prefix,
+        generated.hash,
+        data.role,
+        data.scopes,
+        data.allowedCidrs,
+        data.createdBy,
+        data.expiresAt,
+        data.approvalSkipKnownAddress ?? false,
+        data.approvalUsers ?? [],
+      ]
+    );
+    const { keyHash: _keyHash, ...key } = mapApiKey(result.rows[0]);
+    await within?.(client, key);
+    return { key, plainText: generated.plainText };
+  });
 }
 
 export async function adminUidsByEmail(emails: string[]): Promise<Array<{ uid: string; email: string }>> {
@@ -187,9 +209,7 @@ export async function provisionApiKey(data: {
   scopes: string[];
 }): Promise<'created' | 'updated' | 'unchanged'> {
   const hash = hashSecret(data.token);
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
+  return inTransaction(async (client) => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`admin_api_keys:${data.name}`]);
     const existing = await client.query<{ id: number; key_hash: string; role: AdminRole; scopes: string[]; revoked_at: Date | null; created_by: number | null; name: string }>(
       `SELECT id, key_hash, role, scopes, revoked_at, created_by, name
@@ -205,13 +225,17 @@ export async function provisionApiKey(data: {
     if (others.length > 0) {
       await client.query('UPDATE admin_api_keys SET revoked_at = CURRENT_TIMESTAMP WHERE id = ANY($1::int[])', [others]);
     }
+    // No admin did this. Like every key that is given, it is not stored without its audit entry.
+    const audit = (action: string, id: number) => createAuditEntry(null, action, 'api-key', String(id), null,
+      { name: data.name, role: data.role, scopes: data.scopes, provisioned: true }, null, client);
     let outcome: 'created' | 'updated' | 'unchanged';
     if (!match) {
-      await client.query(
+      const created = await client.query<{ id: number }>(
         `INSERT INTO admin_api_keys (name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, $5, '{}', NULL, NULL)`,
+         VALUES ($1, $2, $3, $4, $5, '{}', NULL, NULL) RETURNING id`,
         [data.name, `boot_${hash.slice(0, 12)}`, hash, data.role, data.scopes]
       );
+      await audit('api_key.create', created.rows[0].id);
       outcome = 'created';
     } else if (match.revoked_at !== null || match.role !== data.role
       || [...match.scopes].sort().join(',') !== [...data.scopes].sort().join(',')) {
@@ -219,30 +243,62 @@ export async function provisionApiKey(data: {
         'UPDATE admin_api_keys SET revoked_at = NULL, expires_at = NULL, role = $2, scopes = $3 WHERE id = $1',
         [match.id, data.role, data.scopes]
       );
+      await audit('api_key.update', match.id);
       outcome = 'updated';
     } else {
       outcome = others.length > 0 ? 'updated' : 'unchanged';
     }
-    await client.query('COMMIT');
     return outcome;
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export async function getApiKeyByToken(token: string): Promise<ApiKeyWithHash | null> {
-  const result = await query<ApiKeyRow>(
+  const result = await query<ApiKeyRow & { creator_disabled: boolean; creator_role: AdminRole | null }>(
     `SELECT id, name, key_prefix, key_hash, role, scopes, allowed_cidrs, created_by,
             created_at, expires_at, revoked_at, last_used_at, last_used_ip,
-           approval_skip_known, approval_users::text[]
+           approval_skip_known, approval_users::text[],
+           EXISTS (SELECT 1 FROM admins a WHERE a.id = created_by AND a.disabled) AS creator_disabled,
+           (SELECT a.role FROM admins a WHERE a.id = created_by) AS creator_role
      FROM admin_api_keys
      WHERE key_hash = $1`,
     [hashSecret(token)]
   );
-  return result.rows[0] ? mapApiKey(result.rows[0]) : null;
+  const row = result.rows[0];
+  return row ? { ...mapApiKey(row), creatorDisabled: row.creator_disabled, creatorRole: row.creator_role } : null;
+}
+
+/** How long a read of a DKIM signing key shows that a Robin signs with the keys kept here. */
+export const DKIM_KEY_READER_EVIDENCE_DAYS = 7;
+
+/**
+ * Whether a usable API key that can do nothing but read DKIM signing keys was
+ * used lately. Robin asks for a key when it signs a message, also for a domain
+ * that has none yet.
+ */
+export async function dkimKeyReaderUsedRecently(): Promise<boolean> {
+  const result = await query<{ used: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM admin_api_keys k
+       WHERE scopes = ARRAY['dkim:read-key'] AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+         AND last_used_at > CURRENT_TIMESTAMP - ($1::int * INTERVAL '1 day')
+         AND NOT EXISTS (SELECT 1 FROM admins a WHERE a.id = k.created_by AND (a.disabled OR a.role <> 'admin'))
+     ) AS used`,
+    [DKIM_KEY_READER_EVIDENCE_DAYS]
+  );
+  return result.rows[0]?.used ?? false;
+}
+
+/** The names of an admin's API keys that would work if the admin were enabled. */
+export async function listUsableApiKeyNames(createdBy: number, client?: PoolClient): Promise<string[]> {
+  const run: typeof query = client ? client.query.bind(client) : query;
+  const result = await run<{ name: string }>(
+    `SELECT name FROM admin_api_keys
+     WHERE created_by = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+     ORDER BY name`,
+    [createdBy]
+  );
+  return result.rows.map((row) => row.name);
 }
 
 export async function touchApiKey(id: number, ipAddress: string): Promise<void> {
@@ -348,6 +404,14 @@ export async function findActiveIpJailMatch(ipAddress: string): Promise<IpJailEn
   return null;
 }
 
+/**
+ * What failures and rate limits are counted by: an IPv4 address, or an IPv6
+ * address's /64, as one host can use any address in its own.
+ */
+export function addressKey(ipAddress: string): string {
+  return ipKeyGenerator(ipAddress, 64);
+}
+
 export async function recordLoginAttempt(data: {
   email?: string;
   ipAddress: string;
@@ -355,11 +419,13 @@ export async function recordLoginAttempt(data: {
   success: boolean;
   failureReason?: string;
   lockedUntil?: Date | null;
+  /** The lock covers every account from this address, not only this one. */
+  locksIp?: boolean;
 }): Promise<void> {
   await query(
     `INSERT INTO admin_login_attempts
-       (email, ip_address, user_agent, success, failure_reason, locked_until)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
+       (email, ip_address, user_agent, success, failure_reason, locked_until, locks_ip, ip_key)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [
       data.email?.toLowerCase() ?? null,
       data.ipAddress,
@@ -367,22 +433,30 @@ export async function recordLoginAttempt(data: {
       data.success,
       data.failureReason ?? null,
       data.lockedUntil ?? null,
+      data.locksIp ?? false,
+      addressKey(data.ipAddress),
     ]
   );
 }
 
-export async function getActiveLoginLock(email: string, ipAddress: string): Promise<Date | null> {
-  const result = await query<{ locked_until: Date }>(
-    `SELECT locked_until
+/**
+ * The lock on this address for this account, or for every account. An account
+ * is never locked for every address: anyone who knows its email could then keep
+ * its owner out.
+ */
+export async function getActiveLoginLock(email: string, ipAddress: string): Promise<{ until: Date; locksIp: boolean } | null> {
+  const result = await query<{ locked_until: Date; locks_ip: boolean }>(
+    `SELECT locked_until, locks_ip
      FROM admin_login_attempts
      WHERE locked_until IS NOT NULL
        AND locked_until > CURRENT_TIMESTAMP
-       AND (email = $1 OR ip_address = $2)
-     ORDER BY locked_until DESC
+       AND COALESCE(ip_key, ip_address) = $2
+       AND (locks_ip OR email = $1)
+     ORDER BY locks_ip DESC, locked_until DESC
      LIMIT 1`,
-    [email.toLowerCase(), ipAddress]
+    [email.toLowerCase(), addressKey(ipAddress)]
   );
-  return result.rows[0]?.locked_until ?? null;
+  return result.rows[0] ? { until: result.rows[0].locked_until, locksIp: result.rows[0].locks_ip } : null;
 }
 
 export async function countRecentFailedLogins(data: {
@@ -392,17 +466,39 @@ export async function countRecentFailedLogins(data: {
 }): Promise<{ byEmail: number; byIp: number }> {
   const result = await query<{ by_email: string; by_ip: string }>(
     `SELECT
-       COUNT(*) FILTER (WHERE email = $1) AS by_email,
-       COUNT(*) FILTER (WHERE ip_address = $2) AS by_ip
+       COUNT(*) FILTER (WHERE email = $1 AND COALESCE(ip_key, ip_address) = $2) AS by_email,
+       COUNT(*) FILTER (WHERE COALESCE(ip_key, ip_address) = $2) AS by_ip
      FROM admin_login_attempts
-     WHERE success = false
+     WHERE success = false AND (email = $1 OR COALESCE(ip_key, ip_address) = $2)
        AND created_at >= CURRENT_TIMESTAMP - ($3::int * INTERVAL '1 minute')`,
-    [data.email.toLowerCase(), data.ipAddress, data.windowMinutes]
+    [data.email.toLowerCase(), addressKey(data.ipAddress), data.windowMinutes]
   );
   return {
     byEmail: parseInt(result.rows[0]?.by_email ?? '0', 10),
     byIp: parseInt(result.rows[0]?.by_ip ?? '0', 10),
   };
+}
+
+/**
+ * Wrong passwords given for an account lately from every address together, and
+ * whether the account signed in from this address in the last 30 days.
+ */
+export async function getAccountLoginPressure(data: {
+  email: string;
+  ipAddress: string;
+  windowMinutes: number;
+}): Promise<{ failures: number; knownAddress: boolean }> {
+  const result = await query<{ failures: string; known: boolean }>(
+    `SELECT
+       (SELECT COUNT(*) FROM admin_login_attempts
+        WHERE email = $1 AND success = false AND failure_reason IS DISTINCT FROM 'locked'
+          AND created_at >= CURRENT_TIMESTAMP - ($3::int * INTERVAL '1 minute')) AS failures,
+       EXISTS (SELECT 1 FROM admin_login_attempts
+        WHERE email = $1 AND success AND COALESCE(ip_key, ip_address) = $2
+          AND created_at >= CURRENT_TIMESTAMP - INTERVAL '30 days') AS known`,
+    [data.email.toLowerCase(), addressKey(data.ipAddress), data.windowMinutes]
+  );
+  return { failures: parseInt(result.rows[0]?.failures ?? '0', 10), knownAddress: result.rows[0]?.known ?? false };
 }
 
 export async function clearLoginLocks(email?: string): Promise<number> {

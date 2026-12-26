@@ -15,6 +15,7 @@ describe('admins queries', () => {
   it('rolls back a failed password recovery without consuming the token', async () => {
     const clientQuery = vi.fn().mockResolvedValue({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ id: 8, admin_id: 2, email: 'admin@example.test' }] })
       .mockRejectedValueOnce(new Error('database unavailable'));
     const release = vi.fn();
@@ -61,7 +62,7 @@ describe('admins queries', () => {
   });
 
   it('lowercases email and persists allowed cidrs and disabled when creating admins', async () => {
-    mockQuery.mockResolvedValueOnce({
+    const clientQuery = vi.fn(async (sql: string, _values?: unknown[]) => sql.startsWith('INSERT') ? {
       rows: [{
         id: 2,
         name: 'Ops',
@@ -73,7 +74,8 @@ describe('admins queries', () => {
         last_login: null,
         disabled: true,
       }],
-    });
+    } : { rows: [] });
+    vi.mocked(connection.getClient).mockResolvedValue({ query: clientQuery, release: vi.fn() } as never);
 
     const result = await admins.createAdmin('Ops', 'OPS@EXAMPLE.COM', 'hash', 'editor', ['198.51.100.0/24'], true);
 
@@ -81,14 +83,14 @@ describe('admins queries', () => {
     expect(result.email).toBe('ops@example.com');
     expect(result.allowedCidrs).toEqual(['198.51.100.0/24']);
     expect(result.disabled).toBe(true);
-    expect(mockQuery).toHaveBeenCalledWith(
+    expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO admins (name, email, password_hash, role, allowed_cidrs, disabled)'),
       ['Ops', 'ops@example.com', 'hash', 'editor', '198.51.100.0/24', true]
     );
   });
 
   it('updates name, allowed cidrs, and disabled state', async () => {
-    mockQuery.mockResolvedValueOnce({
+    const clientQuery = vi.fn(async (sql: string, _values?: unknown[]) => sql.startsWith('SELECT id') ? { rows: [{ id: 1 }, { id: 3 }] } : sql.startsWith('UPDATE') ? {
       rows: [{
         id: 3,
         name: 'Updated Name',
@@ -100,17 +102,30 @@ describe('admins queries', () => {
         last_login: null,
         disabled: true,
       }],
-    });
+    } : { rows: [] });
+    vi.mocked(connection.getClient).mockResolvedValue({ query: clientQuery, release: vi.fn() } as never);
 
     const result = await admins.updateAdmin(3, { name: 'Updated Name', allowedCidrs: ['203.0.113.10/32'], disabled: true });
 
     expect(result?.name).toBe('Updated Name');
     expect(result?.allowedCidrs).toEqual(['203.0.113.10/32']);
     expect(result?.disabled).toBe(true);
-    expect(mockQuery).toHaveBeenCalledWith(
+    expect(clientQuery).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE admins SET'),
       ['Updated Name', '203.0.113.10/32', true, 3]
     );
+    expect(clientQuery).toHaveBeenLastCalledWith('COMMIT');
+  });
+
+  it('refuses to disable, demote or delete the last enabled admin', async () => {
+    const clientQuery = vi.fn(async (sql: string) => ({ rows: sql.startsWith('SELECT id') ? [{ id: 3 }] : [] }));
+    vi.mocked(connection.getClient).mockResolvedValue({ query: clientQuery, release: vi.fn() } as never);
+
+    for (const change of [() => admins.updateAdmin(3, { disabled: true }), () => admins.updateAdmin(3, { role: 'viewer' }), () => admins.deleteAdmin(3)]) {
+      await expect(change()).rejects.toThrow('last enabled admin');
+      expect(clientQuery).toHaveBeenLastCalledWith('ROLLBACK');
+    }
+    expect(clientQuery.mock.calls.some(([sql]) => /^(UPDATE|DELETE)/.test(sql))).toBe(false);
   });
 
   it('includes password hash when fetching by email', async () => {

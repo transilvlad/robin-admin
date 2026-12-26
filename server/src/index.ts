@@ -26,7 +26,6 @@
 
 import express, { type Request } from 'express';
 import session from 'express-session';
-import connectPgSimple from 'connect-pg-simple';
 import pg from 'pg';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -38,10 +37,10 @@ import { createShutdownHandler } from './services/shutdown.js';
 import { stopBackgroundTasks, drainBackgroundTasks, runBackgroundTask } from './services/background-tasks.js';
 import { stopAgentCommandPolls } from './services/agent-commands.js';
 import { stopBeaconEventPolls } from './services/beacon-events.js';
-import { testConnection, closePool } from './db/connection.js';
+import { testConnection, closePool, queryTimeoutMillis } from './db/connection.js';
 import { initializeSchema } from './db/schema.js';
 import { getConfig, startReportingMaintenanceScheduler, stopReportingMaintenanceScheduler } from './db/queries/config.js';
-import { attachApiKey, csrfProtection, enforceIpJail, enforceIpRestrictions, enforceSessionPolicy, getTrustedClientIp, isLoopbackConnection, parseList } from './middleware/security.js';
+import { attachApiKey, csrfProtection, enforceIpJail, enforceIpRestrictions, enforceSessionPolicy, getClientRateKey, isLoopbackConnection, parseList, startTrustedProxyRefresh, stopTrustedProxyRefresh } from './middleware/security.js';
 import { requestContext } from './middleware/request-context.js';
 
 // Routes
@@ -111,6 +110,8 @@ import { startTelemetryRuleScheduler, stopTelemetryRuleScheduler } from './servi
 import { startLogsRuleScheduler, stopLogsRuleScheduler } from './services/alerts/logs-rule-scheduler.js';
 import { startHostSecurityScheduler, stopHostSecurityScheduler } from './services/alerts/host-security.js';
 import { startLogsDeliveryWorker, stopLogsDeliveryWorker } from './services/logs-delivery.js';
+import { SessionStore } from './services/session-store.js';
+import { generalRequestBody, hostSecurityBody } from './middleware/general-body.js';
 import { reportIngestionBody } from './middleware/report-ingestion-body.js';
 import { startMonitoringScheduler, stopMonitoringScheduler } from './services/monitoring/scheduler.js';
 import { startMonitoringHeartbeats, stopMonitoringHeartbeats } from './services/monitoring/heartbeat.js';
@@ -269,33 +270,7 @@ app.use(cors({
 const REPORT_INGEST_PATHS = ['/api/dmarc/reports', '/api/tlsrpt/reports', '/api/forensic/reports'];
 app.use(REPORT_INGEST_PATHS, reportIngestionBody);
 
-// Body parsing
-// Routes anyone can call before signing in take small bodies only, so an
-// unauthenticated client cannot make the server parse the general allowance.
-const PUBLIC_FORM_PATHS = [
-  '/api/auth/login',
-  '/api/auth/recovery',
-  '/api/setup',
-  '/api/email/public',
-  '/api/fleet/agent/enroll',
-];
-app.use(PUBLIC_FORM_PATHS, express.json({ limit: '64kb' }));
-app.use(PUBLIC_FORM_PATHS, express.urlencoded({ extended: false, limit: '64kb' }));
-// Monitoring configuration cannot use the general ingestion-sized allowance.
-app.use('/api/monitoring', express.json({ limit: '1mb', inflate: false }));
-app.use('/api/monitoring', express.urlencoded({ extended: false, limit: '1mb', inflate: false }));
-app.use('/api/fleet/agent/host-security', express.json({ limit: '4mb', inflate: false }));
-app.use('/api/client-errors', clientErrorBody);
-const generalJson = express.json({ limit: config.bodyLimit });
-const generalForm = express.urlencoded({ extended: true, limit: config.bodyLimit });
-const isModuleApi = (req: Request) => req.path === '/api/modules' || req.path.startsWith('/api/modules/');
-const isRawLogsIngest = (req: Request) => req.path === '/api/logs/ingest' || req.path === '/api/logs/sentry';
-const bypassGeneralBodyParser = (req: Request) => isModuleApi(req) || isRawLogsIngest(req);
-app.use((req, res, next) => bypassGeneralBodyParser(req) ? next() : generalJson(req, res, next));
-app.use((req, res, next) => bypassGeneralBodyParser(req) ? next() : generalForm(req, res, next));
-
 // PostgreSQL session store for persistent sessions across restarts
-const PgSession = connectPgSimple(session);
 const { Pool } = pg;
 const sessionPool = new Pool({
   host: config.postgres.host,
@@ -309,6 +284,7 @@ const sessionPool = new Pool({
   connectionTimeoutMillis: config.postgres.connectionTimeoutMillis,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10000,
+  query_timeout: queryTimeoutMillis,
   application_name: 'robin-admin-session',
 });
 
@@ -325,12 +301,7 @@ sessionPool.on('error', (error) => {
 
 // Session configuration with PostgreSQL store
 app.use(session({
-  store: new PgSession({
-    pool: sessionPool,
-    tableName: 'session',
-    createTableIfMissing: false, // We create it in schema.ts
-    pruneSessionInterval: 60 * 15, // Prune expired sessions every 15 minutes
-  }),
+  store: new SessionStore(sessionPool),
   secret: config.sessionSecret,
   name: 'robin.admin.sid',
   resave: false,
@@ -380,7 +351,7 @@ const limiter = rateLimit({
   max: (req) => (req.session?.admin ? config.rateLimit.maxRequests * SIGNED_IN_RATE_MULTIPLIER : config.rateLimit.maxRequests),
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => (req.session?.admin ? `admin:${req.session.admin.id}` : getTrustedClientIp(req)),
+  keyGenerator: (req) => (req.session?.admin ? `admin:${req.session.admin.id}` : getClientRateKey(req)),
   skip: (req) => isLoopbackConnection(req) || isHighVolumeChannel(req),
 });
 const agentChannelLimiter = rateLimit({
@@ -388,7 +359,7 @@ const agentChannelLimiter = rateLimit({
   max: config.rateLimit.maxRequests * AGENT_CHANNEL_RATE_MULTIPLIER,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => getTrustedClientIp(req),
+  keyGenerator: (req) => getClientRateKey(req),
   skip: (req) => isLoopbackConnection(req) || !isHighVolumeChannel(req),
 });
 app.use('/api', limiter);
@@ -399,10 +370,31 @@ app.use('/api', enforceIpJail);
 app.use('/api', enforceIpRestrictions);
 app.use('/api', enforceSessionPolicy);
 app.use('/api', csrfProtection);
+
+// Body parsing, after the rate limits and the IP, key and session checks, so
+// a request they refuse is never parsed.
+// Routes anyone can call before signing in take small bodies only, so an
+// unauthenticated client cannot make the server parse the general allowance.
+const PUBLIC_FORM_PATHS = [
+  '/api/auth/login',
+  '/api/auth/recovery',
+  '/api/setup',
+  '/api/email/public',
+  '/api/fleet/agent/enroll',
+];
+app.use(PUBLIC_FORM_PATHS, express.json({ limit: '64kb' }));
+app.use(PUBLIC_FORM_PATHS, express.urlencoded({ extended: false, limit: '64kb' }));
+// Monitoring configuration cannot use the general ingestion-sized allowance.
+app.use('/api/monitoring', express.json({ limit: '1mb', inflate: false }));
+app.use('/api/monitoring', express.urlencoded({ extended: false, limit: '1mb', inflate: false }));
+app.use('/api/fleet/agent/host-security', hostSecurityBody);
+app.use('/api/client-errors', clientErrorBody);
+app.use(generalRequestBody(config.bodyLimit));
+
 app.use('/api/modules', moduleAlertEventsRoutes);
 app.use('/api/modules', requireAuth, requireViewer, moduleRequestBody);
 app.use('/api/module-host', moduleDirectoryRoutes);
-app.use('/modules', requireModulesEnabled, moduleAssetRoutes);
+app.use('/modules', enforceIpJail, enforceIpRestrictions, enforceSessionPolicy, requireModulesEnabled, moduleAssetRoutes);
 
 // API routes
 app.use('/api/auth', authRoutes);
@@ -533,6 +525,7 @@ const shutdown = createShutdownHandler({
   closeHttp: () => {
     shuttingDown = true;
     stopBackgroundTasks();
+    stopTrustedProxyRefresh();
     const closed = new Promise<void>((resolve, reject) => {
       if (!httpServer) return resolve();
       httpServer.close(error => error ? reject(error) : resolve());
@@ -642,6 +635,7 @@ async function start() {
       stopReportingMaintenanceScheduler();
     });
     startConfigChangeListener();
+    await startTrustedProxyRefresh();
 
     // Start listening
     if (shuttingDown) return;

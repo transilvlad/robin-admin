@@ -7,9 +7,10 @@ import dns from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { Request, Response, NextFunction } from 'express';
 import ipaddr from 'ipaddr.js';
+import { config } from '../config.js';
 import { getConfig, getConfigValue } from '../db/queries/config.js';
 import { getAdminById } from '../db/queries/admins.js';
-import { findActiveIpJailMatch, getApiKeyByToken, hashSecret, touchApiKey, type ApiKeyWithHash } from '../db/queries/security.js';
+import { addressKey, findActiveIpJailMatch, getApiKeyByToken, hashSecret, touchApiKey, type ApiKeyWithHash } from '../db/queries/security.js';
 import { logger } from '../logger.js';
 import type { AdminRole } from '../types/index.js';
 
@@ -40,18 +41,104 @@ function getRequestIp(req: Request): string {
 // ingestion.
 const LOOPBACK_PROXY_CIDRS = ['127.0.0.0/8', '::1/128'];
 
-export async function getTrustedClientIp(req: Request): Promise<string> {
-  const cfg = await getConfig();
-  const trustedProxyCidrs = [...LOOPBACK_PROXY_CIDRS, ...parseList(cfg.trustedProxyCidrs)];
+// TRUSTED_PROXY_HOST names are looked up on a timer, never for a request, so
+// neither a slow resolver nor a client can hold requests up.
+const PROXY_RESOLVE_MS = 5_000;
+const PROXY_LOOKUP_WAIT_MS = 2_000;
+const UNTRUSTED_PROXY_WARNING_MS = 10 * 60_000;
 
-  const remoteIp = getRequestIp(req);
-  if (!ipMatchesCidrs(remoteIp, trustedProxyCidrs)) {
-    return remoteIp;
+// Each host's last good addresses: a failed lookup must not turn every client
+// into the gateway.
+const proxyAddresses = new Map<string, string[]>();
+const proxyLookups = new Set<string>();
+const proxyHostsFailing = new Set<string>();
+let proxyTimer: NodeJS.Timeout | null = null;
+let untrustedProxyWarnedAt = -Infinity;
+
+/** Test hook: forget the looked-up gateway addresses and the last warning. */
+export function resetTrustedProxyState(): void {
+  stopTrustedProxyRefresh();
+  proxyAddresses.clear();
+  proxyLookups.clear();
+  proxyHostsFailing.clear();
+  untrustedProxyWarnedAt = -Infinity;
+}
+
+async function resolveProxyHost(host: string): Promise<void> {
+  // A lookup that hangs is waited for, not repeated: each one holds a thread.
+  if (proxyLookups.has(host)) return;
+  proxyLookups.add(host);
+  try {
+    const found = await dns.lookup(host, { all: true });
+    proxyAddresses.set(host, found.map(({ address }) => normalizeIp(address)));
+    if (proxyHostsFailing.delete(host)) logger.info('Trusted proxy name resolves again', { host });
+  } catch (error) {
+    // The Compose layouts name the gateway in several ways, not all of which
+    // exist, so only a name that worked before is worth a warning.
+    if (!proxyHostsFailing.has(host)) {
+      proxyHostsFailing.add(host);
+      const details = { host, error: (error as Error).message };
+      if (proxyAddresses.has(host)) logger.warn('Trusted proxy name no longer resolves; keeping its last addresses', details);
+      else logger.info('Trusted proxy name does not resolve', details);
+    }
+  } finally {
+    proxyLookups.delete(host);
   }
+}
 
+/** Look up every TRUSTED_PROXY_HOST name once, waiting only so long for the answers. */
+export async function refreshTrustedProxies(): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    Promise.all(config.trustedProxyHosts.map(resolveProxyHost)),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, PROXY_LOOKUP_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+}
+
+/** Keep the addresses of the TRUSTED_PROXY_HOST names current; resolves after the first lookup. */
+export async function startTrustedProxyRefresh(): Promise<void> {
+  if (proxyTimer || config.trustedProxyHosts.length === 0) return;
+  proxyTimer = setInterval(() => { void refreshTrustedProxies(); }, PROXY_RESOLVE_MS);
+  proxyTimer.unref();
+  await refreshTrustedProxies();
+}
+
+export function stopTrustedProxyRefresh(): void {
+  if (proxyTimer) clearInterval(proxyTimer);
+  proxyTimer = null;
+}
+
+/** The proxies whose X-Forwarded-For is believed. */
+async function trustedProxies(): Promise<string[]> {
+  const cfg = await getConfig();
+  return [
+    ...LOOPBACK_PROXY_CIDRS,
+    ...parseList(cfg.trustedProxyCidrs),
+    ...[...proxyAddresses.values()].flat(),
+  ];
+}
+
+/** Whether an address is a trusted proxy's own, so not that of a client. */
+export async function isTrustedProxy(ip: string): Promise<boolean> {
+  return ipMatchesCidrs(ip, await trustedProxies());
+}
+
+export async function getTrustedClientIp(req: Request): Promise<string> {
+  const remoteIp = getRequestIp(req);
   const forwarded = req.headers?.['x-forwarded-for'];
   const header = Array.isArray(forwarded) ? forwarded.join(',') : forwarded;
   if (!header) {
+    return remoteIp;
+  }
+
+  const trustedProxyCidrs = await trustedProxies();
+  if (!ipMatchesCidrs(remoteIp, trustedProxyCidrs)) {
+    if (Date.now() - untrustedProxyWarnedAt >= UNTRUSTED_PROXY_WARNING_MS) {
+      untrustedProxyWarnedAt = Date.now();
+      logger.warn('Ignoring X-Forwarded-For from a peer that is not a trusted proxy. If this is your reverse proxy, '
+        + 'every client looks like it: set TRUSTED_PROXY_HOST or Administration -> Security -> Trusted proxy CIDRs', { peer: remoteIp });
+    }
     return remoteIp;
   }
 
@@ -65,6 +152,11 @@ export async function getTrustedClientIp(req: Request): Promise<string> {
     }
   }
   return hops[0] ?? remoteIp;
+}
+
+/** The rate limit bucket of a request's client: its IPv4 address or IPv6 /64. */
+export async function getClientRateKey(req: Request): Promise<string> {
+  return addressKey(await getTrustedClientIp(req));
 }
 
 export function parseList(value: string | string[] | undefined): string[] {
@@ -132,6 +224,24 @@ export function ipMatchesCidrs(ip: string, cidrs: string[]): boolean {
   });
 }
 
+/** Whether every address or network in `inner` lies inside one of `outer`. */
+export function cidrsWithin(inner: string[], outer: string[]): boolean {
+  const parse = (value: string) => {
+    if (value.includes('/')) return ipaddr.parseCIDR(value);
+    const address = ipaddr.parse(value);
+    return [address, address.kind() === 'ipv4' ? 32 : 128] as const;
+  };
+  try {
+    const networks = outer.map(parse);
+    return inner.every((value) => {
+      const [address, bits] = parse(value);
+      return networks.some(([range, prefix]) => address.kind() === range.kind() && bits >= prefix && address.match(range, prefix));
+    });
+  } catch {
+    return false;
+  }
+}
+
 export function validateCidrOrIp(value: string): boolean {
   try {
     if (value.includes('/')) {
@@ -160,9 +270,18 @@ export function normalizeIpNetwork(value: string): string | null {
   return `${address}/${prefix ?? max}`;
 }
 
+// Work no signed-in user does, whatever their role: only an admin can hand it to
+// a key, so a key whose creator is no longer an admin loses it.
+const ADMIN_GRANTED_SCOPES = new Set([
+  'approvals:request', 'dkim:read-key', 'logs:write', 'module-alerts:publish', 'reports:ingest', 'telemetry:write',
+]);
+
 export function hasApiKeyScope(req: Request, scope: string): boolean {
   const apiKey = req.apiKey;
   if (!apiKey || apiKey.revokedAt || (apiKey.expiresAt && apiKey.expiresAt <= new Date())) {
+    return false;
+  }
+  if (apiKey.creatorRole && apiKey.creatorRole !== 'admin' && ADMIN_GRANTED_SCOPES.has(scope)) {
     return false;
   }
   const scopes = apiKey.scopes;
@@ -177,14 +296,27 @@ export function hasApiKeyRole(req: Request, minRole: AdminRole): boolean {
   return roleHierarchy[req.apiKey.role] >= roleHierarchy[minRole];
 }
 
-export function requiredScopeForRequest(req: Request): string {
+// Mounted paths without a scope of their own, covered by api:read and api:write.
+const GENERAL_SCOPE_PATHS = [
+  '/api/auth', '/api/beacon', '/api/client-errors', '/api/clamav', '/api/cyrus', '/api/dovecot', '/api/email',
+  '/api/fleet/agent', '/api/fleet/agents', '/api/fleet/capabilities', '/api/mariadb', '/api/module-host',
+  '/api/module-identity', '/api/modules', '/api/monitoring', '/api/postfix', '/api/postgres', '/api/profile',
+  '/api/redis', '/api/setup', '/api/status-page', '/modules',
+];
+
+/**
+ * The API key scope a request needs, or null when its path has none: such a
+ * path takes no API key. Express matches paths without regard to case, so the
+ * scope must too.
+ */
+export function requiredScopeForRequest(req: Request): string | null {
   const method = req.method.toUpperCase();
-  if (method === 'POST' && /^\/api\/modules\/[a-z0-9][a-z0-9-]{0,62}\/alert-events\/?$/.test(req.originalUrl?.split('?')[0] ?? '')) {
+  if (method === 'POST' && /^\/api\/modules\/[a-z0-9][a-z0-9-]{0,62}\/alert-events\/?$/i.test(req.originalUrl?.split('?')[0] ?? '')) {
     return 'module-alerts:publish';
   }
   const write = !['GET', 'HEAD', 'OPTIONS'].includes(method);
-  const base = req.baseUrl || req.path;
-  const path = req.path;
+  const base = (req.baseUrl || req.path).toLowerCase();
+  const path = req.path.toLowerCase();
 
   if (base.startsWith('/api/admins') || base.startsWith('/api/config') || base.startsWith('/api/robin-config')) {
     return 'admin:*';
@@ -264,7 +396,11 @@ export function requiredScopeForRequest(req: Request): string {
   if (base.startsWith('/api/dmarc') || base.startsWith('/api/tlsrpt') || base.startsWith('/api/forensic')) {
     return write && path === '/reports' ? 'reports:ingest' : 'reports:read';
   }
-  return write ? 'api:write' : 'api:read';
+  if (GENERAL_SCOPE_PATHS.some((prefix) => base === prefix || base.startsWith(`${prefix}/`))
+    || (base === '/api' && (path.startsWith('/alert-webhooks') || path.startsWith('/alert-deliveries')))) {
+    return write ? 'api:write' : 'api:read';
+  }
+  return null;
 }
 
 export async function attachApiKey(req: Request, _res: Response, next: NextFunction): Promise<void> {
@@ -292,8 +428,17 @@ export async function attachApiKey(req: Request, _res: Response, next: NextFunct
       next();
       return;
     }
+    if (apiKey.creatorDisabled) {
+      req.apiKeyAuthError = 'The account that created this API key is disabled';
+      next();
+      return;
+    }
 
-    req.apiKey = apiKey;
+    // A key never exceeds what its creator may do now.
+    const { creatorRole } = apiKey;
+    req.apiKey = creatorRole && roleHierarchy[creatorRole] < roleHierarchy[apiKey.role]
+      ? { ...apiKey, role: creatorRole }
+      : apiKey;
     await touchApiKey(apiKey.id, await getTrustedClientIp(req));
     next();
   } catch (error) {
@@ -389,8 +534,9 @@ export async function csrfProtection(req: Request, res: Response, next: NextFunc
       return;
     }
 
-    // Login and first setup are not authenticated session mutations.
-    if (req.path === '/api/auth/login' || req.path === '/api/setup') {
+    // Login and first setup are not authenticated session mutations. This runs
+    // mounted at /api, which Express takes off req.path.
+    if (/^\/api\/(?:auth\/login|setup)\/?$/i.test(`${req.baseUrl ?? ''}${req.path}`)) {
       next();
       return;
     }

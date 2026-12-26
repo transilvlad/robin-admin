@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { DEFAULT_INGESTION_ALLOWED_CIDRS } from '../db/queries/config.js';
 import {
   hasApiKeyScope,
@@ -78,6 +79,24 @@ describe('security middleware helpers', () => {
     expect(requiredScopeForRequest(request('GET', '/telemetry-alert-rules'))).toBe('telemetry:read');
     expect(requiredScopeForRequest(request('PUT', '/telemetry-alert-rules/3'))).toBe('telemetry:manage');
     expect(requiredScopeForRequest(request('GET', '/alert-webhooks'))).toBe('api:read');
+  });
+
+  it('finds the same scope whatever the case of the path, and none for an unknown path', () => {
+    const request = (method: string, baseUrl: string, path = '/') => ({ method, baseUrl, path }) as never;
+
+    expect(requiredScopeForRequest(request('POST', '/api/Admins'))).toBe(requiredScopeForRequest(request('POST', '/api/admins')));
+    expect(requiredScopeForRequest(request('POST', '/api/admins'))).toBe('admin:*');
+    expect(requiredScopeForRequest(request('GET', '/API/USERS'))).toBe('users:read');
+    expect(requiredScopeForRequest(request('GET', '/api/something-new'))).toBeNull();
+    expect(requiredScopeForRequest(request('GET', '/api', '/something-new'))).toBeNull();
+  });
+
+  it('has a scope for every route group the server mounts', () => {
+    const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+    const mounts = [...source.matchAll(/^app\.use\('(\/(?:api|modules)[^']*)',.*Routes\);$/gm)].map((match) => match[1]).filter((path) => path !== '/api');
+    expect(mounts.length).toBeGreaterThan(40);
+    const without = mounts.filter((baseUrl) => requiredScopeForRequest({ method: 'GET', baseUrl, path: '/' } as never) === null);
+    expect(without.filter((path) => !['/api/health'].includes(path))).toEqual([]);
   });
 
   it('limits the module alert publish scope to the intake POST', () => {

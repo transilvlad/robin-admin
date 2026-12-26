@@ -78,6 +78,9 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET to a high-entropy value}
       - ROBIN_ADMIN_ENCRYPTION_KEY=${ROBIN_ADMIN_ENCRYPTION_KEY:?Set ROBIN_ADMIN_ENCRYPTION_KEY to at least 32 random characters}
       - COOKIE_SECURE=${COOKIE_SECURE:-true}
+      # The gateway, whose X-Forwarded-For names the real client: without it
+      # every request counts as coming from the gateway.
+      - TRUSTED_PROXY_HOST=${TRUSTED_PROXY_HOST-admin-gateway}
       # Role addresses (see the header). Override only for a custom layout.
       - DB_HOST=${DB_HOST:-postgres-backend}
       - DB_PORT=${DB_PORT:-5432}

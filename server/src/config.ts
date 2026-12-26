@@ -37,6 +37,8 @@ export interface Config {
   cookiePath: string;
   cookieSecure: boolean;
   allowedOrigins: string[];
+  /** Host names of the reverse proxies in front of this server. */
+  trustedProxyHosts: string[];
   bodyLimit: string;
   // Rate limiting
   rateLimit: {
@@ -251,7 +253,7 @@ export const config: Config = {
   },
   robin: {
     enabled: getEnvBool('ROBIN_API_ENABLED', true),
-    apiUrl: getEnv('ROBIN_API_URL', 'http://localhost:8090'),
+    apiUrl: getEnv('ROBIN_API_URL', 'http://localhost:8090').trim().replace(/\/+$/, ''),
     apiAuth: process.env.ROBIN_API_AUTH,
   },
   port: getEnvInt('PORT', 3000),
@@ -270,6 +272,10 @@ export const config: Config = {
   allowedOrigins: getEnv('ALLOWED_ORIGINS', '')
     .split(',')
     .map((origin) => origin.trim())
+    .filter(Boolean),
+  trustedProxyHosts: getEnv('TRUSTED_PROXY_HOST', '')
+    .split(',')
+    .map((host) => host.trim())
     .filter(Boolean),
   bodyLimit: getEnv('BODY_LIMIT', '50mb'),
   rateLimit: {

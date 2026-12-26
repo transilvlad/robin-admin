@@ -41,7 +41,7 @@
  * EXISTS per table with its final columns, constraints, and indexes.
  */
 
-import { query, getClient } from './connection.js';
+import { query, connectWithoutTimeouts } from './connection.js';
 import type { PoolClient } from 'pg';
 import { logger } from '../logger.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -427,7 +427,7 @@ async function ensureLargeTableIndexes(client: { query: (sql: string, params?: u
   }
 }
 export async function initializeSchema(): Promise<void> {
-  const client = await getClient();
+  const client = await connectWithoutTimeouts();
 
   let locked = false;
   try {
@@ -532,6 +532,13 @@ export async function initializeSchema(): Promise<void> {
         locked_until TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
+    `);
+    await client.query(`
+      ALTER TABLE admin_login_attempts ADD COLUMN IF NOT EXISTS locks_ip BOOLEAN NOT NULL DEFAULT false
+    `);
+    // The address failures are counted by, see addressKey(). Older rows have none.
+    await client.query(`
+      ALTER TABLE admin_login_attempts ADD COLUMN IF NOT EXISTS ip_key VARCHAR(64)
     `);
 
     await client.query(`
@@ -1870,6 +1877,10 @@ export async function initializeSchema(): Promise<void> {
     `);
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_admin_login_attempts_ip_created_at ON admin_login_attempts(ip_address, created_at)
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_admin_login_attempts_ip_key_created_at
+      ON admin_login_attempts((COALESCE(ip_key, ip_address)), created_at)
     `);
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_admin_password_recovery_tokens_admin_id
@@ -4011,7 +4022,7 @@ export async function initializeSchema(): Promise<void> {
     await ensureLargeTableIndexes(client);
     logger.info('Database schema initialized successfully');
   } catch (error) {
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => undefined);
     logger.error('Failed to initialize database schema', { error: (error as Error).message });
     throw error;
   } finally {

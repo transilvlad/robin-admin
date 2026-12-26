@@ -23,6 +23,17 @@ export async function verifyAdminPassword(password: string, hash: string): Promi
   return bcrypt.compare(password, hash);
 }
 
+let unknownAccountHash: Promise<string> | null = null;
+
+/**
+ * Take as long as checking a real password, so the time a sign-in takes does
+ * not tell whether the account exists.
+ */
+export async function spendPasswordCheck(password: string): Promise<void> {
+  unknownAccountHash ??= hashAdminPassword(crypto.randomBytes(32).toString('base64url'));
+  await verifyAdminPassword(password, await unknownAccountHash);
+}
+
 /**
  * Generate a SHA512-CRYPT hash for Dovecot mail users.
  * Format: {SHA512-CRYPT}$6$salt$hash

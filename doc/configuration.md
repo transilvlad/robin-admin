@@ -35,7 +35,8 @@ missing or left at a known default.
 | `PORT` | `3000` | Port the API listens on. |
 | `SERVE_STATIC` | on in production | Set to `false` when a separate web container serves the UI (the Compose layout does). |
 | `ALLOWED_ORIGINS` | none | Extra comma-separated origins allowed to call the API cross-origin. More can be added under Administration. |
-| `BODY_LIMIT` | `50mb` | Largest JSON or form body for signed-in API calls. Sign-in, setup, recovery, public subscriptions and agent enrollment are limited to 64 KB, and report ingest has its own limit (see below). |
+| `BODY_LIMIT` | `50mb` | Largest JSON or form body for signed-in, API-key and enrolled agent calls; other callers may send 1 MB. Sign-in, setup, recovery, public subscriptions and agent enrollment are limited to 64 KB, and report ingest has its own limit (see below). |
+| `TRUSTED_PROXY_HOST` | none; the bundled gateway in the Compose layouts | Comma-separated host names of the reverse proxies that connect to Robin Admin. Set it empty to trust none by name. They are resolved to addresses, at start and every 5 seconds, whose `X-Forwarded-For` then names the real client, as for the trusted proxy CIDRs. See [IP restrictions](authentication.md#ip-restrictions). |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info` or `debug`. |
 | `LOG_FILE_ROTATION` | `size` | `size` rotates log files itself; `external` leaves rotation to logrotate or the container runtime. |
 
@@ -62,7 +63,7 @@ missing or left at a known default.
 | `DB_POOL_MIN` | `4` | Connections kept open when idle. |
 | `DB_IDLE_TIMEOUT_MS` | `60000` | How long an idle connection is kept. |
 | `DB_CONNECTION_TIMEOUT_MS` | `10000` | How long a query waits for a free connection before failing. |
-| `DB_STATEMENT_TIMEOUT_MS` | `30000` | Longest a single statement may run. |
+| `DB_STATEMENT_TIMEOUT_MS` | `30000` | Longest a single statement may run; a connection that has not answered 5 seconds after that is closed. Preparing the schema at start is not limited. |
 | `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `30000` | Ends sessions left idle inside a transaction. |
 
 ## Robin MTA
@@ -235,7 +236,7 @@ These are read by the Compose files rather than the server; see
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `ROBIN_ADMIN_VERSION` | required | Reviewed release of the published images, for example `1.7.1`. |
+| `ROBIN_ADMIN_VERSION` | required | Reviewed release of the published images, for example `1.8.0`. |
 | `ADMIN_HTTPS_PORT` | `3443` | Port the bundled gateway listens on. |
 | `BASE_PATH` | `/` | Path the UI is served under. |
 | `CONTENT_SECURITY_POLICY` | see below | The UI's Content-Security-Policy. |

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { getConfigMock, getConfigValueMock, getAdminByIdMock, findActiveIpJailMatchMock, getApiKeyByTokenMock, touchApiKeyMock } = vi.hoisted(() => ({
   getConfigMock: vi.fn(),
@@ -18,14 +18,23 @@ vi.mock('../db/queries/admins.js', () => ({
   getAdminById: getAdminByIdMock,
 }));
 
-vi.mock('../db/queries/security.js', () => ({
+vi.mock('../db/queries/security.js', async (original) => ({
+  addressKey: (await original<typeof import('../db/queries/security.js')>()).addressKey,
   findActiveIpJailMatch: findActiveIpJailMatchMock,
   getApiKeyByToken: getApiKeyByTokenMock,
   hashSecret: (value: string) => value,
   touchApiKey: touchApiKeyMock,
 }));
 
-import { enforceIpRestrictions, getTrustedClientIp, isLoopbackConnection } from './security.js';
+const { lookupMock } = vi.hoisted(() => ({ lookupMock: vi.fn() }));
+vi.mock('node:dns/promises', () => ({ default: { lookup: lookupMock } }));
+
+import { config } from '../config.js';
+import { logger } from '../logger.js';
+import {
+  attachApiKey, csrfProtection, enforceIpRestrictions, getClientRateKey, getTrustedClientIp, hasApiKeyRole, hasApiKeyScope, isLoopbackConnection, isTrustedProxy, refreshTrustedProxies,
+  resetTrustedProxyState, startTrustedProxyRefresh,
+} from './security.js';
 
 describe('enforceIpRestrictions', () => {
   beforeEach(() => {
@@ -285,5 +294,166 @@ describe('isLoopbackConnection', () => {
 
   it('is false for a remote connection', () => {
     expect(isLoopbackConnection({ headers: {}, socket: { remoteAddress: '203.0.113.50' } } as any)).toBe(false);
+  });
+});
+
+describe('proxies named by TRUSTED_PROXY_HOST', () => {
+  const request = (peer: string) => ({
+    socket: { remoteAddress: peer }, headers: { 'x-forwarded-for': '198.51.100.7' },
+  }) as never;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    resetTrustedProxyState();
+    config.trustedProxyHosts = ['admin-gateway', 'admin-gateway.suite'];
+    getConfigMock.mockResolvedValue({ trustedProxyCidrs: '192.0.2.0/24', globalIpAllowlist: '' });
+    lookupMock.mockImplementation(async (host: string) => {
+      if (host === 'admin-gateway') return [{ address: '172.30.0.5', family: 4 }];
+      throw new Error('ENOTFOUND');
+    });
+    await refreshTrustedProxies();
+  });
+  afterEach(() => {
+    config.trustedProxyHosts = [];
+    resetTrustedProxyState();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('takes the client address from the named gateway and the configured ranges only', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    expect(await getTrustedClientIp(request('::ffff:172.30.0.5'))).toBe('198.51.100.7');
+    expect(await getTrustedClientIp(request('192.0.2.9'))).toBe('198.51.100.7');
+    expect(warn).not.toHaveBeenCalled();
+    expect(await getTrustedClientIp(request('172.30.0.6'))).toBe('172.30.0.6');
+    expect(await getTrustedClientIp(request('172.30.0.6'))).toBe('172.30.0.6');
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("tells a proxy's own address from a client's, named gateways included", async () => {
+    expect(await isTrustedProxy('172.30.0.5')).toBe(true);
+    expect(await isTrustedProxy('192.0.2.9')).toBe(true);
+    expect(await isTrustedProxy('127.0.0.1')).toBe(true);
+    expect(await isTrustedProxy('198.51.100.7')).toBe(false);
+  });
+
+  it('follows a gateway to its new address without a lookup per request', async () => {
+    vi.useFakeTimers();
+    await startTrustedProxyRefresh();
+    expect(await getTrustedClientIp(request('172.30.0.5'))).toBe('198.51.100.7');
+    lookupMock.mockResolvedValue([{ address: '172.30.0.8', family: 4 }]);
+    const before = lookupMock.mock.calls.length;
+    for (let i = 0; i < 5; i += 1) expect(await getTrustedClientIp(request('172.30.0.8'))).toBe('172.30.0.8');
+    expect(lookupMock.mock.calls.length).toBe(before);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await getTrustedClientIp(request('172.30.0.8'))).toBe('198.51.100.7');
+  });
+
+  it('keeps the last addresses of a name that stops resolving, and says so once', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    lookupMock.mockImplementation(async (host: string) => {
+      if (host === 'admin-gateway.suite') return [{ address: '172.30.0.9', family: 4 }];
+      throw new Error('EAI_AGAIN');
+    });
+    await refreshTrustedProxies();
+    await refreshTrustedProxies();
+    // One host failing leaves the other's new address in use.
+    expect(await getTrustedClientIp(request('172.30.0.5'))).toBe('198.51.100.7');
+    expect(await getTrustedClientIp(request('172.30.0.9'))).toBe('198.51.100.7');
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no longer resolves'), expect.objectContaining({ host: 'admin-gateway' }));
+  });
+
+  it('holds nothing up for a lookup that hangs, and does not start another', async () => {
+    vi.useFakeTimers();
+    lookupMock.mockReset();
+    lookupMock.mockImplementation(() => new Promise(() => {}));
+    const started = startTrustedProxyRefresh();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await started;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(lookupMock).toHaveBeenCalledTimes(2);
+    expect(await getTrustedClientIp(request('172.30.0.5'))).toBe('198.51.100.7');
+  });
+
+  it('looks nothing up and trusts no name when TRUSTED_PROXY_HOST is empty', async () => {
+    resetTrustedProxyState();
+    config.trustedProxyHosts = [];
+    lookupMock.mockClear();
+    await startTrustedProxyRefresh();
+    expect(lookupMock).not.toHaveBeenCalled();
+    expect(await getTrustedClientIp(request('172.30.0.5'))).toBe('172.30.0.5');
+  });
+
+  it('gives one IPv6 /64 one rate limit bucket, and each IPv4 address its own', async () => {
+    const key = (ip: string) => getClientRateKey({ socket: { remoteAddress: ip }, headers: {} } as never);
+    expect(await key('2001:db8:1:2::1')).toBe(await key('2001:db8:1:2:ffff:1:2:3'));
+    expect(await key('2001:db8:1:2::1')).not.toBe(await key('2001:db8:1:3::1'));
+    expect(await key('198.51.100.7')).not.toBe(await key('198.51.100.8'));
+    expect(await key('::ffff:198.51.100.7')).toBe('198.51.100.7');
+  });
+});
+
+describe('API keys and CSRF', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getConfigMock.mockResolvedValue({ trustedProxyCidrs: '', globalIpAllowlist: '', csrfProtectionEnabled: true });
+  });
+
+  it('refuses a key whose creator is disabled', async () => {
+    const attach = async (creatorDisabled: boolean) => {
+      getApiKeyByTokenMock.mockResolvedValue({ id: 1, role: 'admin', scopes: ['*'], revokedAt: null, expiresAt: null, allowedCidrs: '', creatorDisabled });
+      const authorization = 'Bearer rba_test';
+      const req = { headers: { authorization }, get: () => authorization, socket: { remoteAddress: '203.0.113.9' }, path: '/', baseUrl: '/api' } as any;
+      await attachApiKey(req, {} as never, vi.fn());
+      return req;
+    };
+    expect((await attach(true)).apiKey).toBeUndefined();
+    expect((await attach(true)).apiKeyAuthError).toContain('disabled');
+    expect((await attach(false)).apiKey).toBeDefined();
+  });
+
+  it('holds an API key to what its creator may do now', async () => {
+    getConfigMock.mockResolvedValue({ trustedProxyCidrs: '' });
+    const attach = async (role: string, scopes: string[], creatorRole: string | null) => {
+      getApiKeyByTokenMock.mockResolvedValue({ id: 1, role, scopes, revokedAt: null, expiresAt: null, allowedCidrs: [], creatorDisabled: false, creatorRole });
+      const req = { headers: { authorization: 'Bearer t' }, socket: { remoteAddress: '203.0.113.9' }, session: {} } as any;
+      await attachApiKey(req, {} as never, vi.fn());
+      return req;
+    };
+    const demoted = await attach('admin', ['*'], 'editor');
+    expect(demoted.apiKey.role).toBe('editor');
+    expect(hasApiKeyRole(demoted, 'admin')).toBe(false);
+    expect(hasApiKeyRole(demoted, 'editor')).toBe(true);
+    expect(hasApiKeyScope(demoted, 'users:write')).toBe(true);
+    // The key's own role is still a ceiling.
+    expect((await attach('viewer', ['*'], 'editor')).apiKey.role).toBe('viewer');
+
+    const machineScopes = ['approvals:request', 'dkim:read-key', 'logs:write', 'module-alerts:publish', 'reports:ingest', 'telemetry:write'];
+    for (const scope of machineScopes) {
+      expect(hasApiKeyScope(demoted, scope), scope).toBe(false);
+      expect(hasApiKeyScope(await attach('viewer', [scope], 'viewer'), scope), scope).toBe(false);
+      // An admin's key keeps them, as does one no administrator made.
+      expect(hasApiKeyScope(await attach('viewer', [scope], 'admin'), scope), scope).toBe(true);
+      expect(hasApiKeyScope(await attach('viewer', [scope], null), scope), scope).toBe(true);
+    }
+    expect((await attach('admin', ['*'], 'admin')).apiKey.role).toBe('admin');
+    expect((await attach('admin', ['*'], null)).apiKey.role).toBe('admin');
+  });
+
+  it('lets a signed-in browser sign in again without a token, and nothing else', async () => {
+    const passes = async (path: string) => {
+      const next = vi.fn();
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
+      await csrfProtection({
+        method: 'POST', baseUrl: '/api', path, headers: {}, get: () => undefined, socket: { remoteAddress: '203.0.113.9' },
+        session: { admin: { id: 1 }, csrfToken: 'expected' },
+      } as any, res, next);
+      return next.mock.calls.length === 1;
+    };
+    expect(await passes('/auth/login')).toBe(true);
+    expect(await passes('/setup')).toBe(true);
+    expect(await passes('/users')).toBe(false);
+    expect(await passes('/auth/login/other')).toBe(false);
   });
 });
