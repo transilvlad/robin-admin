@@ -4,12 +4,12 @@ go 1.27
 
 require (
 	fyne.io/systray v1.12.2
-	github.com/godbus/dbus/v5 v5.2.2
+	github.com/godbus/dbus/v5 v5.2.4
 	github.com/ncruces/zenity v0.10.15
-	github.com/zalando/go-keyring v0.2.8
-	golang.org/x/image v0.45.0
-	golang.org/x/mod v0.43.0
-	golang.org/x/sys v0.47.0
+	github.com/zalando/go-keyring v0.2.9
+	golang.org/x/image v0.49.0
+	golang.org/x/mod v0.44.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
