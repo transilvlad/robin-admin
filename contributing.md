@@ -30,8 +30,11 @@ npm test
 ## Dependency updates
 
 Dependabot groups weekly package and GitHub Actions updates and also updates
-Docker base images. Its pull requests, including major version updates, are
-eligible for squash auto-merge after the `CI` workflow succeeds. The auto-merge
+Docker base images. Security updates come as soon as they are known, not weekly.
+Minor and patch updates, security ones included, are eligible for squash auto-merge
+after the `CI` workflow succeeds. Major versions come in a pull request of their
+own and wait for a person, because pull requests skip the slower integration,
+probe, reliability and Compose tests: run `CI` by hand on the branch first. The auto-merge
 workflow verifies the pull request still points to the exact commit CI tested;
 new commits must pass CI again. Other authors' pull requests are excluded.
 
@@ -42,6 +45,15 @@ When it completes a merge, it explicitly dispatches the production-image
 workflow because merges made with `GITHUB_TOKEN` do not trigger push workflows.
 If repository rules leave auto-merge queued for a later approval, run
 `Publish production images` on `main` after that merge completes.
+
+## Releases
+
+A version tag runs every `CI` job, including those that pull requests skip.
+Nothing is published, Robin Agent and Beacon included, until all have passed,
+every image and binary has passed its scan, and the GitHub Release stays a draft
+until all its files are attached.
+Run `CI` by hand on `main` before you push a tag. A version with a `-` suffix
+does not move the `latest` image tags.
 
 ## Cosmetic changes
 

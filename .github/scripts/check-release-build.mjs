@@ -25,13 +25,50 @@ if (!/^COPY\s+--from=builder\b.*\s\/app\/dist\s+/m.test(dockerfile)
 }
 
 const workflow = read('.github/workflows/release.yml');
-const jobs = new Map([...workflow.matchAll(/^  ([\w-]+):\r?\n([\s\S]*?)(?=^  [\w-]+:\r?\n|(?![\s\S]))/gm)]
+const jobsIn = (text) => new Map([...text.slice(text.search(/^jobs:/m)).matchAll(/^  ([\w-]+):\r?\n([\s\S]*?)(?=^  [\w-]+:\r?\n|(?![\s\S]))/gm)]
   .map((match) => [match[1], match[2]]));
+const jobs = jobsIn(workflow);
 const imageJobs = ['build-and-push-client', 'build-and-push-server', 'build-and-push-installer'];
-const needsValue = jobs.get('release')?.match(/^    needs:\s*(\[[^\]]+\]|[\w-]+)\s*$/m)?.[1] ?? '';
-const needs = needsValue.replace(/^\[|\]$/g, '').split(',').map((name) => name.trim());
-for (const name of ['build', ...imageJobs]) {
+const needsOf = (job) => {
+  const value = job?.match(/^    needs:\s*(\[[^\]]+\]|[\w-]+)\s*$/m)?.[1] ?? '';
+  return value.replace(/^\[|\]$/g, '').split(',').map((name) => name.trim());
+};
+const needs = needsOf(jobs.get('release'));
+for (const name of ['build', 'agent', 'beacon', ...imageJobs]) {
   if (!needs.includes(name)) problems.push(`Creating a release must wait for ${name} to succeed.`);
+}
+// Nothing is published while a check of any part of the release can still fail.
+for (const [name, before] of [['agent', ['build', 'scan-images', 'beacon']], ...imageJobs.map((job) => [job, ['build', 'scan-images', 'agent', 'beacon']])]) {
+  for (const check of before) {
+    if (!needsOf(jobs.get(name)).includes(check)) problems.push(`${name} must not publish before ${check} succeeded.`);
+  }
+}
+const scanJob = jobs.get('scan-images') ?? '';
+if (!/image: \[client, server, installer\]/.test(scanJob) || !/exit-code: '1'/.test(scanJob) || /push: true/.test(scanJob)) {
+  problems.push('scan-images must scan the client, server and installer images without pushing them.');
+}
+const agentWorkflow = read('.github/workflows/agent-release.yml');
+const beaconWorkflow = read('.github/workflows/beacon-release.yml');
+if (!needsOf(jobsIn(agentWorkflow).get('release-image')).includes('release-binaries')) {
+  problems.push('The agent image must not be published before its binaries passed their scan.');
+}
+
+// One job publishes the release: two would replace each other's files, or
+// publish it before all are there.
+if ([workflow, agentWorkflow, beaconWorkflow].join('\n').match(/action-gh-release@|gh release (?:create|upload)/g)?.length !== 1) {
+  problems.push('Only the release job of release.yml may attach files to the GitHub Release.');
+}
+const release = jobs.get('release') ?? '';
+if (!/^          pattern: release-\*\s*$/m.test(release)
+  || !/name: release-agent\s/.test(agentWorkflow) || !/name: release-beacon\s/.test(beaconWorkflow)
+  || [...(jobs.get('build') ?? '').matchAll(/upload-artifact@.*\r?\n        with:\r?\n          name: (\S+)/g)].some(([, name]) => !name.startsWith('release-'))) {
+  problems.push('The release must collect the files made for it by name (release-*).');
+}
+if (!/draft: true/.test(release) || !/--draft=false/.test(release) || !/prerelease: \$\{\{ contains\(needs\.build\.outputs\.version, '-'\) \}\}/.test(release)) {
+  problems.push('The release must stay a draft until its files are attached, and be a prerelease for a version with a hyphen.');
+}
+if (!/if \[\[ "\$version" != \*-\* \]\]; then echo "\$image:latest"/.test(agentWorkflow)) {
+  problems.push('An agent prerelease must not become the latest image.');
 }
 for (const name of imageJobs) {
   const job = jobs.get(name) ?? '';

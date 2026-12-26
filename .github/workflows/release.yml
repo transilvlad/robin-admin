@@ -16,8 +16,11 @@
 # The workflow will:
 # - Run CI checks first
 # - Build artifacts
-# - Build, scan, publish, and sign Docker images
-# - Create a GitHub Release with auto-generated changelog after images are available
+# - Build and scan every Docker image, and Beacon with beacon-release.yml
+# - Build and scan Robin Agent and publish its image with agent-release.yml
+# - Publish and sign the other Docker images
+# - Create a GitHub Release with a generated changelog and all files above, and
+#   publish it once they are attached
 
 name: Release
 
@@ -42,6 +45,69 @@ jobs:
   ci:
     name: CI Checks
     uses: ./.github/workflows/ci.yml
+
+  agent:
+    name: Robin Agent
+    if: github.event_name == 'push'
+    # Its image is the first thing published, so every other build and scan
+    # comes before it.
+    needs: [build, scan-images, beacon]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/agent-release.yml
+
+  beacon:
+    name: Robin Beacon
+    if: github.event_name == 'push'
+    needs: ci
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/beacon-release.yml
+    # The key that signs the update manifest.
+    secrets: inherit
+
+  # One image must not be published when another fails its scan, so all are
+  # scanned here first. The jobs that push scan what they push again.
+  scan-images:
+    name: Scan ${{ matrix.image }} image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'push'
+    needs: ci
+    strategy:
+      matrix:
+        image: [client, server, installer]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image (linux/amd64, local only)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./${{ matrix.image }}
+          file: ./${{ matrix.image }}/Dockerfile
+          no-cache-filters: runtime
+          push: false
+          load: true
+          tags: robin-admin-${{ matrix.image }}:scan-${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          platforms: linux/amd64
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: robin-admin-${{ matrix.image }}:scan-${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
 
   # Build release artifacts
   build:
@@ -130,31 +196,31 @@ jobs:
       - name: Upload client artifact (tar.gz)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: client-tar
+          name: release-client-tar
           path: robin-admin-client-${{ steps.version.outputs.version }}.tar.gz
 
       - name: Upload client artifact (zip)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: client-zip
+          name: release-client-zip
           path: robin-admin-client-${{ steps.version.outputs.version }}.zip
 
       - name: Upload server artifact (tar.gz)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-tar
+          name: release-server-tar
           path: robin-admin-server-${{ steps.version.outputs.version }}.tar.gz
 
       - name: Upload server artifact (zip)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-zip
+          name: release-server-zip
           path: robin-admin-server-${{ steps.version.outputs.version }}.zip
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installer-archives
+          name: release-installer
           path: |
             robin-admin-installer-${{ steps.version.outputs.version }}.tar.gz
             robin-admin-installer-${{ steps.version.outputs.version }}.zip
@@ -162,14 +228,14 @@ jobs:
       - name: Upload checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: checksums
+          name: release-checksums
           path: SHA256SUMS
 
   # Create GitHub Release
   release:
     name: Create Release
     runs-on: ubuntu-latest
-    needs: [build, build-and-push-client, build-and-push-server, build-and-push-installer]
+    needs: [build, agent, beacon, build-and-push-client, build-and-push-server, build-and-push-installer]
     if: github.event_name == 'push'
     permissions:
       contents: write
@@ -179,16 +245,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download all artifacts
+      # Only what the jobs above made for the release, not Beacon's packages
+      # before they are signed.
+      - name: Download release files
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: artifacts
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
 
-      - name: Prepare release assets
+      # The checksum files list every other file, and a missing one fails.
+      - name: Check release files
+        working-directory: release-assets
         run: |
-          mkdir -p release-assets
-          find artifacts -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "SHA256SUMS" \) -exec mv {} release-assets/ \;
-          ls -la release-assets/
+          ls -la
+          test -s SHA256SUMS.beacon.sig
+          sha256sum -c SHA256SUMS
+          sha256sum -c SHA256SUMS.agent
+          sha256sum -c SHA256SUMS.beacon
 
       - name: Generate changelog
         id: changelog
@@ -253,12 +327,19 @@ jobs:
         with:
           name: Robin Admin v${{ needs.build.outputs.version }}
           body_path: changelog.md
-          draft: false
+          # The next step publishes it, with every file in place.
+          draft: true
           prerelease: ${{ contains(needs.build.outputs.version, '-') }}
           files: release-assets/*
+          fail_on_unmatched_files: true
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
 
       - name: Summary
         run: |
@@ -288,7 +369,7 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    needs: ci
+    needs: [build, scan-images, agent, beacon]
 
     steps:
       - name: Checkout
@@ -379,7 +460,7 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    needs: ci
+    needs: [build, scan-images, agent, beacon]
 
     steps:
       - name: Checkout
@@ -471,7 +552,7 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    needs: ci
+    needs: [build, scan-images, agent, beacon]
 
     steps:
       - name: Checkout

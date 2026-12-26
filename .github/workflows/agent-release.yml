@@ -1,18 +1,19 @@
 # robin-agent — build, cross-compile, and publish the fleet agent.
 #
 # The agent is a single dependency-free Go binary deployed on mail-server hosts
-# and containers. This workflow builds it on every change, and on a version tag
-# (v*) cross-compiles release binaries (+ checksums) attached to the GitHub
-# Release and pushes a multi-arch container image to GHCR.
+# and containers. This workflow builds it on every change. On a version tag
+# (v*) release.yml calls it once everything else has passed its checks: it then
+# cross-compiles release binaries (+ checksums), which release.yml attaches to
+# the GitHub Release, and pushes a multi-arch container image to GHCR.
 #
 # Consumed by agent/install.sh (curl | sh) and by the Fleet → Agents UI, which
 # hands operators the download/enroll commands.
 name: Agent Release
 
 on:
+  workflow_call:
   push:
     branches: [main]
-    tags: ['v*']
     paths:
       - 'agent/**'
       - 'contracts/monitoring-probe-v1/**'
@@ -43,14 +44,14 @@ jobs:
           go test ./...
           go vet ./...
           CGO_ENABLED=0 go build ./...
+      - name: Test the installer
+        run: docker run --rm -v "$PWD/agent:/agent:ro" alpine:3.25 sh /agent/test/install.sh
 
   release-binaries:
     name: Release binaries
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +79,7 @@ jobs:
           cd dist && sha256sum robin-agent-* > SHA256SUMS.agent
           cat SHA256SUMS.agent
       # The binaries carry the Go standard library they were built with, so a
-      # stale toolchain ships its CVEs; nothing is attached unless this passes.
+      # stale toolchain ships its CVEs; nothing is released unless this passes.
       - name: Scan binaries
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -88,19 +89,19 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: '1'
-      - name: Attach to release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      - name: Upload for the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: |
+          name: release-agent
+          path: |
             agent/dist/robin-agent-*
             agent/dist/SHA256SUMS.agent
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          if-no-files-found: error
 
   release-image:
     name: Publish container image
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, release-binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -138,7 +139,17 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Version from tag
         id: version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+        run: |
+          version="${GITHUB_REF#refs/tags/v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/robin-admin-agent"
+          {
+            echo "version=$version"
+            echo "tags<<TAGS"
+            echo "$image:$version"
+            # Latest only for stable versions
+            if [[ "$version" != *-* ]]; then echo "$image:latest"; fi
+            echo "TAGS"
+          } >> "$GITHUB_OUTPUT"
       - name: Build & push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -147,6 +158,4 @@ jobs:
           push: true
           build-args: |
             AGENT_VERSION=${{ steps.version.outputs.version }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/robin-admin-agent:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/robin-admin-agent:latest
+          tags: ${{ steps.version.outputs.tags }}

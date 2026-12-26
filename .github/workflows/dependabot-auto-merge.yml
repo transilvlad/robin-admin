@@ -22,6 +22,9 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # CI skips the slower integration tests on pull requests, so a major
+      # version waits for a person: only the minor-and-patch groups of
+      # dependabot.yml, security updates' included, which Dependabot puts in the branch name, are merged.
       - name: Enable squash auto-merge for Dependabot after CI passes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -34,6 +37,7 @@ jobs:
               .state == "open" and .draft == false and
               .user.login == "dependabot[bot]" and
               .base.ref == "main" and .head.repo.full_name == $repo and
+              (.head.ref | test("^dependabot/.+/(security-)?minor-and-patch-[0-9a-f]+$")) and
               .head.sha == $sha
             ' <<< "$pr" > /dev/null; then
               gh pr merge "$number" --repo "$GITHUB_REPOSITORY" \

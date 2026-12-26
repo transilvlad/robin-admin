@@ -1,9 +1,12 @@
+# Tests Beacon on every change. On a version tag (v*) release.yml calls this
+# workflow once CI has passed, and it then packages, scans and signs Beacon;
+# release.yml attaches the files to the GitHub Release.
 name: Beacon Release
 
 on:
+  workflow_call:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
     paths:
       - 'beacon/**'
@@ -170,12 +173,12 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Sign, attest and publish Beacon
+    name: Sign and attest Beacon
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       id-token: write
       attestations: write
     env:
@@ -222,13 +225,14 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
-      - name: Attach to release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+      # Not named beacon-*, as the packages it is made of are.
+      - name: Upload for the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          files: |
+          name: release-beacon
+          path: |
             dist/robin-beacon-*
             dist/SHA256SUMS.beacon
             dist/SHA256SUMS.beacon.sig
             dist/LICENSE.beacon
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          if-no-files-found: error
