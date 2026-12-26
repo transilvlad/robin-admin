@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as connection from '../connection.js';
 import { logger } from '../../logger.js';
+import { assertLeaderTerm, beginLeaderTerm, endLeaderTerm, runLeaderTask } from '../../services/background-tasks.js';
 import { reportingPolicy } from '../../services/reporting-settings.js';
 import { operationsPolicy, OPERATIONS_KEYS } from '../../services/operations-settings.js';
 import {
@@ -197,6 +198,25 @@ describe('configuration cache under database pressure', () => {
     expect(logger.warn).toHaveBeenCalledWith('Reading the configuration failed; using the last loaded one', { error: 'timeout exceeded when trying to connect' });
   });
 
+  it('reads what was just saved, also in the job of a leader that lost its leadership', async () => {
+    mockQuery.mockResolvedValue({ rows: [{ key: 'mailboxesEnabled', value: 'false' }] });
+    await getConfig();
+    vi.mocked(logger.warn).mockClear();
+    mockQuery.mockImplementation(async () => {
+      assertLeaderTerm();
+      return { rows: [{ key: 'mailboxesEnabled', value: 'true' }] };
+    });
+    beginLeaderTerm();
+    await runLeaderTask(async () => {
+      endLeaderTerm();
+      invalidateConfigCache();
+      // Requests share this read, and what it caches.
+      expect((await getConfig()).mailboxesEnabled).toBe(true);
+    });
+    expect((await getConfig()).mailboxesEnabled).toBe(true);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it('fails when nothing has loaded yet', async () => {
     mockQuery.mockRejectedValue(new Error('timeout exceeded when trying to connect'));
     await expect(getConfig()).rejects.toThrow('timeout exceeded when trying to connect');
@@ -258,6 +278,11 @@ describe('Audit log retention cleanup', () => {
     expect(mockQuery).toHaveBeenCalledWith(
       expect.stringContaining('DELETE FROM admin_audit_log'),
       [90]
+    );
+    await expect(cleanupOldAuditLog(365)).resolves.toBe(7);
+    expect(mockQuery).toHaveBeenLastCalledWith(
+      expect.stringContaining('DELETE FROM admin_audit_log'),
+      [365]
     );
   });
 });

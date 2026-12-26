@@ -4,7 +4,7 @@ import { query } from '../../db/connection.js';
 import { createAlertDelivery, listAlertWebhooks } from '../../db/queries/alerts.js';
 import { getConfig } from '../../db/queries/config.js';
 import { logger } from '../../logger.js';
-import { runBackgroundTask } from '../background-tasks.js';
+import { runLeaderTask } from '../background-tasks.js';
 import type { AlertType, AlertWebhook, JsonRecord } from '../../types/alerts.js';
 import type { HostSecurityDiff, HostSecuritySectionName } from '../../types/host-security.js';
 import { getHostSecurityState, hostSecurityTransaction } from '../host-security.js';
@@ -273,7 +273,7 @@ let active = false;
 let lastPrune = 0;
 
 function runHostSecurityScheduler(): Promise<void> {
-  return runBackgroundTask(runHostSecuritySchedulerWork);
+  return runLeaderTask(runHostSecuritySchedulerWork);
 }
 
 async function runHostSecuritySchedulerWork(): Promise<void> {

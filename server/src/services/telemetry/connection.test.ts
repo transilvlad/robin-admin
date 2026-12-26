@@ -4,10 +4,26 @@ vi.mock('../../db/queries/config.js', () => ({ ensureConfigTable: vi.fn(async ()
 const telemetryConfig = vi.hoisted(() => ({ storeUrl: 'http://metrics-backend:8428' }));
 vi.mock('../../config.js', () => ({ config: { telemetry: telemetryConfig } }));
 import { query } from '../../db/connection.js';
+import { assertLeaderTerm, beginLeaderTerm, endLeaderTerm, runLeaderTask } from '../background-tasks.js';
 import { bundledStoreUrl, ConnectionConflictError, connectionHeaders, connectionUrl, getStoreConnection, parseConnectionUpdate, publicConnection, resetStoreConnectionCacheForTests, saveStoreConnection, type StoreConnection } from './connection.js';
 const current: StoreConnection = { revision: 'one', mode: 'disabled', url: '', auth: 'none', username: '', allowPrivate: false, encryptedSecret: '' };
 const update = { revision: 'one', mode: 'external', url: 'https://store.example.test', auth: 'basic', username: 'fixture', secret: 'fixture-secret', allowPrivate: false };
 beforeEach(() => { vi.clearAllMocks(); resetStoreConnectionCacheForTests(); vi.stubEnv('ROBIN_ADMIN_ENCRYPTION_KEY', 'fixture-only-encryption-key-at-least-32'); });
+it('answers a request that shares the read of a leader job that lost its leadership', async () => {
+  vi.mocked(query).mockImplementation((async () => {
+    assertLeaderTerm();
+    return { rows: [{ value: JSON.stringify(current) }], rowCount: 1 };
+  }) as never);
+  beginLeaderTerm();
+  let request!: Promise<StoreConnection>;
+  await runLeaderTask(async () => {
+    const own = getStoreConnection();
+    endLeaderTerm();
+    request = getStoreConnection();
+    await Promise.allSettled([own, request]);
+  });
+  await expect(request).resolves.toEqual(current);
+});
 it('encrypts credentials, retains an unchanged credential and never returns the envelope', () => {
   const next = parseConnectionUpdate(update, current);
   expect(next.encryptedSecret).not.toContain('fixture-secret');

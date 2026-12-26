@@ -26,7 +26,7 @@ import {
   TAXONOMY_PROJECTION,
   type RecordAuthInput,
 } from '../../services/dmarc-taxonomy.js';
-import { getClient } from '../connection.js';
+import { connectWithoutTimeouts } from '../connection.js';
 import { logger } from '../../logger.js';
 import { ensureMonthlyPartition } from '../schema.js';
 import { invalidateReportingCache } from '../../services/reporting-cache.js';
@@ -286,7 +286,7 @@ export interface RollupRebuildResult {
  * failure; run this maintenance operation during a quiet ingestion window.
  */
 export async function rebuildDmarcRollups(): Promise<RollupRebuildResult> {
-  const client = await getClient();
+  const client = await connectWithoutTimeouts();
   try {
     await client.query('BEGIN');
     await client.query("SET LOCAL lock_timeout = '5s'");

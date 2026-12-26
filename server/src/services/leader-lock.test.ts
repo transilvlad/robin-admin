@@ -46,6 +46,7 @@ vi.mock('../config.js', () => ({
 }));
 
 import pg from 'pg';
+import { assertLeaderTerm, runLeaderTask } from './background-tasks.js';
 import { runAsLeader, isBackgroundJobsLeader, releaseLeaderLock, stopLeaderLockRetries } from './leader-lock.js';
 
 describe('leader-lock', () => {
@@ -70,6 +71,24 @@ describe('leader-lock', () => {
 
     expect(onLeader).toHaveBeenCalledTimes(1);
     expect(isBackgroundJobsLeader()).toBe(true);
+  });
+
+  it('gives up leadership when its connection no longer answers', async () => {
+    const dead = makeClient(true);
+    nextClients = [dead];
+    const onLost = vi.fn();
+    runAsLeader(vi.fn(), onLost);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isBackgroundJobsLeader()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(isBackgroundJobsLeader()).toBe(true);
+
+    dead.query.mockRejectedValue(new Error('Query read timeout'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(onLost).toHaveBeenCalledOnce();
+    expect(isBackgroundJobsLeader()).toBe(false);
+    expect(dead.end).toHaveBeenCalled();
   });
 
   it('retries until leadership is granted when the lock is held elsewhere', async () => {
@@ -172,6 +191,29 @@ describe('leader-lock', () => {
     await vi.runOnlyPendingTimersAsync();
     expect(onLeader).toHaveBeenCalledTimes(2);
     expect(isBackgroundJobsLeader()).toBe(true);
+  });
+
+  it('ends the database access of a job in flight when the lock is lost', async () => {
+    const first = makeClient(true);
+    nextClients = [first, makeClient(true)];
+    let resume!: () => void;
+    const lost = new Promise<void>((resolve) => { resume = resolve; });
+    const jobs: Promise<void>[] = [];
+    runAsLeader(() => {
+      const job = runLeaderTask(async () => { assertLeaderTerm(); await lost; assertLeaderTerm(); });
+      job.catch(() => undefined);
+      jobs.push(job);
+    });
+    await vi.runOnlyPendingTimersAsync();
+
+    const endHandler = first.on.mock.calls.find(([event]) => event === 'end')?.[1] as () => void;
+    endHandler();
+    await vi.runOnlyPendingTimersAsync();
+    resume();
+
+    expect(jobs).toHaveLength(2);
+    await expect(jobs[0]).rejects.toThrow('Leadership was lost');
+    await expect(jobs[1]).resolves.toBeUndefined();
   });
 
   it('does not treat a deliberate release as a lost lock', async () => {

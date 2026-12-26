@@ -88,7 +88,9 @@ flowchart TD
   DKIM maintenance as **singleton background jobs**. If more than one server
   replica is ever run (e.g. for zero-downtime deploys), a Postgres advisory
   lock (`server/src/services/leader-lock.ts`) elects exactly one replica to
-  run them. The rest serve HTTP/API traffic only. A single replica always
+  run them. The rest serve HTTP/API traffic only. A replica that loses the lock
+  refuses its running jobs any further database work. It can take up to 25 seconds
+  to notice a silent network break. A single replica always
   acquires the lock immediately, so this has no effect on the common
   single-instance deployment.
 - Both the bundled Caddy (`caddy/Caddyfile`) and the standalone client Nginx

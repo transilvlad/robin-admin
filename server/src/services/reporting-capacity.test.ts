@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assertLeaderTerm, beginLeaderTerm, endLeaderTerm, runLeaderTask } from './background-tasks.js';
 import { ReportingCapacityError, runSourceRead } from './reporting-capacity.js';
 import { applyReportingSettings, reportingDefaults } from './reporting-settings.js';
 
@@ -45,6 +46,17 @@ describe('source read capacity', () => {
     expect(await Promise.all(work)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(started).toEqual([0, 1, 2, 3, 4, 5]);
     expect(peak).toBe(2);
+  });
+
+  it('starts a waiting read as its caller, not as the leader job that made room for it', async () => {
+    const blocked = gate();
+    beginLeaderTerm();
+    const jobs = [0, 1].map(() => runLeaderTask(() => runSourceRead(() => blocked.promise)));
+    const request = runSourceRead(async () => { assertLeaderTerm(); return 1; });
+    endLeaderTerm();
+    blocked.release();
+    await expect(request).resolves.toBe(1);
+    await Promise.all(jobs);
   });
 
   it('rejects overflow without invoking its computation', async () => {

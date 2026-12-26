@@ -1,6 +1,6 @@
 import { operationsPolicy } from '../operations-settings.js';
 import { logger } from '../../logger.js';
-import { runBackgroundTask } from '../background-tasks.js';
+import { runLeaderTask } from '../background-tasks.js';
 import { runAlertEvaluation } from './evaluator.js';
 import { reportError } from '../error-reporting.js';
 
@@ -29,7 +29,7 @@ export async function runAlertSchedulerOnce(): Promise<void> {
 }
 
 function runOnce(): Promise<void> {
-  return runBackgroundTask(runOnceWork);
+  return runLeaderTask(runOnceWork);
 }
 
 async function runOnceWork(): Promise<void> {

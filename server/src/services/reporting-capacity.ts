@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { onReportingSettingsChanged, reportingPolicy } from './reporting-settings.js';
 
 export class ReportingCapacityError extends Error {
@@ -31,13 +32,14 @@ export function runSourceRead<T>(read: () => Promise<T>): Promise<T> {
     return Promise.reject(new ReportingCapacityError());
   }
   return new Promise<T>((resolve, reject) => {
-    const start = () => {
+    // Another read's end starts a waiting one, which stays its caller's work.
+    const start = AsyncLocalStorage.bind(() => {
       active += 1;
       void Promise.resolve().then(read).then(resolve, reject).finally(() => {
         active -= 1;
         drain();
       });
-    };
+    });
     if (active < policy.reportingSourceConcurrency) { start(); return; }
     const item: WaitingRead = {
       start,

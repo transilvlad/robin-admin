@@ -5,10 +5,11 @@
  * UI-managed probe slots; manual work has its own concurrency/queue policy.
  * Raw observations are pruned hourly with the persisted retention policy.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getConfig } from '../../db/queries/config.js';
 import { observabilityDefaults } from '../observability-settings.js';
 import { logger } from '../../logger.js';
-import { runBackgroundTask, trackBackgroundTask } from '../background-tasks.js';
+import { runLeaderTask, trackBackgroundTask } from '../background-tasks.js';
 import {
   getMonitoringCheck,
   getMonitoringCheckSecrets,
@@ -34,6 +35,8 @@ type CheckResult = MonitoringObservation | null;
 interface PendingCheck {
   id: number;
   scheduled: boolean;
+  /** Runs work as the caller that asked for the check, not the one that freed its slot. */
+  asCaller: ReturnType<typeof AsyncLocalStorage.snapshot>;
   resolve: (value: CheckResult) => void;
   reject: (error: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -53,7 +56,7 @@ function capacityError(message: string): Error {
 }
 
 function runExpiredSilenceEvaluation(): Promise<void> {
-  return runBackgroundTask(runExpiredSilenceEvaluationWork);
+  return runLeaderTask(runExpiredSilenceEvaluationWork);
 }
 
 async function runExpiredSilenceEvaluationWork(): Promise<void> {
@@ -79,7 +82,7 @@ function enqueueCheck(id: number, scheduled: boolean): Promise<CheckResult> {
   let item: PendingCheck;
   const work = new Promise<CheckResult>((resolve, reject) => {
     item = {
-      id, scheduled, resolve, reject,
+      id, scheduled, resolve, reject, asCaller: AsyncLocalStorage.snapshot(),
       timer: setTimeout(() => {
         const index = pending.indexOf(item);
         if (index >= 0) pending.splice(index, 1);
@@ -103,7 +106,7 @@ function drainChecks(): void {
     clearTimeout(item.timer);
     active += 1;
     if (!item.scheduled) manualActive += 1;
-    void trackBackgroundTask(executeCheck(item).then(item.resolve, item.reject).finally(() => {
+    void trackBackgroundTask(item.asCaller(executeCheck, item).then(item.resolve, item.reject).finally(() => {
       active -= 1;
       if (!item.scheduled) manualActive -= 1;
       drainChecks();
@@ -151,7 +154,7 @@ export function startMonitoringScheduler(): void {
   maintenanceTimer = setInterval(() => void runMonitoringMaintenance(), MAINTENANCE_INTERVAL_MS);
   maintenanceTimer.unref();
   locationEvaluationTimer = setInterval(() => {
-    void runBackgroundTask(evaluateAllMonitoringChecks).catch(error => {
+    void runLeaderTask(evaluateAllMonitoringChecks).catch(error => {
       logger.error('Monitoring location evaluation failed', { error: (error as Error).message });
       reportError(error, 'monitoring-locations');
     });
@@ -184,7 +187,7 @@ export function stopMonitoringScheduler(): void {
 }
 
 export function runMonitoringMaintenance(): Promise<void> {
-  return runBackgroundTask(runMonitoringMaintenanceWork);
+  return runLeaderTask(runMonitoringMaintenanceWork);
 }
 
 async function runMonitoringMaintenanceWork(): Promise<void> {
@@ -221,7 +224,7 @@ function freeScheduledSlots(): number {
 }
 
 function runOnce(): Promise<void> {
-  return runBackgroundTask(runOnceWork);
+  return runLeaderTask(runOnceWork);
 }
 
 async function runOnceWork(): Promise<void> {

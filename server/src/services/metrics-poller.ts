@@ -20,7 +20,7 @@ import {
 } from '../db/queries/fleet-service-secrets.js';
 import { recordFleetServiceObservation } from '../db/queries/fleet-service-observations.js';
 import { logger } from '../logger.js';
-import { runBackgroundTask, trackBackgroundTask } from './background-tasks.js';
+import { runLeaderTask, trackBackgroundTask } from './background-tasks.js';
 import { mapWithConcurrency } from './concurrency.js';
 import { robinAuthHeaders } from './robin-api.js';
 import {
@@ -3564,7 +3564,7 @@ async function pollOnce(): Promise<void> {
 }
 
 function runPollCycle(): Promise<void> {
-  return runBackgroundTask(runPollCycleWork);
+  return runLeaderTask(runPollCycleWork);
 }
 
 async function runPollCycleWork(): Promise<void> {

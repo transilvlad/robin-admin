@@ -6,7 +6,7 @@ import { query, getClient } from '../connection.js';
 import type { PoolClient } from 'pg';
 import { validatePostgresIdentifier } from '../postgres-identifier.js';
 import { logger } from '../../logger.js';
-import { runBackgroundTask } from '../../services/background-tasks.js';
+import { outsideLeaderTerm, runLeaderTask } from '../../services/background-tasks.js';
 import { OBSERVABILITY_SETTINGS, observabilityDefaults, type ObservabilityKey, type ObservabilitySettings } from '../../services/observability-settings.js';
 import { REPORTING_SETTINGS, reportingDefaults, applyReportingSettings, type ReportingSettings } from '../../services/reporting-settings.js';
 import { OPERATIONS_SETTINGS, OPERATIONS_KEYS, operationsDefaults, applyOperationsSettings, validateOperationsSettings, type OperationsSettings } from '../../services/operations-settings.js';
@@ -379,7 +379,8 @@ export async function getConfig(): Promise<AdminConfig> {
     return configRefresh.promise;
   }
   const generation = configGeneration;
-  const promise = loadConfig().catch((error: unknown) => {
+  // Every request shares the result, whoever asked first.
+  const promise = outsideLeaderTerm(loadConfig).catch((error: unknown) => {
     // While PostgreSQL is unreachable or out of connections, keep serving the
     // configuration that last loaded instead of failing every request.
     if (!lastKnownGoodConfig) throw error;
@@ -801,15 +802,16 @@ export async function getReportingUsageStats(): Promise<ReportingUsageStats> {
  * wholly past retention is dropped from both in O(1). TLS-RPT and forensic
  * reports are small and use a filtered DELETE. Rollups are permanent and never
  * touched by retention, so reporting numbers stay stable across a prune.
+ *
+ * @param retentionDays - The period an administrator confirmed; the configured one when omitted
  */
-export async function cleanupOldReportingReports(): Promise<ReportingCleanupResult> {
-  const config = await getConfig();
+export async function cleanupOldReportingReports(retentionDays?: number): Promise<ReportingCleanupResult> {
+  const days = retentionDays ?? (await getConfig()).reportingRetentionDays;
 
-  if (config.reportingRetentionDays <= 0) {
+  if (days <= 0) {
     return { dmarc: 0, tlsrpt: 0, forensic: 0, total: 0 };
   }
 
-  const days = config.reportingRetentionDays;
   const [dmarc, tlsrpt, forensic] = await Promise.all([
     // Reports and records share month bounds (report_day is the report's
     // start), so the same months go from both.
@@ -888,11 +890,13 @@ async function dropExpiredPartitions(client: PoolClient, parent: 'dmarc_reports'
 /**
  * Prune admin_audit_log entries older than the configured retention window.
  * A retention of 0 or less means "keep forever" and is a no-op.
+ *
+ * @param retentionDays - The period an administrator confirmed; the configured one when omitted
  */
-export async function cleanupOldAuditLog(): Promise<number> {
-  const config = await getConfig();
+export async function cleanupOldAuditLog(retentionDays?: number): Promise<number> {
+  const days = retentionDays ?? (await getConfig()).auditLogRetentionDays;
 
-  if (config.auditLogRetentionDays <= 0) {
+  if (days <= 0) {
     return 0;
   }
 
@@ -903,7 +907,7 @@ export async function cleanupOldAuditLog(): Promise<number> {
       RETURNING id
     )
     SELECT COUNT(*) as count FROM deleted
-  `, [config.auditLogRetentionDays]);
+  `, [days]);
 
   return parseInt(result.rows[0]?.count ?? '0', 10);
 }
@@ -916,7 +920,7 @@ let reportingMaintenanceTimer: NodeJS.Timeout | null = null;
 const REPORTING_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 function runReportingMaintenance(): Promise<void> {
-  return runBackgroundTask(runReportingMaintenanceWork);
+  return runLeaderTask(runReportingMaintenanceWork);
 }
 
 async function runReportingMaintenanceWork(): Promise<void> {

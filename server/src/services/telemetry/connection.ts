@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from '../../config.js';
 import { query } from '../../db/connection.js';
 import { ensureConfigTable } from '../../db/queries/config.js';
+import { outsideLeaderTerm } from '../background-tasks.js';
 import { decryptStoredSecret, encryptStoredSecret } from '../../db/queries/secret-crypto.js';
 
 export interface StoreConnection {
@@ -42,7 +43,7 @@ export function publicConnection(value: StoreConnection): PublicStoreConnection 
 export async function getStoreConnection(): Promise<StoreConnection> {
   if (cached && Date.now() - cached.at < 1000) return { ...cached.value };
   if (loading) return { ...await loading };
-  loading = loadConnection().then(value => { cached = { value, at: Date.now() }; return value; }).finally(() => { loading = null; });
+  loading = outsideLeaderTerm(loadConnection).then(value => { cached = { value, at: Date.now() }; return value; }).finally(() => { loading = null; });
   return { ...await loading };
 }
 

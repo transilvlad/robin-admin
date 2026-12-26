@@ -16,12 +16,14 @@
  * happened to run the query and could be silently reused by unrelated work).
  * If that connection drops — process crash, network blip, restart — Postgres
  * releases the advisory lock automatically, and any replica still retrying
- * `runAsLeader` picks up leadership on its next attempt.
+ * `runAsLeader` picks up leadership on its next attempt. A job still running
+ * here then gets no further database access (see `runLeaderTask`).
  */
 
 import pg from 'pg';
 import { config } from '../config.js';
 import { logger } from '../logger.js';
+import { beginLeaderTerm, endLeaderTerm } from './background-tasks.js';
 
 // Arbitrary fixed key shared by every replica of the same Robin Admin
 // deployment; the value has no other meaning. Advisory locks are scoped to
@@ -30,9 +32,15 @@ import { logger } from '../logger.js';
 const LOCK_KEY = 847_362_910_142;
 
 const RETRY_INTERVAL_MS = 15_000;
+// How often the leader checks that its connection still answers, and how long
+// it waits. After a network break PostgreSQL can drop the lock while this side
+// sees nothing, and another replica starts the same jobs.
+const CHECK_INTERVAL_MS = 15_000;
+const QUERY_TIMEOUT_MS = 10_000;
 
 let client: pg.Client | null = null;
 let retryTimer: NodeJS.Timeout | null = null;
+let checkTimer: NodeJS.Timeout | null = null;
 let isLeader = false;
 let leaderLost: (() => void) | null = null;
 let startRetrying: (() => void) | null = null;
@@ -48,6 +56,8 @@ function handleLostLock(candidate: pg.Client): void {
   if (client !== candidate) return;
   client = null;
   isLeader = false;
+  endLeaderTerm();
+  stopChecking();
   logger.error('Background-jobs leader lock lost; stopping singleton jobs and retrying');
   try {
     leaderLost?.();
@@ -55,6 +65,25 @@ function handleLostLock(candidate: pg.Client): void {
     logger.error('Stopping singleton jobs after losing leadership failed', { error: (error as Error).message });
   }
   startRetrying?.();
+}
+
+function stopChecking(): void {
+  if (checkTimer) clearInterval(checkTimer);
+  checkTimer = null;
+}
+
+/** Give up leadership when the lock's connection no longer answers. */
+function startChecking(candidate: pg.Client): void {
+  stopChecking();
+  checkTimer = setInterval(() => {
+    candidate.query('SELECT 1').catch((error: Error) => {
+      if (client !== candidate) return;
+      logger.error('Leader lock connection does not answer; leadership released', { error: error.message });
+      handleLostLock(candidate);
+      void candidate.end().catch(() => undefined);
+    });
+  }, CHECK_INTERVAL_MS);
+  checkTimer.unref();
 }
 
 async function tryAcquire(attemptGeneration: number): Promise<boolean> {
@@ -65,6 +94,9 @@ async function tryAcquire(attemptGeneration: number): Promise<boolean> {
     user: config.postgres.user,
     password: config.postgres.password,
     application_name: 'robin-admin-leader-lock',
+    connectionTimeoutMillis: QUERY_TIMEOUT_MS,
+    query_timeout: QUERY_TIMEOUT_MS,
+    keepAlive: true,
   });
   try {
     await candidate.connect();
@@ -82,6 +114,7 @@ async function tryAcquire(attemptGeneration: number): Promise<boolean> {
     });
     candidate.on('end', () => handleLostLock(candidate));
     client = candidate;
+    startChecking(candidate);
     return true;
   } catch (error) {
     logger.error('Leader lock acquisition attempt failed', { error: (error as Error).message });
@@ -111,6 +144,7 @@ export function runAsLeader(onLeader: () => void, onLost?: () => void): void {
     const acquired = await tryAcquire(attemptGeneration);
     if (acquired && attemptGeneration === generation) {
       isLeader = true;
+      beginLeaderTerm();
       if (retryTimer) {
         clearInterval(retryTimer);
         retryTimer = null;
@@ -146,9 +180,11 @@ export function stopLeaderLockRetries(): void {
 /** Release the lock and stop retrying, for graceful shutdown. */
 export async function releaseLeaderLock(): Promise<void> {
   stopLeaderLockRetries();
+  stopChecking();
   const current = client;
   client = null;
   isLeader = false;
+  endLeaderTerm();
   if (current) {
     try {
       await current.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]);

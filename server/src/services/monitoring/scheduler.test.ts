@@ -4,7 +4,7 @@ import { getConfig } from '../../db/queries/config.js';
 vi.mock('../../db/queries/config.js', () => ({ getConfig: vi.fn() }));
 import { getMonitoringCheck, getMonitoringCheckSecrets, isMonitoringCheckPlacedLocally, listDueMonitoringChecks, pruneMonitoringHistory, recordMonitoringObservation } from '../../db/queries/monitoring.js';
 import { runMonitoringProbe } from './probes.js';
-import { drainBackgroundTasks } from '../background-tasks.js';
+import { assertLeaderTerm, beginLeaderTerm, drainBackgroundTasks, endLeaderTerm } from '../background-tasks.js';
 import { runMonitoringCheckNow, runMonitoringMaintenance, runMonitoringSchedulerOnce } from './scheduler.js';
 
 vi.mock('../../db/queries/monitoring.js', () => ({
@@ -230,4 +230,24 @@ it('prunes history with the configured retention and survives database errors', 
 
   vi.mocked(pruneMonitoringHistory).mockRejectedValueOnce(new Error('DB unavailable'));
   await expect(runMonitoringMaintenance()).resolves.toBeUndefined();
+});
+
+it('refuses the scheduled checks of a lost leadership, not a manual check that takes their slot', async () => {
+  const probes = holdProbes();
+  vi.mocked(recordMonitoringObservation).mockImplementation(async () => { assertLeaderTerm(); return {} as never; });
+  try {
+    beginLeaderTerm();
+    await runMonitoringSchedulerOnce();
+    await vi.waitFor(() => expect(probes.waiting).toHaveLength(CONCURRENCY));
+    const manual = runMonitoringCheckNow(987);
+    endLeaderTerm();
+    await probes.drain(manual);
+    await expect(manual).resolves.toEqual({});
+    await drainBackgroundTasks();
+    const recorded = await Promise.allSettled(vi.mocked(recordMonitoringObservation).mock.results.map((result) => result.value));
+    expect(recorded.filter((result) => result.status === 'rejected')).toHaveLength(CONCURRENCY);
+    expect(recorded.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  } finally {
+    endLeaderTerm();
+  }
 });

@@ -9,7 +9,7 @@ import { validateOutboundUrl } from '../../middleware/security.js';
 import { MonitoringInputError } from './options.js';
 import { getMonitoringSchedulerHealth } from './scheduler.js';
 import { logger } from '../../logger.js';
-import { runBackgroundTask } from '../background-tasks.js';
+import { runLeaderTask } from '../background-tasks.js';
 import { isBackgroundJobsLeader } from '../leader-lock.js';
 
 // The scheduler ticks every 500 ms, so a staleness threshold below 1 s would flap.
@@ -345,7 +345,7 @@ export async function sendHeartbeatTest(id: number): Promise<boolean> {
 }
 
 export function runHeartbeatsOnce(): Promise<void> {
-  return runBackgroundTask(runHeartbeatsOnceWork);
+  return runLeaderTask(runHeartbeatsOnceWork);
 }
 
 async function runHeartbeatsOnceWork(): Promise<void> {
