@@ -40,8 +40,16 @@ jobs:
               (.head.ref | test("^dependabot/.+/(security-)?minor-and-patch-[0-9a-f]+$")) and
               .head.sha == $sha
             ' <<< "$pr" > /dev/null; then
-              gh pr merge "$number" --repo "$GITHUB_REPOSITORY" \
-                --auto --squash --match-head-commit "$HEAD_SHA"
+              # GitHub settles the merge state a moment after the checks finish and
+              # refuses auto-merge meanwhile; the next attempt merges at once.
+              for attempt in 1 2 3; do
+                if gh pr merge "$number" --repo "$GITHUB_REPOSITORY" \
+                  --auto --squash --match-head-commit "$HEAD_SHA"; then
+                  break
+                fi
+                [[ $attempt -lt 3 ]] || exit 1
+                sleep 10
+              done
               # GITHUB_TOKEN merges do not trigger push workflows. Preserve the
               # normal main-branch CI and image publication through dispatch.
               merged_at=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" \
