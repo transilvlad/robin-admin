@@ -16,6 +16,7 @@ const PROBE_TIMEOUT_MS = 3000;
 const RETRY_DELAY_MS = 250;
 const SUCCESS_CACHE_MS = 10_000;
 const FAILURE_CACHE_MS = 2000;
+const RECHECK_WAIT_MS = 500;
 const TRANSIENT_STATUSES = new Set([408, 425, 429, 502, 503, 504]);
 const cache = new Map<string, { expiresAt: number; result: ModuleRuntimeResult }>();
 const inFlight = new Map<string, Promise<ModuleRuntimeResult>>();
@@ -48,12 +49,23 @@ async function checkReadiness(probeUrl: string): Promise<ModuleRuntimeResult> {
   return { runtimeAvailable: false, runtimeStatus: 'unreachable', runtimeMessage: message };
 }
 
+// Answers with the last result when the recheck takes longer than a healthy module does.
+function recheck(probe: Promise<ModuleRuntimeResult>, last: ModuleRuntimeResult): Promise<ModuleRuntimeResult> {
+  let timeout: NodeJS.Timeout | undefined;
+  const wait = new Promise<ModuleRuntimeResult>((resolve) => {
+    timeout = setTimeout(() => resolve(last), RECHECK_WAIT_MS);
+  });
+  return Promise.race([probe, wait]).finally(() => clearTimeout(timeout));
+}
+
 export async function probeModuleRuntime(target: ModuleRuntimeTarget): Promise<ModuleRuntimeResult> {
   const key = `${target.slug}:${target.installed ? 'installed' : 'missing'}:${target.probeUrl ?? ''}`;
   const cached = cache.get(key);
   if (cached && Date.now() < cached.expiresAt) return cached.result;
+  // A module that is down or slow to answer must not hold every request for the readiness window.
+  const last = cached?.result;
   const pending = inFlight.get(key);
-  if (pending) return pending;
+  if (pending) return last ? recheck(pending, last) : pending;
 
   // Share the bounded readiness window across navigation, detail and list requests.
   const probe = (async (): Promise<ModuleRuntimeResult> => {
@@ -76,5 +88,5 @@ export async function probeModuleRuntime(target: ModuleRuntimeTarget): Promise<M
     return result;
   })().finally(() => inFlight.delete(key));
   inFlight.set(key, probe);
-  return probe;
+  return last ? recheck(probe, last) : probe;
 }

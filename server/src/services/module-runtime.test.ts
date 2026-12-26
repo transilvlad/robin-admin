@@ -118,6 +118,46 @@ describe('module runtime readiness', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it('answers from the last failure while a module that stays down is rechecked', async () => {
+    const fetch = vi.fn().mockImplementation((_url: string, options: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      options.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const { probeModuleRuntime } = await import('./module-runtime.js');
+    const first = probeModuleRuntime(target);
+    await vi.advanceTimersByTimeAsync(6250);
+    const failure = await first;
+    await vi.advanceTimersByTimeAsync(2000);
+    const rechecks = [probeModuleRuntime(target), probeModuleRuntime(target)];
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await Promise.all(rechecks)).toEqual([failure, failure]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    fetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    await vi.advanceTimersByTimeAsync(3250);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect((await probeModuleRuntime(target)).runtimeAvailable).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('answers from the last success while a module that became slow is rechecked', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(new Response(null, { status: 500 })), 2000);
+      }));
+    vi.stubGlobal('fetch', fetch);
+    const { probeModuleRuntime } = await import('./module-runtime.js');
+    await probeModuleRuntime(target);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const recheck = probeModuleRuntime(target);
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await recheck).runtimeAvailable).toBe(true);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect((await probeModuleRuntime(target)).runtimeMessage).toBe('Module runtime probe returned HTTP 500.');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([301, 302, 401, 403, 404, 405, 500])('does not hide HTTP %s behind retries or redirects', async (status) => {
     const fetch = vi.fn().mockResolvedValue(new Response(null, { status }));
     vi.stubGlobal('fetch', fetch);

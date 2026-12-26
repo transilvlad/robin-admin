@@ -135,7 +135,10 @@ Admin probes the health URL with a credential-free `HEAD` request. Each attempt
 has a three-second deadline. Connection failures, timeouts and HTTP 408, 425,
 429, 502, 503 or 504 trigger one retry after 250 ms. Authentication errors,
 missing routes and redirects fail immediately. Concurrent callers share the
-probe. Admin caches success for ten seconds and failure for two.
+probe. Admin caches success for ten seconds and failure for two. Once it has a
+result for a module, a request waits at most 500 ms for the next probe and
+shows the last result until that probe ends. A module whose health URL answers
+more slowly than that can take one more refresh to show a change.
 
 ## Administrator identity
 
