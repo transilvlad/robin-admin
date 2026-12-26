@@ -3,6 +3,7 @@ import {
   parsePostqueueJson,
   countPostfixLogLines,
   parsePostfixExporter,
+  normalizePostfixConfig,
   renderPostfixConfig,
   renderPostfixCheckFile,
   buildPostfixSnapshotFromRaw,
@@ -140,4 +141,13 @@ describe('renderPostfixConfig', () => {
 
     expect(renderPostfixCheckFile('header', { ...base, headerChecks: ['/^X-Spam:/ REJECT'] })).toContain('/^X-Spam:/ REJECT');
   });
+});
+
+it('keeps a managed value on its own line, and one check rule per line', () => {
+  for (const field of ['maximalQueueLifetime', 'bounceQueueLifetime', 'notifyClasses']) {
+    const conf = renderPostfixConfig(normalizePostfixConfig({ [field]: '1h\nmailbox_command = /bin/sh' }));
+    expect(conf, field).not.toMatch(/^mailbox_command/m);
+  }
+  expect(normalizePostfixConfig({ headerChecks: ['/^Subject: "x"/ REJECT\r\n/^X-A:/ IGNORE', ' '] }).headerChecks)
+    .toEqual(['/^Subject: "x"/ REJECT', '/^X-A:/ IGNORE']);
 });

@@ -583,6 +583,10 @@ export async function saveClamavManagedConfig(
   const layers = await readClamavLayers(scope);
   const clamd = normalizeClamdConfig({ ...clamdConfigFromLayers(layers.clamd.base, layers.clamd.override), ...(payload.clamd ?? {}) });
   const freshclam = normalizeFreshclamConfig({ ...freshclamConfigFromLayers(layers.freshclam.base, layers.freshclam.override), ...(payload.freshclam ?? {}) });
+  // VirusEvent is a command: joining its lines could make a different one.
+  if (/[\r\n\0]/.test(clamd.virusEvent)) {
+    throw new Error('VirusEvent must be one command on a single line');
+  }
   checkSizes({
     MaxScanSize: clamd.maxScanSize,
     MaxFileSize: clamd.maxFileSize,

@@ -6,6 +6,7 @@ import {
   parseUserLookup,
   parseWho,
   parseWhoSessions,
+  normalizeDovecotConfig,
   renderDovecotConfig,
   dovecotConfigVersionOf,
 } from './dovecot.js';
@@ -161,4 +162,14 @@ describe('dovecotConfigVersionOf', () => {
     expect(dovecotConfigVersionOf('')).toBeNull();
     expect(dovecotConfigVersionOf(null)).toBeNull();
   });
+});
+
+it('keeps a managed value on its own line', () => {
+  const fields = ['authCacheSize', 'authCacheTtl', 'authCacheNegativeTtl', 'authFailureDelay', 'imapIdleNotifyInterval',
+    'imapMaxLineLength', 'mailMaxLockTimeout', 'protocols'];
+  for (const field of fields) {
+    const conf = renderDovecotConfig(normalizeDovecotConfig({ [field]: '1 hour\nservice exec {\r\n executable = /bin/sh' }));
+    expect(conf.split(/[\r\n]/).filter((line) => /^\s*(service|executable)/.test(line)), field).toEqual([]);
+  }
+  expect(normalizeDovecotConfig({ protocols: ' imap lmtp ' }).protocols).toBe('imap lmtp');
 });

@@ -6,6 +6,7 @@ import {
 import { getFleetServiceById, getFleetServiceSoftwareVersion } from '../db/queries/fleet-services.js';
 import { commandAgentFor, runAgentCommand, type AgentCommandAction } from './agent-commands.js';
 import {
+  cfgStr,
   getManagedFileEntries,
   listConfigStoreOwners,
   readLayeredPayload,
@@ -97,16 +98,16 @@ export function normalizeDovecotConfig(value: unknown): DovecotManagedConfig {
   const s = value as Record<string, unknown>;
   return {
     dovecotVersion: s.dovecotVersion === '2.4' ? '2.4' : '2.3',
-    authCacheSize: typeof s.authCacheSize === 'string' ? s.authCacheSize.trim() : DEFAULT_DOVECOT_CONFIG.authCacheSize,
-    authCacheTtl: typeof s.authCacheTtl === 'string' && s.authCacheTtl.trim() ? s.authCacheTtl.trim() : DEFAULT_DOVECOT_CONFIG.authCacheTtl,
-    authCacheNegativeTtl: typeof s.authCacheNegativeTtl === 'string' && s.authCacheNegativeTtl.trim() ? s.authCacheNegativeTtl.trim() : DEFAULT_DOVECOT_CONFIG.authCacheNegativeTtl,
-    authFailureDelay: typeof s.authFailureDelay === 'string' && s.authFailureDelay.trim() ? s.authFailureDelay.trim() : DEFAULT_DOVECOT_CONFIG.authFailureDelay,
+    authCacheSize: cfgStr(s.authCacheSize, DEFAULT_DOVECOT_CONFIG.authCacheSize).trim(),
+    authCacheTtl: cfgStr(s.authCacheTtl, '').trim() || DEFAULT_DOVECOT_CONFIG.authCacheTtl,
+    authCacheNegativeTtl: cfgStr(s.authCacheNegativeTtl, '').trim() || DEFAULT_DOVECOT_CONFIG.authCacheNegativeTtl,
+    authFailureDelay: cfgStr(s.authFailureDelay, '').trim() || DEFAULT_DOVECOT_CONFIG.authFailureDelay,
     disablePlaintextAuth: typeof s.disablePlaintextAuth === 'boolean' ? s.disablePlaintextAuth : DEFAULT_DOVECOT_CONFIG.disablePlaintextAuth,
     mailMaxUseripConnections: normalizeInteger(s.mailMaxUseripConnections, DEFAULT_DOVECOT_CONFIG.mailMaxUseripConnections),
-    imapIdleNotifyInterval: typeof s.imapIdleNotifyInterval === 'string' && s.imapIdleNotifyInterval.trim() ? s.imapIdleNotifyInterval.trim() : DEFAULT_DOVECOT_CONFIG.imapIdleNotifyInterval,
-    imapMaxLineLength: typeof s.imapMaxLineLength === 'string' ? s.imapMaxLineLength.trim() : DEFAULT_DOVECOT_CONFIG.imapMaxLineLength,
-    mailMaxLockTimeout: typeof s.mailMaxLockTimeout === 'string' ? s.mailMaxLockTimeout.trim() : DEFAULT_DOVECOT_CONFIG.mailMaxLockTimeout,
-    protocols: typeof s.protocols === 'string' && s.protocols.trim() ? s.protocols.trim() : DEFAULT_DOVECOT_CONFIG.protocols,
+    imapIdleNotifyInterval: cfgStr(s.imapIdleNotifyInterval, '').trim() || DEFAULT_DOVECOT_CONFIG.imapIdleNotifyInterval,
+    imapMaxLineLength: cfgStr(s.imapMaxLineLength, DEFAULT_DOVECOT_CONFIG.imapMaxLineLength).trim(),
+    mailMaxLockTimeout: cfgStr(s.mailMaxLockTimeout, DEFAULT_DOVECOT_CONFIG.mailMaxLockTimeout).trim(),
+    protocols: cfgStr(s.protocols, '').trim() || DEFAULT_DOVECOT_CONFIG.protocols,
     mailRetentionDays: normalizeInteger(s.mailRetentionDays, DEFAULT_DOVECOT_CONFIG.mailRetentionDays),
   };
 }

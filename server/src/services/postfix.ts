@@ -6,6 +6,7 @@ import {
 import { getFleetServiceById } from '../db/queries/fleet-services.js';
 import { commandAgentFor, runAgentCommand, type AgentCommandAction } from './agent-commands.js';
 import {
+  cfgStr,
   getManagedFileEntries,
   listConfigStoreOwners,
   readLayeredPayload,
@@ -76,20 +77,19 @@ function normalizeInteger(value: unknown, fallback: number): number {
 }
 
 function normalizeString(value: unknown, fallback: string): string {
-  return typeof value === 'string' && value.trim() ? value.trim() : fallback;
+  return cfgStr(value, '').trim() || fallback;
 }
 
 function normalizeLines(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.filter((l): l is string => typeof l === 'string').map((l) => l.trim()).filter(Boolean);
-  }
-  if (typeof value === 'string') {
-    return value.split('\n').map((l) => l.trim()).filter(Boolean);
-  }
-  return [];
+  // One rule per line: a line break inside an entry separates two rules.
+  return (Array.isArray(value) ? value : [value])
+    .filter((l): l is string => typeof l === 'string')
+    .flatMap((l) => l.split(/[\r\n\0]+/))
+    .map((l) => l.trim())
+    .filter(Boolean);
 }
 
-function normalizePostfixConfig(value: unknown): PostfixManagedConfig {
+export function normalizePostfixConfig(value: unknown): PostfixManagedConfig {
   if (!value || typeof value !== 'object') {
     return { ...DEFAULT_POSTFIX_CONFIG, headerChecks: [], bodyChecks: [] };
   }

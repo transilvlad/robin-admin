@@ -194,6 +194,7 @@ describe('renderClamdConfig', () => {
     for (const streamMaxLength of ['25MB', '25 M', '1.5M', 'M']) {
       await expect(saveClamavManagedConfig('default', { clamd: { streamMaxLength } as never })).rejects.toThrow(/StreamMaxLength must be a whole number/);
     }
+    await expect(saveClamavManagedConfig('default', { clamd: { virusEvent: '/usr/bin/notify\nUser root' } as never })).rejects.toThrow(/VirusEvent/);
     await expect(saveClamavManagedConfig('default', { freshclam: { logFileMaxSize: '10 MB' } as never })).rejects.toThrow(/freshclam LogFileMaxSize/);
     expect(store.size).toBe(0);
     const saved = await saveClamavManagedConfig('default', { clamd: { streamMaxLength: '30m', maxFileSize: '52428800' } as never });
