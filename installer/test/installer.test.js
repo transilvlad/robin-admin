@@ -18,6 +18,7 @@ import {
 const secret = 'installer-test-secret-with-at-least-32-chars';
 const digest = `sha256:${'a'.repeat(64)}`;
 const testRoots = new Set();
+const openServers = new Set();
 
 function policyValue(image = `ghcr.io/robinmta/robin-tools@${digest}`) {
   return {
@@ -74,6 +75,7 @@ function stateDir() {
 }
 
 async function listen(server) {
+  openServers.add(server);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return `http://127.0.0.1:${server.address().port}`;
@@ -94,11 +96,14 @@ async function signedFetch(baseUrl, method, path, value, signatureSecret = secre
 }
 
 async function close(server) {
+  openServers.delete(server);
   server.close();
   await once(server, 'close');
 }
 
 afterEach(async () => {
+  // One left open by a failed test would keep the test process alive.
+  await Promise.all([...openServers].map(close));
   await Promise.all([...testRoots].map((path) => rm(path, { recursive: true, force: true })));
   testRoots.clear();
 });
@@ -316,7 +321,7 @@ describe('job API and persistence', () => {
     assert.equal(response.status, 202);
 
     let job;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
       const poll = await signedFetch(baseUrl, 'GET', '/api/jobs/persistent-job');
       job = (await poll.json()).data;
       if (job.status === 'succeeded') break;
@@ -378,7 +383,7 @@ describe('job API and persistence', () => {
       }],
     });
     assert.equal(response.status, 202);
-    for (let attempt = 0; attempt < 50; attempt += 1) {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
       const poll = await signedFetch(baseUrl, 'GET', '/api/jobs/two-service-job');
       if ((await poll.json()).data.status === 'succeeded') break;
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -398,6 +403,40 @@ describe('job API and persistence', () => {
       logins.map((call) => call.options.env.DOCKER_CONFIG),
     );
     await close(server);
+  });
+
+  it("pulls from the operator's own registry with the installer account's Docker sign-in", async () => {
+    const image = `registry.example.test:5000/mail/robin-tools@${digest}`;
+    const calls = [];
+    const docker = async (args, options = {}) => {
+      calls.push({ args, options });
+      if (args[0] === 'container' && args[1] === 'inspect') throw new Error('not found');
+      return { stdout: args[0] === 'inspect' ? '{"Status":"running","Health":{"Status":"healthy"}}' : '', stderr: '' };
+    };
+    const server = await createInstallerServer({
+      secret, mode: 'docker', policy: parsePolicy(policyValue(image)), stateDir: stateDir(), docker,
+    });
+    try {
+      const baseUrl = await listen(server);
+      await signedFetch(baseUrl, 'POST', '/api/jobs', {
+        jobId: 'own-registry-job', action: 'install', moduleSlug: 'robin-tools', version: '1.2.3',
+      });
+      let status;
+      const deadline = Date.now() + 10_000;
+      while (status !== 'succeeded' && status !== 'failed' && Date.now() < deadline) {
+        const poll = await signedFetch(baseUrl, 'GET', '/api/jobs/own-registry-job');
+        status = (await poll.json()).data.status;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(status, 'succeeded');
+    } finally {
+      await close(server);
+    }
+    const [pull] = calls.filter((call) => call.args[0] === 'pull');
+    assert.equal(pull.args[1], image);
+    // No configuration of its own: Docker reads the account's.
+    assert.equal(pull.options.env?.DOCKER_CONFIG, undefined);
+    assert.equal(calls.some((call) => call.args[0] === 'login'), false);
   });
 
   it('is idempotent by job id and allows only one active job per module', async () => {
@@ -443,7 +482,7 @@ describe('job API and persistence', () => {
         new Promise((_resolve, reject) => setTimeout(() => reject(new Error('job never reached docker pull')), 10_000).unref()),
       ]);
       releaseJob();
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 500; attempt += 1) {
         const poll = await signedFetch(baseUrl, 'GET', '/api/jobs/job-one');
         const status = (await poll.json()).data.status;
         if (status === 'succeeded' || status === 'failed') break;

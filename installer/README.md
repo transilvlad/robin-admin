@@ -181,6 +181,21 @@ credential. The installer creates a separate `DOCKER_CONFIG`, performs
 credential directory before handling the next service. Public images require
 no credential.
 
+These credentials are accepted for Robin's module registry only. To use images
+from your own password-protected registry, name them in the policy and sign in
+on the installer's host instead, so the password never passes through Admin.
+The installer pulls with the Docker client configuration of its own account:
+
+```sh
+sudo -u robin-installer env HOME=/var/lib/robin-admin-installer docker login registry.example.com
+sudo systemctl restart robin-admin-installer
+```
+
+For the Compose `installer` profile, whose filesystem is read-only, keep the
+configuration in the state volume: set `DOCKER_CONFIG=/state/docker` for
+`suite-admin-installer` in a Compose override file, recreate it, and run
+`docker exec -it suite-admin-installer docker login registry.example.com`.
+
 ## Bounded local fixed-port proof
 
 `npm test` runs the unit/restart regressions and skips the Docker proof by default.
