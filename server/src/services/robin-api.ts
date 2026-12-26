@@ -227,7 +227,8 @@ async function robinFetch(
   instanceId?: string
 ): Promise<RobinApiResponse> {
   const instanceConfig = await getInstanceConfig(instanceId);
-  const url = `${instanceConfig.apiUrl}${endpoint}`;
+  // Robin answers a path with a double slash with its landing page.
+  const url = `${instanceConfig.apiUrl.replace(/\/+$/, '')}${endpoint}`;
   
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -263,8 +264,13 @@ async function robinFetch(
   let data: RobinApiResponse;
   try {
     data = JSON.parse(text);
+    if (typeof data !== 'object' || data === null) throw new SyntaxError('not a JSON object');
   } catch {
-    data = { success: response.ok, message: text };
+    if (response.ok) {
+      logger.warn('Robin API did not answer with JSON', { endpoint, instanceId, status: response.status });
+      throw new RobinApiRejectedError(response.status, 'Robin did not answer with JSON; check that the API URL is Robin\'s client API');
+    }
+    data = { success: false, message: text };
   }
 
   if (!response.ok) {
@@ -345,6 +351,8 @@ export interface RobinQueueItem {
   retryCount: number;
   protocol: string | null;
   sessionUid: string | null;
+  /** The item's stored payload cannot be read; absent before Robin reported it. */
+  unreadable?: boolean;
   lastError: string | null;
 }
 
@@ -387,6 +395,8 @@ export interface RobinBounceResult {
   notReady: string[];
   notNotified: string[];
   otherNode: Record<string, string>;
+  /** Items whose stored payload cannot be read; absent before Robin reported them. */
+  unreadable?: string[];
   queueSize?: number;
 }
 
@@ -399,6 +409,8 @@ export interface RobinAdoptResult {
   adopted: string[];
   missingFiles: string[];
   notReady: string[];
+  /** Items whose stored payload cannot be read; absent before Robin reported them. */
+  unreadable?: string[];
   queueSize?: number;
 }
 

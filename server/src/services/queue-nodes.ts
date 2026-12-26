@@ -42,6 +42,8 @@ export interface RoutedBounceResult {
   notReady: string[];
   /** Items whose delivery status notification could not be prepared; they stay queued. */
   notNotified: string[];
+  /** Items whose stored payload cannot be read; they stay queued. */
+  unreadable: string[];
   /** Items bounced by the service running their owner node, counted by service. */
   forwarded: Record<string, number>;
   /** Items left unbounced because their owner node could not be asked. */
@@ -137,6 +139,7 @@ export async function bounceAcrossNodes(uids: string[], serviceId?: string): Pro
     bouncedCount: Number(first.bouncedCount) || 0,
     notReady: strings(first.notReady),
     notNotified: strings(first.notNotified),
+    unreadable: strings(first.unreadable),
     forwarded: {},
     notForwarded: [],
   };
@@ -176,6 +179,7 @@ export async function bounceAcrossNodes(uids: string[], serviceId?: string): Pro
     result.forwarded[target] = (result.forwarded[target] ?? 0) + bounced;
     result.notReady.push(...strings(forwarded.notReady));
     result.notNotified.push(...strings(forwarded.notNotified));
+    result.unreadable.push(...strings(forwarded.unreadable));
     // Owned by yet another node by now, for example after an adoption.
     for (const [uid, owner] of Object.entries(owners(forwarded.otherNode))) {
       result.notForwarded.push({ uid, nodeId: owner, reason: `its owner changed while it was sent to ${target}` });

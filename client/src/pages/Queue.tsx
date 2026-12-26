@@ -22,7 +22,7 @@ import { getProtocolBadgeClass } from '../constants/protocols';
 import { appIcons } from '../constants/appIcons';
 import { useConfirm } from '../context/ConfirmContext';
 import { QueueNodes } from '../components/queue/QueueNodes';
-import type { QueueBounceResult, QueueDeleteResult, QueueItem } from '../types';
+import type { QueueBounceResult, QueueDeleteResult, QueueRetryResult, QueueItem } from '../types';
 
 // State colors for queue items (Robin uses READY/CLAIMED/DEAD)
 function getStateStyle(state: string): string {
@@ -46,13 +46,32 @@ const SEARCH_DEBOUNCE_MS = 300;
 
 const plural = (n: number) => `${n} item${n === 1 ? '' : 's'}`;
 
+const unreadableNote = (uids: string[] | undefined, left: string) => (uids?.length
+  ? [`${plural(uids.length)} ${left}: Robin cannot read the stored message`]
+  : []);
+
+/** What a retry did. Robin leaves items a worker is delivering. */
+function describeRetry(result: QueueRetryResult | undefined): { done: string; problems: string } {
+  if (typeof result?.retriedCount !== 'number') return { done: 'Retry requested', problems: '' };
+  return {
+    done: `Retry of ${plural(result.retriedCount)} requested`,
+    problems: [
+      ...(result.notReady?.length ? [`${plural(result.notReady.length)} not retried: being delivered or gone`] : []),
+      ...unreadableNote(result.unreadable, 'not retried'),
+    ].join('. '),
+  };
+}
+
 /** What a delete did. Robin leaves items a worker is delivering. */
 function describeDelete(result: QueueDeleteResult | undefined): { done: string; problems: string } {
   if (!result) return { done: 'Delete requested', problems: '' };
   const notReady = result.notReady ?? [];
   return {
     done: `Deleted ${plural(Number(result.deletedCount) || 0)}`,
-    problems: notReady.length ? `${plural(notReady.length)} not deleted: being delivered` : '',
+    problems: [
+      ...(notReady.length ? [`${plural(notReady.length)} not deleted: being delivered`] : []),
+      ...unreadableNote(result.unreadable, 'not deleted'),
+    ].join('. '),
   };
 }
 
@@ -74,6 +93,7 @@ function describeBounce(result: QueueBounceResult | undefined): { done: string; 
   for (const [reason, count] of reasons) problems.push(`${plural(count)} not bounced, ${reason}`);
   if (result.notReady.length) problems.push(`${plural(result.notReady.length)} not bounced: being delivered, dead or gone`);
   if (result.notNotified.length) problems.push(`${plural(result.notNotified.length)} still queued: the bounce message could not be made`);
+  problems.push(...unreadableNote(result.unreadable, 'not bounced'));
   return { done, problems: problems.join('. ') };
 }
 
@@ -187,7 +207,7 @@ export function QueuePage() {
 
   const selectedUids = Array.from(selectedItems);
 
-  const handleRetry = (uid: string) => runAction('Retry', async () => { await queueApi.retry(uid, serviceId); });
+  const handleRetry = (uid: string) => runAction('Retry', async () => describeRetry((await queueApi.retry(uid, serviceId)).data));
 
   const handleDelete = async (uid: string) => {
     if (!(await confirm('Delete this queue item?'))) return;
@@ -199,9 +219,9 @@ export function QueuePage() {
     await runAction('Bounce', async () => describeBounce((await queueApi.bounce(uid, serviceId)).data));
   };
 
-  const handleBulkRetry = () => runAction(`Retry of ${plural(selectedUids.length)}`, async () => {
-    await queueApi.bulkRetry(selectedUids, serviceId);
-  });
+  const handleBulkRetry = () => runAction(`Retry of ${plural(selectedUids.length)}`, async () => (
+    describeRetry((await queueApi.bulkRetry(selectedUids, serviceId)).data)
+  ));
 
   const handleBulkDelete = async () => {
     if (!(await confirm(`Delete ${plural(selectedUids.length)}?`))) return;
@@ -244,9 +264,16 @@ export function QueuePage() {
       key: 'state', 
       header: 'State',
       render: (item: QueueItem) => (
-        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${getStateStyle(item.state)}`}>
-          {item.state}
-        </span>
+        <>
+          <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${getStateStyle(item.state)}`}>
+            {item.state}
+          </span>
+          {item.unreadable && (
+            <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/20 dark:text-red-400" title="Robin cannot read this item's stored message">
+              Unreadable
+            </span>
+          )}
+        </>
       ),
     },
     { 

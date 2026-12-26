@@ -251,6 +251,22 @@ describe('robin-api service', () => {
       expect(page.items[0].ownerNode).toBe('mta-1');
     });
 
+    it('does not take a page of text for success', async () => {
+      mockFetch.mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve('<html>Robin</html>') });
+
+      await expect(bounceQueueItems(['a'])).rejects.toBeInstanceOf(RobinApiRejectedError);
+      await expect(deleteQueueItem('a')).rejects.toBeInstanceOf(RobinApiRejectedError);
+      await expect(checkRobinHealth()).resolves.toBe(false);
+    });
+
+    it('asks for a single slash when the stored URL ends with one', async () => {
+      vi.mocked(getInstanceById).mockResolvedValueOnce({ enabled: true, apiUrl: 'http://test:8090//', apiAuth: null } as never);
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 200, text: () => Promise.resolve('{"bouncedCount":1}') });
+
+      await bounceQueueItems(['a'], 'slashed');
+      expect(mockFetch).toHaveBeenCalledWith('http://test:8090/client/queue/bounce', expect.anything());
+    });
+
     it('refuses an answer that is not a JSON queue list, such as an older Robin\'s HTML table', async () => {
       mockFetch.mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('<table></table>') });
 
@@ -404,10 +420,7 @@ describe('robin-api service', () => {
         text: () => Promise.resolve('OK'),
       });
 
-      const result = await retryQueueItem('test-uid');
-
-      expect(result.success).toBe(true);
-      expect(result.message).toBe('OK');
+      await expect(retryQueueItem('test-uid')).rejects.toBeInstanceOf(RobinApiRejectedError);
     });
 
     it("rejects with Robin's status and reason when Robin refuses the request", async () => {

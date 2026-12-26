@@ -284,6 +284,9 @@ function describeLeftovers(result: QueueAdoptResult, receiver: QueueNode): strin
   if (result.notReady.length > 0) {
     notes.push(`${stay(result.notReady.length)} while a live claim holds them; adopt again once it expires.`);
   }
+  if (result.unreadable?.length) {
+    notes.push(`${stay(result.unreadable.length)}: Robin cannot read their stored messages.`);
+  }
   return notes;
 }
 
@@ -339,7 +342,7 @@ function AdoptDialog({ source, receivers, onClose, onAdopted }: AdoptDialogProps
   };
 
   const retired = source.kind === 'node' ? source.service : null;
-  const done = result && result.missingFiles.length === 0 && result.notReady.length === 0;
+  const done = result && result.missingFiles.length === 0 && result.notReady.length === 0 && !result.unreadable?.length;
 
   return (
     <Modal isOpen onClose={onClose} title={source.kind === 'unowned' ? 'Adopt rows no node owns' : `Retire ${source.nodeId}`}>

@@ -127,7 +127,7 @@ describe('queue routes', () => {
     expect(response.status).toBe(200);
     expect(robinApi.bounceQueueItems).toHaveBeenCalledWith(['a', 'b'], 'robin-east', expect.any(AbortSignal));
     expect((await response.json()).data).toEqual({
-      bouncedCount: 2, notReady: [], notNotified: [], forwarded: {}, notForwarded: [],
+      bouncedCount: 2, notReady: [], notNotified: [], unreadable: [], forwarded: {}, notForwarded: [],
     });
   });
 
@@ -145,10 +145,24 @@ describe('queue routes', () => {
     const [first, second] = vi.mocked(robinApi.bounceQueueItems).mock.calls;
     expect(second[2]).toBe(first[2]);
     expect((await response.json()).data).toEqual({
-      bouncedCount: 3, notReady: ['d'], notNotified: [], forwarded: { 'robin-west': 2 }, notForwarded: [],
+      bouncedCount: 3, notReady: ['d'], notNotified: [], unreadable: [], forwarded: { 'robin-west': 2 }, notForwarded: [],
     });
     expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'QUEUE_BULK_BOUNCE', expect.objectContaining({
       newValues: expect.objectContaining({ bounced: 3, forwarded: { 'robin-west': 2 } }),
+    }));
+  });
+
+  it('reports the items Robin cannot read, from every node', async () => {
+    nodes({ 'robin-east': 'mta-1', 'robin-west': 'mta-2' });
+    vi.mocked(robinApi.bounceQueueItems)
+      .mockResolvedValueOnce({ ...bounced(1, { b: 'mta-2' }), unreadable: ['x'] })
+      .mockResolvedValueOnce({ ...bounced(0), unreadable: ['b'] });
+
+    const response = await post('/bulk/bounce?serviceId=robin-east', { uids: ['a', 'b', 'x'] });
+
+    expect((await response.json()).data.unreadable).toEqual(['x', 'b']);
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'QUEUE_BULK_BOUNCE', expect.objectContaining({
+      newValues: expect.objectContaining({ unreadable: 2 }),
     }));
   });
 
@@ -201,7 +215,7 @@ describe('queue routes', () => {
     const response = await post('/bulk/bounce?serviceId=robin-east', { uids: ['a', 'b'] });
 
     expect((await response.json()).data).toEqual({
-      bouncedCount: 2, notReady: [], notNotified: [], forwarded: { 'robin-west': 1, 'robin-north': 1 }, notForwarded: [],
+      bouncedCount: 2, notReady: [], notNotified: [], unreadable: [], forwarded: { 'robin-west': 1, 'robin-north': 1 }, notForwarded: [],
     });
   });
 
@@ -358,7 +372,7 @@ describe('queue routes', () => {
     expect(robinApi.adoptQueue).toHaveBeenLastCalledWith({ fromNode: 'mta-1', dryRun: false }, 'robin-west');
     expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'QUEUE_ADOPT', expect.objectContaining({
       entityId: 'robin-west',
-      newValues: { fromNode: 'mta-1', dryRun: false, adoptedCount: 3, missingFiles: 1, notReady: 0 },
+      newValues: { fromNode: 'mta-1', dryRun: false, adoptedCount: 3, missingFiles: 1, notReady: 0, unreadable: 0 },
     }));
 
     await post('/adopt', { unowned: true });

@@ -53,7 +53,7 @@ const twoClusters: QueueNodesData = {
   ],
 };
 
-function adoptResult(adoptedCount: number, extra: Partial<{ missingFiles: string[]; notReady: string[] }> = {}) {
+function adoptResult(adoptedCount: number, extra: Partial<{ missingFiles: string[]; notReady: string[]; unreadable: string[] }> = {}) {
   return {
     data: {
       nodeId: 'mta-2', fromNode: 'mta-1', unowned: false, dryRun: false, adoptedCount,
@@ -211,6 +211,22 @@ describe('QueueNodes', () => {
 
     expect(await screen.findByText('Robin west took 2 rows.')).toBeInTheDocument();
     expect(screen.getByText(/1 row stays: their message files are not on Robin west/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Disable/ })).not.toBeInTheDocument();
+  });
+
+  it('says how many rows stay because Robin cannot read their messages', async () => {
+    nodes.mockResolvedValue({
+      data: data([service('east', 'mta-1', false), service('west', 'mta-2')], { 'mta-1': { ready: 3, claimed: 0, dead: 0 } }),
+    });
+    adopt.mockResolvedValueOnce({ data: { ...adoptResult(2, { unreadable: ['q-9'] }).data, dryRun: true } })
+      .mockResolvedValueOnce(adoptResult(2, { unreadable: ['q-9'] }));
+    render(<QueueNodes refreshKey={1} onChanged={vi.fn()} />);
+
+    fireEvent.click(await within(await screen.findByText('mta-1').then((cell) => cell.closest('tr') as HTMLElement)).findByRole('button', { name: 'Retire' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Adopt 2 rows' }));
+
+    expect(await screen.findByText('Robin west took 2 rows.')).toBeInTheDocument();
+    expect(screen.getByText(/1 row stays: Robin cannot read their stored messages/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Disable/ })).not.toBeInTheDocument();
   });
 

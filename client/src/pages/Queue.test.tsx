@@ -129,4 +129,22 @@ describe('QueuePage', () => {
     expect(screen.getByText('1 item not deleted: being delivered')).toBeInTheDocument();
     expect(bulkDelete).toHaveBeenCalledWith(['q-1', 'q-2'], 'robin1');
   });
+
+  it('marks items Robin cannot read and counts those a bounce or delete leaves', async () => {
+    list.mockResolvedValue({ data: [ITEM, { ...ITEM, uid: 'q-2', unreadable: true }], pagination: { page: 1, totalPages: 1, total: 2 } });
+    bulkBounce.mockResolvedValueOnce({ data: { bouncedCount: 1, notReady: [], notNotified: [], unreadable: ['q-2'], forwarded: {}, notForwarded: [] } });
+    bulkDelete.mockResolvedValueOnce({ data: { deletedCount: 1, notReady: [], unreadable: ['q-2'] } });
+    render(<MemoryRouter><QueuePage /></MemoryRouter>);
+    await screen.findByText('q-1');
+    expect(screen.getAllByText('Unreadable')).toHaveLength(1);
+
+    fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fireEvent.click(screen.getByText('Bounce', { selector: 'button' }));
+    expect(await screen.findByText('1 item not bounced: Robin cannot read the stored message')).toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getAllByRole('checkbox')[0]).toBeEnabled());
+    if (!screen.queryByText('Delete', { selector: 'button' })) fireEvent.click(screen.getAllByRole('checkbox')[0]);
+    fireEvent.click(await screen.findByText('Delete', { selector: 'button' }));
+    expect(await screen.findByText('1 item not deleted: Robin cannot read the stored message')).toBeInTheDocument();
+  });
 });

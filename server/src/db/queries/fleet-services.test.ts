@@ -17,6 +17,15 @@ beforeEach(() => {
 });
 
 describe('Fleet service queries', () => {
+  it('stores a base URL without trailing slashes', async () => {
+    mockQuery.mockResolvedValue({ rows: [], rowCount: 0 });
+    await instances.createFleetService({ serviceId: 'mta', serviceType: 'robin', name: 'MTA', apiUrl: 'http://mta:8090//' }).catch(() => undefined);
+    await instances.updateFleetService('mta', { apiUrl: 'http://mta:8091/' });
+    const stored = mockQuery.mock.calls.flatMap(([, values]) => values as unknown[]);
+    expect(stored).toContain('http://mta:8090');
+    expect(stored).toContain('http://mta:8091');
+  });
+
   it.each(['redis', 'postgres', 'mariadb'] as const)('seals %s DSNs on create and update and decrypts only internally', async (serviceType) => {
     vi.stubEnv('ROBIN_ADMIN_ENCRYPTION_KEY', 'isolated-fleet-test-key-at-least-32-characters');
     try {

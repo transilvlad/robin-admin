@@ -285,7 +285,7 @@ export async function createFleetService(data: CreateFleetServiceInput): Promise
       data.serviceType,
       data.name,
       data.description ?? null,
-      data.apiUrl ?? null,
+      data.apiUrl?.trim().replace(/\/+$/, '') ?? null,
       data.healthUrl ?? null,
       encodeMetricsUrl(data.metricsUrl ?? data.apiUrl ?? null),
       data.controllerUrl ?? null,
@@ -337,7 +337,7 @@ export async function updateFleetService(
 
   if (data.apiUrl !== undefined) {
     sets.push(`api_url = $${paramIndex++}`);
-    values.push(normalizeOptionalString(data.apiUrl));
+    values.push(normalizeOptionalString(data.apiUrl?.trim().replace(/\/+$/, '')));
   }
 
   if (data.healthUrl !== undefined) {

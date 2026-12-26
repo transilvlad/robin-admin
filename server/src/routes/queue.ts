@@ -177,7 +177,7 @@ router.post('/adopt', requireAdmin, async (req: Request, res: Response) => {
         entityType: 'queue',
         entityId: serviceId ?? 'default',
         newValues: { ...request, adoptedCount: result.adoptedCount, missingFiles: result.missingFiles?.length ?? 0,
-          notReady: result.notReady?.length ?? 0 },
+          notReady: result.notReady?.length ?? 0, unreadable: result.unreadable?.length ?? 0 },
       });
       logger.info('Queue rows adopted', { serviceId, ...request, adoptedCount: result.adoptedCount });
     }
@@ -292,7 +292,7 @@ router.post('/bulk/bounce', requireEditor, async (req: Request, res: Response) =
     await logAudit(req, AuditActions.QUEUE_BULK_BOUNCE, {
       entityType: 'queue',
       newValues: { uids, count: uids.length, bounced: result.bouncedCount, forwarded: result.forwarded,
-        notForwarded: result.notForwarded.length },
+        notForwarded: result.notForwarded.length, unreadable: result.unreadable.length },
     });
 
     logger.info('Bulk queue bounce requested', { count: uids.length, serviceId });
@@ -423,7 +423,8 @@ router.post('/:uid/bounce', requireEditor, async (req: Request, res: Response) =
     await logAudit(req, AuditActions.QUEUE_BOUNCE, {
       entityType: 'queue',
       entityId: uid,
-      newValues: { bounced: result.bouncedCount, forwarded: result.forwarded, notForwarded: result.notForwarded.length },
+      newValues: { bounced: result.bouncedCount, forwarded: result.forwarded, notForwarded: result.notForwarded.length,
+        unreadable: result.unreadable.length },
     });
 
     logger.info('Queue item bounce requested', { uid, serviceId });
