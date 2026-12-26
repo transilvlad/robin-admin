@@ -9,7 +9,7 @@ import ipaddr from 'ipaddr.js';
 import { validate as isUuid } from 'uuid';
 import { ApprovalError } from '../db/queries/approvals.js';
 import { requireAuth } from '../middleware/auth.js';
-import { AuditActions, logAudit } from '../middleware/audit.js';
+import { AuditActions, logAudit, transactionAudit } from '../middleware/audit.js';
 import { MAX_APPROVAL_WAIT_SECONDS, requestApproval, waitForApproval } from '../services/approvals.js';
 
 export const approvalRoutes = Router();
@@ -59,16 +59,19 @@ approvalRoutes.use(requireAuth, limiter);
 approvalRoutes.post('/', route(async (req, res) => {
   const key = approvalKey(req);
   const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+  const ip = clientIp(body.ip);
+  const entry = (request: { id: string; adminId: number }, status: string) => ({
+    entityType: 'approval_request', entityId: request.id, newValues: { adminId: request.adminId, ip, status },
+  });
+  // A request approved at once gives access, so it needs its audit entry; one that waits does not.
+  const audit = key.skipKnownAddress ? await transactionAudit(req) : undefined;
   const request = await requestApproval({
     key, purpose: 'app', appName: key.name,
     user: field(body.user, 'user', 255, true),
-    ip: clientIp(body.ip),
+    ip,
     context: field(body.context, 'context', 120, false),
-  });
-  await logAudit(req, AuditActions.APPROVAL_REQUEST, {
-    entityType: 'approval_request', entityId: request.id,
-    newValues: { adminId: request.adminId, ip: clientIp(body.ip), status: request.status },
-  });
+  }, audit && ((client, approved) => audit(client, AuditActions.APPROVAL_REQUEST, entry(approved, 'approved'))));
+  if (request.status !== 'approved') await logAudit(req, AuditActions.APPROVAL_REQUEST, entry(request, request.status));
   res.status(201).json({
     success: true,
     data: { id: request.id, status: request.status, number: request.number, expiresAt: request.expiresAt },

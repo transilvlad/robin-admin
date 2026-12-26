@@ -17,6 +17,7 @@ export function ProfilePage() {
   const [profile, setProfile] = useState<CurrentUser | null>(null);
   const [formName, setFormName] = useState(user?.name ?? '');
   const [formEmail, setFormEmail] = useState(user?.email ?? '');
+  const [emailPassword, setEmailPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -24,7 +25,7 @@ export function ProfilePage() {
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileSuccess, setProfileSuccess] = useState('');
-  const [passwordError, setPasswordError] = useState('');
+  const [passwordErrors, setPasswordErrors] = useState<string[]>([]);
   const [passwordSuccess, setPasswordSuccess] = useState('');
 
   useEffect(() => {
@@ -58,6 +59,10 @@ export function ProfilePage() {
     };
   }, []);
 
+  const savedEmail = profile?.email ?? user?.email ?? '';
+  // Recovery links go to this address, so the server asks for the password to change it.
+  const emailChanged = formEmail.trim() !== savedEmail;
+
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileError('');
@@ -79,10 +84,11 @@ export function ProfilePage() {
 
     setIsSavingProfile(true);
     try {
-      const response = await profileApi.update(trimmedName, trimmedEmail);
+      const response = await profileApi.update(trimmedName, trimmedEmail, emailChanged ? emailPassword : undefined);
       setProfile(response.data ?? null);
       setFormName(response.data?.name ?? trimmedName);
       setFormEmail(response.data?.email ?? trimmedEmail);
+      setEmailPassword('');
       setProfileSuccess('Profile updated successfully');
       await checkAuth();
     } catch (err) {
@@ -98,16 +104,11 @@ export function ProfilePage() {
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPasswordError('');
+    setPasswordErrors([]);
     setPasswordSuccess('');
 
     if (newPassword !== confirmPassword) {
-      setPasswordError('New passwords do not match');
-      return;
-    }
-
-    if (newPassword.length < 8) {
-      setPasswordError('Password must be at least 8 characters');
+      setPasswordErrors(['New passwords do not match']);
       return;
     }
 
@@ -120,9 +121,9 @@ export function ProfilePage() {
       setConfirmPassword('');
     } catch (err) {
       if (err instanceof ApiError) {
-        setPasswordError(err.message);
+        setPasswordErrors(err.details?.length ? err.details : [err.message]);
       } else {
-        setPasswordError('Failed to change password');
+        setPasswordErrors(['Failed to change password']);
       }
     } finally {
       setIsChangingPassword(false);
@@ -237,6 +238,16 @@ export function ProfilePage() {
               onChange={(e) => setFormEmail(e.target.value)}
               required
             />
+            {emailChanged && (
+              <Input
+                label="Your password, to change the email"
+                type="password"
+                autoComplete="current-password"
+                value={emailPassword}
+                onChange={(e) => setEmailPassword(e.target.value)}
+                required
+              />
+            )}
             <Button type="submit" isLoading={isSavingProfile}>
               <Save className="w-4 h-4" />
               Save profile
@@ -256,9 +267,9 @@ export function ProfilePage() {
             Change password
           </h3>
 
-          {passwordError && (
+          {passwordErrors.length > 0 && (
             <div className="mb-4 rounded-sm bg-red-100 p-3 text-red-700 dark:bg-red-900/20 dark:text-red-400">
-              {passwordError}
+              {passwordErrors.map((message) => <p key={message}>{message}</p>)}
             </div>
           )}
 

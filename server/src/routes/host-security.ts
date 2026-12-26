@@ -3,10 +3,12 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import type { HostSecurityCounter, HostSecurityDiffItem, HostSecurityEventInput, HostSecurityHeartbeat, HostSecurityPosture, HostSecuritySections } from '../types/host-security.js';
 import { config } from '../config.js';
 import { query } from '../db/connection.js';
+import { inTransaction } from '../db/transaction.js';
 import { getConfig } from '../db/queries/config.js';
 import { fleetAgentCredentialMatches } from '../db/queries/fleet-agents.js';
 import { enqueueLogsBatch } from '../db/queries/logs-spool.js';
 import { getCurrentAdmin, requireAuth } from '../middleware/auth.js';
+import { AuditActions, transactionAudit } from '../middleware/audit.js';
 import { requireAdmin } from '../middleware/rbac.js';
 import { getTrustedClientIp, normalizeIpNetwork } from '../middleware/security.js';
 import { fleetLogRows } from '../services/logs-store.js';
@@ -471,6 +473,16 @@ hostSecurityRoutes.get('/hosts/:hostId/counters', (req, res, next) => handle(asy
 const addressColumns = `id::text, network::text, label, expires_at AS "expiresAt",
   source, beacon_device_id::text AS "beaconDeviceId"`;
 
+interface KnownAddress {
+  id: string;
+  network: string;
+  label: string;
+  expiresAt: Date | null;
+}
+
+// A known address may skip sign-in approval and add a first Beacon device, so giving one needs its audit entry.
+const addressAudit = ({ network, label, expiresAt }: KnownAddress) => ({ network, label, expiresAt: expiresAt?.toISOString() ?? null });
+
 function addressInput(raw: unknown) {
   const input = record(raw);
   const network = normalizeIpNetwork(text(input.network, 64));
@@ -492,19 +504,36 @@ hostSecurityRoutes.get('/known-addresses', (req, res, next) => handle(async () =
 }, res, next));
 
 hostSecurityRoutes.post('/known-addresses', requireAdmin, (req, res, next) => handle(async () => {
-  const { rows } = await query(`
-    INSERT INTO host_security_known_addresses (network, label, expires_at)
-    VALUES (network($1::inet), $2, $3) ON CONFLICT DO NOTHING RETURNING ${addressColumns}`, addressInput(req.body));
-  if (!rows[0]) throw new HostSecurityError(409, 'Address already exists');
-  return rows[0];
+  const input = addressInput(req.body);
+  const audit = await transactionAudit(req);
+  return inTransaction(async client => {
+    const { rows } = await client.query<KnownAddress>(`
+      INSERT INTO host_security_known_addresses (network, label, expires_at)
+      VALUES (network($1::inet), $2, $3) ON CONFLICT DO NOTHING RETURNING ${addressColumns}`, input);
+    if (!rows[0]) throw new HostSecurityError(409, 'Address already exists');
+    await audit(client, AuditActions.KNOWN_ADDRESS_CREATE, {
+      entityType: 'known_address', entityId: rows[0].id, newValues: addressAudit(rows[0]),
+    });
+    return rows[0];
+  });
 }, res, next));
 
 hostSecurityRoutes.patch('/known-addresses/:id', requireAdmin, (req, res, next) => handle(async () => {
-  const { rows } = await query(`
-    UPDATE host_security_known_addresses SET network = network($1::inet), label = $2, expires_at = $3
-    WHERE id = $4 AND source = 'manual' RETURNING ${addressColumns}`, [...addressInput(req.body), idParam(req.params.id)]);
-  if (!rows[0]) throw new HostSecurityError(404, 'Known address not found');
-  return rows[0];
+  const input = addressInput(req.body);
+  const id = idParam(req.params.id);
+  const audit = await transactionAudit(req);
+  return inTransaction(async client => {
+    const old = await client.query<KnownAddress>(`
+      SELECT ${addressColumns} FROM host_security_known_addresses WHERE id = $1 AND source = 'manual' FOR UPDATE`, [id]);
+    if (!old.rows[0]) throw new HostSecurityError(404, 'Known address not found');
+    const { rows } = await client.query<KnownAddress>(`
+      UPDATE host_security_known_addresses SET network = network($1::inet), label = $2, expires_at = $3
+      WHERE id = $4 RETURNING ${addressColumns}`, [...input, id]);
+    await audit(client, AuditActions.KNOWN_ADDRESS_UPDATE, {
+      entityType: 'known_address', entityId: id, oldValues: addressAudit(old.rows[0]), newValues: addressAudit(rows[0]),
+    });
+    return rows[0];
+  });
 }, res, next));
 
 hostSecurityRoutes.delete('/known-addresses/:id', requireAdmin, (req, res, next) => handle(async () => {

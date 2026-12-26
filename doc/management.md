@@ -45,7 +45,7 @@ Manage administrator accounts (requires Admin role).
 Accounts are locked after too many failed login attempts:
 
 - Failed attempts are persisted in PostgreSQL
-- Locks can be triggered by account or by IP address
+- Locks can be triggered by account, for the address that failed, or by IP address
 - Admins can clear locks from **Administration -> Security**
 - Lockout duration and thresholds are configured in **Administration -> Security**
 
@@ -66,9 +66,11 @@ View a chronological log of administrative actions.
 | `admin.create` | Admin account created |
 | `admin.update` | Admin account modified |
 | `admin.delete` | Admin account deleted |
-| `api_key.create` | API key created |
+| `api_key.create` | API key created; without an admin when Robin Admin provisioned it from a file |
+| `api_key.update` | API key provisioned from a file changed or made usable again |
 | `api_key.revoke` | API key revoked |
 | `api_key.delete` | API key deleted |
+| `known_address.create`, `known_address.update` | Known address added or changed |
 | `rspamd.settings_update` | Rspamd connectivity or mount settings changed |
 | `rspamd.config_update` | Managed Rspamd DKIM/Bayes config changed |
 | `rspamd.rules_update` | Structured Rspamd rules changed |
@@ -102,7 +104,36 @@ View a chronological log of administrative actions.
 | `fleet_service.create` | Fleet service registered |
 | `fleet_service.update` | Fleet service changed, enabled or disabled |
 | `fleet_service.delete` | Fleet service removed |
-| `config.update` | Security/integration/reporting settings changed |
+| `config.update` | Security/integration/reporting settings changed, or a Robin configuration file saved or deleted (hashes and the names of the changed settings, not their values) |
+| `module.sync` | Module catalogue synced by hand |
+| `module.license_activate`, `module.license_refresh` | Module licence activated or refreshed by hand |
+| `module.install`, `module.upgrade`, `module.start`, `module.stop`, `module.uninstall` | Module installer action started |
+| `email.relay_save`, `email.relay_delete` | Email relay created, changed or deleted |
+| `email.sender_update` | Email sender profile changed |
+| `email.recipient_update` | An administrator's notification emails changed |
+| `email.subscriber_delete` | Status page subscriber deleted |
+| `status_page.*` | Status page settings, sections, components, reports, report updates and maintenances changed or deleted |
+
+### When an entry can't be written
+
+Robin Admin never gives or widens access without an audit entry, and never
+refuses to take access away for want of one.
+
+- **Fails, and changes nothing**: creating an admin, the first one in setup
+  included; changing one, your own profile and password included; completing a
+  password recovery; creating an API key, or provisioning one from a file at
+  startup; giving SSH access; adding or changing a known address; authorizing or
+  enrolling a Robin Beacon device, or its new address; approving a request in
+  Robin Beacon; an app's approval request that is approved at once from a known
+  address; allowing a sign-in without approval. The change and its entry are
+  saved together. Setup IDs, recovery links and approvals that such a failure
+  interrupts can be used again until they expire.
+- **Goes ahead, and logs the error `Failed to create audit log entry`**:
+  disabling or demoting an admin without giving them anything else in the same
+  request, deleting one, revoking or deleting an API key, revoking SSH access or
+  a Beacon device, an approval request that waits for an answer, denying or
+  reporting one, sign-ins and sign-outs, reading a DKIM signing key, and every
+  other action.
 
 ### Audit entry fields
 
@@ -131,7 +162,7 @@ keeps entries indefinitely, preserving the original behavior. Cleanup runs on
 demand via the **Cleanup old audit log entries** button, mirroring raw report
 retention.
 
-> **Gotcha**: Audit entries include IP addresses. Configure trusted proxy CIDRs in **Administration -> Security** if Robin Admin should trust `X-Forwarded-For` from a reverse proxy.
+> **Gotcha**: Audit entries include IP addresses. Behind a reverse proxy other than the bundled gateway, set `TRUSTED_PROXY_HOST` or trusted proxy CIDRs in **Administration -> Security**; otherwise entries hold the proxy's address.
 
 ---
 
@@ -151,7 +182,7 @@ Configure Robin Admin behavior (requires Admin role).
 | **CSRF protection** | Requires CSRF tokens for browser write requests |
 | **Global IP allowlist** | CIDRs allowed to access the API |
 | **Administrator CIDR restrictions** | Optional per-admin CIDRs that add further limits on top of the global allowlist |
-| **Trusted proxy CIDRs** | Proxies whose forwarded client IP headers can be trusted |
+| **Trusted proxy CIDRs** | Proxies whose forwarded client IP headers can be trusted, besides those `TRUSTED_PROXY_HOST` names |
 | **Allowed CORS origins** | Browser origins accepted in production |
 | **Report ingestion authentication** | Requires a shared secret or `reports:ingest` API key outside trusted CIDRs |
 | **Trusted ingestion source CIDRs** | CIDRs allowed to submit report evidence directly |

@@ -92,10 +92,23 @@ Configurable settings:
 - Lockout duration
 - Manual lockout clearing for one email or all active lockouts
 
+An account's failed attempts are counted, and the account locked, per client IP
+address: someone guessing from one address cannot lock its owner out from
+another. The IP threshold counts an address's failures over all accounts and
+locks the address for every account. An IPv6 address counts as its /64 network
+here and in the request rate limits, as one host can use every address in its
+own.
+
+Guesses spread over many addresses reach neither limit. Once an account has five
+times its attempt limit in failures from all addresses together within the
+window, every further sign-in to it waits 5 seconds before the password is
+checked, except from an address the account signed in from in the last 30 days.
+This never locks the account. Robin Admin logs a warning when it starts.
+
 Account and IP lock thresholds are configured separately. Lockout duration also
 defines the failed-attempt counting window.
 
-Failed logins and lockouts are written to the audit log. Login errors intentionally avoid distinguishing disabled accounts from bad credentials.
+Failed logins and lockouts are written to the audit log. Which changes are refused when their audit entry can't be written is described in [Audit log](management.md#when-an-entry-cant-be-written). Login errors intentionally avoid distinguishing disabled accounts from bad credentials.
 
 ## Login and logout
 
@@ -109,7 +122,7 @@ Failed logins and lockouts are written to the audit log. Login errors intentiona
 ### Logout
 
 - `POST /api/auth/logout`
-- Destroys the current session
+- Destroys the current session. A request still running then does not bring it back; the same holds for sessions ended by a password change, disabling or deleting the account
 - Clears the session cookie
 
 ## Session checks
@@ -165,6 +178,48 @@ Representative scopes:
 | `telemetry:read` / `telemetry:write` / `telemetry:manage` | Telemetry reads, metric ingestion, and dashboard, alert rule and alert issue changes |
 | `admin:*` | Admin-only settings and management APIs |
 
+A key stops working while the administrator who created it is disabled, and is
+revoked when that administrator is deleted. The answers to both requests name
+the keys in `affectedApiKeys`. Create keys for long-lived automations from an
+account that stays.
+
+A key never does more than its creator may do now. When the administrator who
+created it is demoted, the key keeps working with the lower of the two roles, and
+gets its own role back if they are promoted again. Some scopes let a key do what
+no signed-in user can, so only an admin's key has them: `approvals:request`,
+`dkim:read-key`, `logs:write`, `module-alerts:publish`, `reports:ingest` and
+`telemetry:write`, also through `*`. A key whose creator is no longer an admin is
+refused there. The answer to the demotion names the keys in `limitedApiKeys`, and
+`GET /api/api-keys` gives such a key `limitedToRole`; the page marks it **Limited
+to viewer** or **editor**.
+
+**Before upgrading**, check whether an administrator who was demoted earlier made
+keys that are still used, above all the one Robin reads its DKIM keys with or one
+that sends in reports, logs or metrics. Replace those with keys made by an admin.
+
+A key can create other keys when it has the `admin` role and `admin:*` or `*`, but
+never one with more rights than its own. The request is refused with `403` when the
+new key would have:
+
+- a scope the key does not have: `admin:*` alone cannot give `*` or `users:read`
+- `approvals:request` or `module-alerts:publish`, unless the key has that scope by
+  name
+- addresses outside the key's own CIDR allowlist, or no allowlist when it has one
+- approval settings wider than its own
+
+The new key belongs to the administrator who created the first one, so it stops, is
+limited and is revoked with it.
+
+A key without a recorded creator, such as one an older release made through
+another API key or one whose creator was deleted by an older release, stops for
+neither, and has no creator's role to be limited to. A key made with such a key has
+none either. `GET
+/api/api-keys` marks the usable ones with `ownerless: true`: check whether each
+is still needed, and replace or revoke it. The suite's own DKIM reader key is
+not marked.
+
+A key is refused on any path that has no scope, whatever its scopes.
+
 API keys still pass through role checks. For example, a key with an admin-only scope also needs an `admin` role ceiling for admin routes.
 
 ## IP restrictions
@@ -177,13 +232,62 @@ Robin Admin can enforce server-side CIDR restrictions:
 - Ingestion source CIDR allowlist
 - Trusted proxy CIDRs
 
-When trusted proxy CIDRs are configured, Robin Admin only trusts `X-Forwarded-For` from a direct peer in those CIDRs. Otherwise it uses the direct socket IP. Global, trusted-proxy, and ingestion CIDR lists reject invalid entries when saved.
+Robin Admin only trusts `X-Forwarded-For` from a direct peer that is a reverse
+proxy it was told about: one that `TRUSTED_PROXY_HOST` names (the Compose layouts
+name the bundled gateway), one in the trusted proxy CIDRs, or loopback. Otherwise
+it uses the direct socket IP, so behind an unknown proxy every client shares the
+proxy's address, and with it rate limits, lockouts, jails and allowlists. Robin
+Admin logs a warning, at most every ten minutes, when `X-Forwarded-For` arrives
+from a peer it does not trust.
+
+The names in `TRUSTED_PROXY_HOST` are looked up at start and every 5 seconds
+after. A name that stops resolving keeps its last addresses, and is logged once.
+Set `TRUSTED_PROXY_HOST=` (empty) in `.env` to trust no proxy by name.
+
+### Upgrading: allowlists now see the real client
+
+Releases up to 1.8.0 did not trust the bundled gateway by themselves, so behind
+it every client had the gateway's address. Now the real client address is
+checked. An allowlist that holds only the gateway's or Docker's range then
+refuses everybody.
+
+**Before upgrading**, add the ranges your clients really connect from to:
+
+- the global IP allowlist
+- each administrator's CIDRs
+- each API key's CIDRs, and the ingestion source CIDRs
+
+Keep the old ranges until the upgrade works, then remove them.
+
+If you are locked out:
+
+1. Set `TRUSTED_PROXY_HOST=` (present, but empty) in `.env` and run
+   `docker compose up -d suite-admin` with the `-f` files of your layout. Clients
+   have the gateway's address again, which the old allowlists accept. This works
+   unless the gateway is also in the trusted proxy CIDRs.
+2. Sign in and add the real client ranges to the lists above.
+3. Remove the `TRUSTED_PROXY_HOST=` line and run the same command again.
+
+When you publish Robin Admin through another proxy in front of the bundled
+gateway, the gateway reports that proxy as the client unless its Caddyfile
+trusts it (`trusted_proxies`). Docker Desktop's port publishing can also replace
+the client's address before the gateway sees it.
+
+Global, trusted-proxy, and ingestion CIDR lists reject invalid entries when saved.
 
 Administrator CIDRs are additive only: if both a global allowlist and per-admin CIDRs are configured, the request IP must satisfy both.
 
 Browser-session idle timeout accepts 5-1440 minutes. Absolute lifetime accepts
 5-10080 minutes and must be at least the idle timeout. CSRF protection applies
 to cookie-authenticated unsafe methods; API-key requests are exempt.
+
+## Changing your own login email
+
+`PUT /api/profile` needs `currentPassword` when it changes the email address,
+since password recovery goes to that address. The old address is sent a notice.
+
+A new password or login email, or disabling the account, also ends every unused
+password recovery link of the account.
 
 ## First admin setup
 

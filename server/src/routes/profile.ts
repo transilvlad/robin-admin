@@ -4,9 +4,11 @@
 
 import { Router, Request, Response } from 'express';
 import { getAdminById, getAdminByIdWithPassword, invalidateAdminSessions, updateAdmin } from '../db/queries/admins.js';
-import { hashAdminPassword, verifyAdminPassword } from '../services/password.js';
+import { hashAdminPassword, validatePasswordStrength, verifyAdminPassword } from '../services/password.js';
 import { requireAuth } from '../middleware/auth.js';
-import { logAudit, AuditActions } from '../middleware/audit.js';
+import { transactionAudit, AuditActions } from '../middleware/audit.js';
+import { getTrustedClientIp } from '../middleware/security.js';
+import { enqueueLoginEmailChangedNotice } from '../services/email/messages.js';
 import { logger } from '../logger.js';
 import type { Admin } from '../types/index.js';
 
@@ -100,7 +102,7 @@ router.put('/', async (req: Request, res: Response) => {
       return;
     }
 
-    const oldAdmin = await getAdminById(adminId);
+    const oldAdmin = await getAdminByIdWithPassword(adminId);
     if (!oldAdmin) {
       res.status(404).json({
         success: false,
@@ -109,7 +111,33 @@ router.put('/', async (req: Request, res: Response) => {
       return;
     }
 
-    const admin = await updateAdmin(adminId, { name, email });
+    // The email is where recovery links go: whoever changes it owns the account.
+    const emailChanged = email !== oldAdmin.email;
+    if (emailChanged) {
+      const currentPassword = req.body?.currentPassword;
+      if (typeof currentPassword !== 'string' || !currentPassword) {
+        res.status(400).json({
+          success: false,
+          error: 'Current password is required to change the email',
+        });
+        return;
+      }
+      if (!await verifyAdminPassword(currentPassword, oldAdmin.passwordHash)) {
+        res.status(400).json({
+          success: false,
+          error: 'Current password is incorrect',
+        });
+        return;
+      }
+    }
+
+    const audit = await transactionAudit(req);
+    const admin = await updateAdmin(adminId, { name, email }, (client, updated) => audit(client, AuditActions.ADMIN_UPDATE, {
+      entityType: 'admin',
+      entityId: String(adminId),
+      oldValues: { name: oldAdmin.name, email: oldAdmin.email },
+      newValues: { name: updated.name, email: updated.email },
+    }));
     if (!admin) {
       res.status(404).json({
         success: false,
@@ -127,12 +155,15 @@ router.put('/', async (req: Request, res: Response) => {
       allowedCidrs: admin.allowedCidrs,
     };
 
-    await logAudit(req, AuditActions.ADMIN_UPDATE, {
-      entityType: 'admin',
-      entityId: String(adminId),
-      oldValues: { name: oldAdmin.name, email: oldAdmin.email },
-      newValues: { name: admin.name, email: admin.email },
-    });
+    if (emailChanged) {
+      try {
+        await enqueueLoginEmailChangedNotice({
+          oldEmail: oldAdmin.email, newEmail: admin.email, ipAddress: await getTrustedClientIp(req),
+        });
+      } catch (error) {
+        logger.error('Failed to notify the previous login email', { adminId, error: (error as Error).message });
+      }
+    }
 
     res.json({
       success: true,
@@ -182,10 +213,12 @@ router.put('/password', async (req: Request, res: Response) => {
       return;
     }
     
-    if (newPassword.length < 8) {
+    const passwordValidation = validatePasswordStrength(String(newPassword));
+    if (!passwordValidation.valid) {
       res.status(400).json({
         success: false,
-        error: 'New password must be at least 8 characters',
+        error: passwordValidation.errors.join('; '),
+        details: passwordValidation.errors,
       });
       return;
     }
@@ -210,17 +243,17 @@ router.put('/password', async (req: Request, res: Response) => {
     }
     
     // Hash new password and update
-    const newPasswordHash = await hashAdminPassword(newPassword);
-    await updateAdmin(adminId, { passwordHash: newPasswordHash });
-
-    // A stolen session shouldn't survive its victim changing their password.
-    // Keep the current session alive so this request's own login isn't cut off.
-    await invalidateAdminSessions(adminId, req.sessionID);
-
-    await logAudit(req, AuditActions.ADMIN_UPDATE, {
-      entityType: 'admin',
-      entityId: String(adminId),
-      newValues: { passwordChanged: true },
+    const newPasswordHash = await hashAdminPassword(String(newPassword));
+    const audit = await transactionAudit(req);
+    await updateAdmin(adminId, { passwordHash: newPasswordHash }, async (client) => {
+      // A stolen session shouldn't survive its victim changing their password.
+      // Keep the current session alive so this request's own login isn't cut off.
+      await invalidateAdminSessions(adminId, req.sessionID, client);
+      await audit(client, AuditActions.ADMIN_UPDATE, {
+        entityType: 'admin',
+        entityId: String(adminId),
+        newValues: { passwordChanged: true },
+      });
     });
     
     logger.info('Password changed', { adminId });

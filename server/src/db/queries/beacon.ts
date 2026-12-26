@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { getClient, query } from '../connection.js';
+import type { PoolClient } from 'pg';
+import { query } from '../connection.js';
+import { inTransaction, type WithinChange } from '../transaction.js';
 import { ipMatchesCidrs, parseList } from '../../middleware/security.js';
 
 export class BeaconError extends Error {
@@ -44,17 +46,20 @@ export async function createBeaconAuthorization(input: {
   challenge: string;
   redirectUri: string;
   device: BeaconMetadata;
-}): Promise<string> {
+}, within?: (client: PoolClient) => Promise<void>): Promise<string> {
   const code = secret();
-  const result = await query(`
-    INSERT INTO beacon_authorizations
-      (code_hash, admin_id, admin_uid, code_challenge, redirect_uri, device_name, platform, arch, app_version, expires_at)
-    SELECT $1, id, uid, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP + interval '5 minutes'
-    FROM admins WHERE id = $2 AND uid = $3 AND NOT disabled
-    RETURNING code_hash`,
-  [hash(code), input.adminId, input.adminUid, input.challenge, input.redirectUri,
-    input.device.name, input.device.platform, input.device.arch, input.device.appVersion]);
-  if (!result.rowCount) throw new BeaconError(401, 'Account is no longer active');
+  await inTransaction(async client => {
+    const result = await client.query(`
+      INSERT INTO beacon_authorizations
+        (code_hash, admin_id, admin_uid, code_challenge, redirect_uri, device_name, platform, arch, app_version, expires_at)
+      SELECT $1, id, uid, $4, $5, $6, $7, $8, $9, CURRENT_TIMESTAMP + interval '5 minutes'
+      FROM admins WHERE id = $2 AND uid = $3 AND NOT disabled
+      RETURNING code_hash`,
+    [hash(code), input.adminId, input.adminUid, input.challenge, input.redirectUri,
+      input.device.name, input.device.platform, input.device.arch, input.device.appVersion]);
+    if (!result.rowCount) throw new BeaconError(401, 'Account is no longer active');
+    await within?.(client);
+  });
   return code;
 }
 
@@ -62,10 +67,8 @@ export async function exchangeBeaconAuthorization(input: {
   code: string;
   verifier: string;
   redirectUri: string;
-}): Promise<{ token: string; deviceId: string; adminId: number }> {
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
+}, within?: WithinChange<{ deviceId: string; adminId: number }>): Promise<{ token: string; deviceId: string; adminId: number }> {
+  return inTransaction(async (client) => {
     const codeHash = hash(input.code);
     const initial = await client.query<{ admin_id: number; admin_uid: string }>(
       'SELECT admin_id, admin_uid FROM beacon_authorizations WHERE code_hash = $1', [codeHash],
@@ -97,14 +100,9 @@ export async function exchangeBeaconAuthorization(input: {
       INSERT INTO beacon_devices (id, admin_id, admin_uid, name, platform, arch, app_version, token_hash)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [deviceId, adminId, adminUid, device.device_name, device.platform, device.arch, device.app_version, hash(token)]);
-    await client.query('COMMIT');
+    await within?.(client, { deviceId, adminId });
     return { token, deviceId, adminId };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 const deviceColumns = `d.id::text, d.admin_id AS "adminId", d.admin_uid::text AS "adminUid",
@@ -139,6 +137,7 @@ export async function listBeaconDevices(adminId?: number, deviceId?: string): Pr
   return result.rows;
 }
 
+/** onChange runs in the transaction of a new address, which is undone when it throws. */
 export async function registerBeaconAddress(input: {
   device: BeaconDevice;
   ip: string;
@@ -147,10 +146,8 @@ export async function registerBeaconAddress(input: {
   leaseMinutes: number;
   appVersion?: string;
   capabilities?: string[];
-}): Promise<{ address: BeaconAddress; changed: boolean }> {
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
+}, onChange?: WithinChange<BeaconAddress>): Promise<{ address: BeaconAddress; changed: boolean }> {
+  return inTransaction(async (client) => {
     const admin = await client.query<{ allowed_cidrs: string | null }>(`
       SELECT allowed_cidrs FROM admins
       WHERE id = $1 AND uid = $2 AND NOT disabled FOR UPDATE`,
@@ -194,20 +191,13 @@ export async function registerBeaconAddress(input: {
       UPDATE beacon_devices SET last_seen_at = CURRENT_TIMESTAMP, app_version = COALESCE($2, app_version),
         capabilities = COALESCE($3, capabilities)
       WHERE id = $1`, [input.device.id, input.appVersion ?? null, input.capabilities ?? null]);
-    await client.query('COMMIT');
+    if (changed) await onChange?.(client, result.rows[0]);
     return { address: result.rows[0], changed };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export async function revokeBeaconDevice(deviceId: string, ownerId?: number): Promise<boolean> {
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
+  return inTransaction(async (client) => {
     const result = await client.query(`
       UPDATE beacon_devices SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP)
       WHERE id = $1 AND ($2::integer IS NULL OR admin_id = $2) RETURNING id`, [deviceId, ownerId ?? null]);
@@ -216,12 +206,6 @@ export async function revokeBeaconDevice(deviceId: string, ownerId?: number): Pr
         UPDATE host_security_known_addresses SET expires_at = LEAST(expires_at, CURRENT_TIMESTAMP), is_current = false
         WHERE source = 'beacon' AND beacon_device_id = $1 AND is_current`, [deviceId]);
     }
-    await client.query('COMMIT');
     return Boolean(result.rowCount);
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }

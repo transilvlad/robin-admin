@@ -4,9 +4,10 @@
 
 import { Router, Request, Response } from 'express';
 import { getSetupSessionId, clearSetupSessionId, needsSetup } from '../db/schema.js';
-import { createAdmin } from '../db/queries/admins.js';
+import { createFirstAdmin } from '../db/queries/admins.js';
 import { setConfigValue, SETUP_GUIDE_PENDING_KEY } from '../db/queries/config.js';
 import { hashAdminPassword, validatePasswordStrength } from '../services/password.js';
+import { transactionAudit, AuditActions } from '../middleware/audit.js';
 import { logger } from '../logger.js';
 
 const router = Router();
@@ -100,7 +101,19 @@ router.post('/', async (req: Request, res: Response) => {
 
     // Hash password and create admin
     const passwordHash = await hashAdminPassword(password);
-    const admin = await createAdmin(name, email, passwordHash, 'admin');
+    const audit = await transactionAudit(req);
+    const admin = await createFirstAdmin(name, email, passwordHash, (client, created) => audit(client, AuditActions.ADMIN_CREATE, {
+      entityType: 'admin',
+      entityId: created.id.toString(),
+      newValues: { name: created.name, email: created.email, role: created.role, firstSetup: true },
+    }, created.id));
+    if (!admin) {
+      res.status(400).json({
+        success: false,
+        error: 'Setup has already been completed',
+      });
+      return;
+    }
 
     // Clear setup ID (no longer needed)
     await clearSetupSessionId();

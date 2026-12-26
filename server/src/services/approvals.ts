@@ -20,8 +20,8 @@ const openPolls = new Set<LongPoll>();
 
 export async function requestApproval(input: {
   key: ApprovalKey | null; purpose: ApprovalPurpose; appName: string; user: string; ip: string; context: string;
-}) {
-  const request = await createApprovalRequest(input);
+}, onApproved?: Parameters<typeof createApprovalRequest>[1]) {
+  const request = await createApprovalRequest(input, onApproved);
   if (request.status === 'pending') wakeBeaconEventPolls();
   return request;
 }
@@ -46,8 +46,9 @@ export async function answerApproval(
   id: string,
   device: { id: string; adminId: number; adminName: string; adminEmail: string },
   decision: ApprovalDecision,
+  onApproved?: Parameters<typeof decideApproval>[3],
 ): Promise<ApprovalStatus> {
-  const decided = await decideApproval(id, device, decision);
+  const decided = await decideApproval(id, device, decision, onApproved);
   for (const poll of openPolls) poll.wake();
   // The user's other devices close their prompt.
   wakeBeaconEventPolls();

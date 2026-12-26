@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto';
 import type pg from 'pg';
-import { getClient, query } from '../connection.js';
+import { query } from '../connection.js';
+import { inTransaction } from '../transaction.js';
 
 export const APPROVAL_TTL_SECONDS = 120;
 const MAX_PENDING = 3;
@@ -58,21 +59,10 @@ async function expireDue(client: pg.PoolClient): Promise<void> {
     WHERE status = 'pending' AND expires_at <= CURRENT_TIMESTAMP`);
 }
 
-async function transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await getClient();
-  try {
-    await client.query('BEGIN');
-    const result = await work(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
+/**
+ * Asks a user to approve a sign-in. A known address may approve it at once: onApproved then runs in
+ * the same transaction, and nothing is stored when it throws.
+ */
 export async function createApprovalRequest(input: {
   key: ApprovalKey | null;
   purpose: ApprovalPurpose;
@@ -80,15 +70,16 @@ export async function createApprovalRequest(input: {
   user: string;
   ip: string;
   context: string;
-}): Promise<{ id: string; adminId: number; status: ApprovalStatus; number: number; expiresAt: Date }> {
-  return transaction(async client => {
+}, onApproved?: (client: pg.PoolClient, request: { id: string; adminId: number }) => Promise<void>,
+): Promise<{ id: string; adminId: number; status: ApprovalStatus; number: number; expiresAt: Date }> {
+  return inTransaction(async client => {
     const admin = await client.query<{ id: number; uid: string }>(`
       SELECT a.id, a.uid::text FROM admins a
       WHERE NOT a.disabled AND (lower(a.email) = lower($1) OR a.uid::text = lower($1))
         AND EXISTS (SELECT 1 FROM beacon_devices d WHERE d.admin_id = a.id AND d.admin_uid = a.uid
           AND d.revoked_at IS NULL AND 'approvals' = ANY(d.capabilities)
           AND d.last_seen_at > CURRENT_TIMESTAMP - make_interval(mins => $2))
-      FOR UPDATE OF a`, [input.user, DEVICE_SEEN_MINUTES]);
+      FOR NO KEY UPDATE OF a`, [input.user, DEVICE_SEEN_MINUTES]);
     const target = admin.rows[0];
     if (!target || (input.key?.users.length && !input.key.users.includes(target.uid))) {
       throw new ApprovalError(422, APPROVAL_UNAVAILABLE);
@@ -126,6 +117,7 @@ export async function createApprovalRequest(input: {
       RETURNING id::text, status, expires_at`,
     [input.key?.id ?? null, input.appName, target.id, input.ip, input.context, number,
       known ? 'approved' : 'pending', APPROVAL_TTL_SECONDS, known, input.purpose]);
+    if (known) await onApproved?.(client, { id: row.rows[0].id, adminId: target.id });
     return { id: row.rows[0].id, adminId: target.id, status: row.rows[0].status, number, expiresAt: row.rows[0].expires_at };
   });
 }
@@ -150,11 +142,17 @@ export async function listPendingApprovals(adminId: number): Promise<ApprovalPro
   return result.rows;
 }
 
-/** Records the first decision from any of the user's devices; a wrong number counts as a denial. */
-export async function decideApproval(id: string, device: { id: string; adminId: number }, decision: ApprovalDecision): Promise<{
+/**
+ * Records the first decision from any of the user's devices; a wrong number counts as a denial.
+ * onApproved runs in the transaction of an approval, which is undone when it throws.
+ */
+export async function decideApproval(
+  id: string, device: { id: string; adminId: number }, decision: ApprovalDecision,
+  onApproved?: (client: pg.PoolClient) => Promise<void>,
+): Promise<{
   status: ApprovalStatus; apiKeyId: number | null; appName: string; ip: string; context: string;
 }> {
-  return transaction(async client => {
+  return inTransaction(async client => {
     await expireDue(client);
     const found = await client.query<{ status: ApprovalStatus; number: number; api_key_id: number | null; app_name: string; ip: string; context: string }>(`
       SELECT status, number, api_key_id, app_name, host(ip) AS ip, context FROM approval_requests
@@ -166,15 +164,17 @@ export async function decideApproval(id: string, device: { id: string; adminId: 
       : decision.decision === 'approve' && decision.number === row.number ? 'approved' : 'denied';
     await client.query(`UPDATE approval_requests SET status = $2, decided_device_id = $3, decided_at = CURRENT_TIMESTAMP
       WHERE id = $1`, [id, status, device.id]);
+    if (status === 'approved') await onApproved?.(client);
     return { status, apiKeyId: row.api_key_id, appName: row.app_name, ip: row.ip, context: row.context };
   });
 }
 
 /** Uses an approved Robin Admin request once; false if it isn't approved or was already used. */
 export async function consumeApproval(
-  id: string, adminId: number, purpose: Exclude<ApprovalPurpose, 'app'>, context?: string,
+  id: string, adminId: number, purpose: Exclude<ApprovalPurpose, 'app'>, context?: string, client?: pg.PoolClient,
 ): Promise<boolean> {
-  const result = await query(`UPDATE approval_requests SET consumed_at = CURRENT_TIMESTAMP
+  const run: typeof query = client ? client.query.bind(client) : query;
+  const result = await run(`UPDATE approval_requests SET consumed_at = CURRENT_TIMESTAMP
     WHERE id = $1 AND admin_id = $2 AND purpose = $3 AND status = 'approved' AND consumed_at IS NULL
       AND decided_at > CURRENT_TIMESTAMP - make_interval(secs => $4) AND ($5::text IS NULL OR context = $5)`,
   [id, adminId, purpose, APPROVAL_TTL_SECONDS, context ?? null]);
@@ -206,12 +206,19 @@ export async function approvalBypassActive(adminId: number): Promise<boolean> {
 }
 
 /** Lets the user sign in and enroll one Beacon device without approval for an hour. */
-export async function grantApprovalBypass(adminId: number): Promise<Date | null> {
-  const result = await query<{ until: Date }>(`UPDATE admins SET approval_bypass_until = CURRENT_TIMESTAMP + interval '1 hour'
-    WHERE id = $1 RETURNING approval_bypass_until AS until`, [adminId]);
-  return result.rows[0]?.until ?? null;
+export async function grantApprovalBypass(
+  adminId: number, within?: (client: pg.PoolClient, until: Date) => Promise<void>,
+): Promise<Date | null> {
+  return inTransaction(async client => {
+    const result = await client.query<{ until: Date }>(`UPDATE admins SET approval_bypass_until = CURRENT_TIMESTAMP + interval '1 hour'
+      WHERE id = $1 RETURNING approval_bypass_until AS until`, [adminId]);
+    const until = result.rows[0]?.until ?? null;
+    if (until) await within?.(client, until);
+    return until;
+  });
 }
 
-export async function endApprovalBypass(adminId: number): Promise<void> {
-  await query('UPDATE admins SET approval_bypass_until = NULL WHERE id = $1', [adminId]);
+export async function endApprovalBypass(adminId: number, client?: pg.PoolClient): Promise<void> {
+  const run: typeof query = client ? client.query.bind(client) : query;
+  await run('UPDATE admins SET approval_bypass_until = NULL WHERE id = $1', [adminId]);
 }

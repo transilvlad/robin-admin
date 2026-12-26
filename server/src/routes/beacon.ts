@@ -9,8 +9,8 @@ import {
 } from '../db/queries/beacon.js';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
-import { AuditActions, logAudit } from '../middleware/audit.js';
-import { getTrustedClientIp, ipMatchesCidrs, parseList } from '../middleware/security.js';
+import { AuditActions, logAudit, transactionAudit } from '../middleware/audit.js';
+import { getClientRateKey, getTrustedClientIp, ipMatchesCidrs, isTrustedProxy, parseList } from '../middleware/security.js';
 import { MAX_EVENT_WAIT_SECONDS, pollBeaconEvents } from '../services/beacon-events.js';
 import {
   APPROVAL_NUMBER_MAX, APPROVAL_NUMBER_MIN, ApprovalError, consumeApproval, endApprovalBypass, type ApprovalDecision,
@@ -108,7 +108,7 @@ export function beaconObservedIp(value: string): { ip: string; family: 4 | 6 } {
 
 const enrollmentLimiter = rateLimit({
   windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false,
-  keyGenerator: async req => getTrustedClientIp(req),
+  keyGenerator: async req => getClientRateKey(req),
   handler: (_req, res) => res.status(429).json({ success: false, error: 'Too many Beacon authorization attempts' }),
 });
 const heartbeatLimiter = rateLimit({
@@ -176,11 +176,9 @@ beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(state)) return fail(400, 'Invalid authorization state');
   const device = metadata(input);
   // While sign-in approval is on, a new device is approved on an existing one (see startEnrollmentApproval).
-  if (input.approvalId !== undefined) {
-    if (typeof input.approvalId !== 'string' || !isUuid(input.approvalId)
-      || !await consumeApproval(input.approvalId, user.id, 'enroll', enrollmentContext(device.name))) {
-      return fail(403, 'The new device was not approved');
-    }
+  const { approvalId } = input;
+  if (approvalId !== undefined) {
+    if (typeof approvalId !== 'string' || !isUuid(approvalId)) return fail(403, 'The new device was not approved');
   } else {
     let start;
     try {
@@ -195,10 +193,16 @@ beaconRoutes.post('/authorize', enrollmentLimiter, route(async (req, res) => {
       return;
     }
   }
-  await endApprovalBypass(user.id);
-  const code = await createBeaconAuthorization({ adminId: user.id, adminUid: user.uid, challenge, redirectUri, device });
-  await logAudit(req, AuditActions.BEACON_AUTHORIZE, {
-    entityType: 'beacon_device', newValues: { name: device.name, platform: device.platform, arch: device.arch },
+  const audit = await transactionAudit(req);
+  // An approval or allowance is used up together with the code it gives, or not at all.
+  const code = await createBeaconAuthorization({ adminId: user.id, adminUid: user.uid, challenge, redirectUri, device }, async client => {
+    if (approvalId !== undefined && !await consumeApproval(approvalId, user.id, 'enroll', enrollmentContext(device.name), client)) {
+      return fail(403, 'The new device was not approved');
+    }
+    await endApprovalBypass(user.id, client);
+    await audit(client, AuditActions.BEACON_AUTHORIZE, {
+      entityType: 'beacon_device', newValues: { name: device.name, platform: device.platform, arch: device.arch },
+    });
   });
   const callback = new URL(redirectUri);
   callback.searchParams.set('code', code);
@@ -231,10 +235,9 @@ beaconRoutes.post('/token', enrollmentLimiter, route(async (req, res) => {
   if (!/^[A-Za-z0-9_-]{43}$/.test(code) || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) {
     return fail(400, 'Invalid authorization code or PKCE verifier');
   }
-  const result = await exchangeBeaconAuthorization({ code, verifier, redirectUri });
-  await logAudit(req, AuditActions.BEACON_ENROLL, {
-    entityType: 'beacon_device', entityId: result.deviceId,
-  }, result.adminId);
+  const audit = await transactionAudit(req);
+  const result = await exchangeBeaconAuthorization({ code, verifier, redirectUri }, (client, { deviceId, adminId }) =>
+    audit(client, AuditActions.BEACON_ENROLL, { entityType: 'beacon_device', entityId: deviceId }, adminId));
   res.setHeader('Cache-Control', 'no-store');
   res.json({ success: true, data: { token: result.token, deviceId: result.deviceId } });
 }));
@@ -247,20 +250,18 @@ beaconRoutes.post('/heartbeat', requireDevice(), heartbeatLimiter, route(async (
   if (appVersion !== undefined && !/^[A-Za-z0-9.+_-]+$/.test(appVersion)) return fail(400, 'Invalid app version');
   const declared = capabilities(input.capabilities);
   const ip = await getTrustedClientIp(req);
-  const proxies = parseList(settings.trustedProxyCidrs);
-  if (proxies.length && ipMatchesCidrs(ip, proxies)) {
+  if (await isTrustedProxy(ip)) {
     return fail(400, 'Client IP resolves to a trusted proxy; check the proxy configuration');
   }
   const observed = beaconObservedIp(ip);
+  const audit = await transactionAudit(req);
+  // A new address may skip sign-in approval and pass SSH access lists.
   const result = await registerBeaconAddress({
     device, ip: observed.ip, family: observed.family, prefix: observed.family === 4 ? 32 : settings.beaconIpv6Prefix,
     leaseMinutes: settings.beaconLeaseMinutes, appVersion, capabilities: declared,
-  });
-  if (result.changed) {
-    await logAudit(req, AuditActions.BEACON_ADDRESS_CHANGE, {
-      entityType: 'beacon_device', entityId: device.id, newValues: { network: result.address.network },
-    }, device.adminId);
-  }
+  }, (client, address) => audit(client, AuditActions.BEACON_ADDRESS_CHANGE, {
+    entityType: 'beacon_device', entityId: device.id, newValues: { network: address.network },
+  }, device.adminId));
   res.json({
     success: true,
     data: {
@@ -297,16 +298,20 @@ beaconRoutes.post('/approvals/:id', requireDevice(), approvalLimiter, route(asyn
   const id = String(req.params.id);
   if (!isUuid(id)) return fail(404, 'Approval request not found');
   const decision = approvalDecision(bodyRecord(req.body));
+  const entry = (status: string) => ({
+    entityType: 'approval_request', entityId: id, newValues: { status, deviceId: device.id },
+  });
+  // Only an approval needs its audit entry; a refusal counts without one.
+  const audit = decision.decision === 'approve' ? await transactionAudit(req) : undefined;
   let status;
   try {
-    status = await answerApproval(id, device, decision);
+    status = await answerApproval(id, device, decision, audit
+      && (client => audit(client, AuditActions.APPROVAL_DECIDE, entry('approved'), device.adminId)));
   } catch (error) {
     if (error instanceof ApprovalError) return fail(error.status, error.message);
     throw error;
   }
-  await logAudit(req, AuditActions.APPROVAL_DECIDE, {
-    entityType: 'approval_request', entityId: id, newValues: { status, deviceId: device.id },
-  }, device.adminId);
+  if (status !== 'approved') await logAudit(req, AuditActions.APPROVAL_DECIDE, entry(status), device.adminId);
   res.json({ success: true, data: { status } });
 }));
 

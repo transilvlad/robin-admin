@@ -39,6 +39,18 @@ export async function enqueuePasswordRecoveryEmail(input: {
   });
 }
 
+/** Tells the address an account had before that it no longer signs in there. */
+export async function enqueueLoginEmailChangedNotice(input: { oldEmail: string; newEmail: string; ipAddress: string }): Promise<void> {
+  await enqueueEmailDelivery({
+    purpose: 'login_email_changed',
+    senderProfileKey: 'system',
+    recipientEmail: input.oldEmail,
+    recipientKind: 'admin',
+    subject: 'Your Robin Admin sign-in email was changed',
+    textBody: `The sign-in email of your Robin Admin account was changed from ${input.oldEmail} to ${input.newEmail}, from the IP address ${input.ipAddress}.\n\nIf you did not do this, ask another administrator to disable the account.`,
+  });
+}
+
 export async function enqueueMonitoringIssueAdminEmail(input: {
   email: string;
   issue: MonitoringIssue;

@@ -8,10 +8,11 @@
 
 import { createHash } from 'node:crypto';
 import ipaddr from 'ipaddr.js';
+import type { PoolClient } from 'pg';
 import { query } from '../db/connection.js';
+import { inTransaction } from '../db/transaction.js';
 import { normalizeIpNetwork } from '../middleware/security.js';
 import { parseAgentLabels, AgentLabelError } from './agent-labels.js';
-import { hostSecurityTransaction as transaction } from './host-security.js';
 
 export class SshAccessError extends Error {
   constructor(public status: number, message: string) {
@@ -211,8 +212,9 @@ export async function listSshAccessGrants(filter: { agentId?: string; adminId?: 
   return rows.map(mapGrant);
 }
 
-async function grantById(id: string): Promise<SshAccessGrant | null> {
-  const { rows } = await query<SshAccessGrant & { createdAt: Date; expiresAt: Date | null }>(
+async function grantById(id: string, client?: PoolClient): Promise<SshAccessGrant | null> {
+  const run: typeof query = client ? client.query.bind(client) : query;
+  const { rows } = await run<SshAccessGrant & { createdAt: Date; expiresAt: Date | null }>(
     `SELECT ${GRANT_COLUMNS} FROM ssh_access_grants g ${GRANT_JOINS} WHERE g.id = $1`, [id]);
   return rows[0] ? mapGrant(rows[0]) : null;
 }
@@ -220,9 +222,12 @@ async function grantById(id: string): Promise<SshAccessGrant | null> {
 // Grants expired over 30 days ago are pruned on write; the audit log keeps their history.
 const PRUNE_EXPIRED = `DELETE FROM ssh_access_grants WHERE expires_at < CURRENT_TIMESTAMP - interval '30 days'`;
 
+/** Runs for each grant in the transaction that gives it, which is undone when it throws. */
+type OnGrant = (client: PoolClient, grant: SshAccessGrant) => Promise<void>;
+
 /** Creates one grant per network (or one user grant) in a single transaction. */
-export async function createSshAccessGrants(input: GrantInput, createdBy: number | null): Promise<SshAccessGrant[]> {
-  const ids = await transaction(async client => {
+export async function createSshAccessGrants(input: GrantInput, createdBy: number | null, onGrant?: OnGrant): Promise<SshAccessGrant[]> {
+  return inTransaction(async client => {
     await client.query(PRUNE_EXPIRED);
     if (input.adminId !== null) {
       const user = await client.query('SELECT 1 FROM admins WHERE id = $1 AND NOT disabled', [input.adminId]);
@@ -235,17 +240,18 @@ export async function createSshAccessGrants(input: GrantInput, createdBy: number
     const subjects: Array<[number | null, string | null]> = input.adminId !== null
       ? [[input.adminId, null]]
       : input.networks.map(network => [null, network]);
-    const created: string[] = [];
+    const created: SshAccessGrant[] = [];
     for (const [adminId, network] of subjects) {
       const { rows } = await client.query<{ id: string }>(`
         INSERT INTO ssh_access_grants (admin_id, network, agent_id, host_labels, reason, created_by, expires_at)
         VALUES ($1, $2::cidr, $3, $4::jsonb, $5, $6, $7) RETURNING id::text`,
       [adminId, network, input.agentId, JSON.stringify(input.hostLabels), input.reason, createdBy, input.expiresAt]);
-      created.push(rows[0].id);
+      const grant = (await grantById(rows[0].id, client))!;
+      await onGrant?.(client, grant);
+      created.push(grant);
     }
     return created;
   });
-  return (await Promise.all(ids.map(grantById))).filter((grant): grant is SshAccessGrant => grant !== null);
 }
 
 /** Deletes a grant; with ownerAdminId, only that user's own "my address" grant. */
@@ -269,30 +275,34 @@ async function hasUserGrant(adminId: number): Promise<boolean> {
  * Admits the user's current address on the hosts their own user grants cover.
  * Re-admitting the same address extends the existing grant.
  */
-export async function admitOwnAddress(adminId: number, ip: string, minutes: number): Promise<SshAccessGrant> {
+export async function admitOwnAddress(adminId: number, ip: string, minutes: number, onGrant?: OnGrant): Promise<SshAccessGrant> {
   if (!Number.isSafeInteger(minutes) || minutes < 5 || minutes > MAX_SELF_GRANT_MINUTES) {
     fail(`Choose between 5 and ${MAX_SELF_GRANT_MINUTES} minutes`);
   }
   if (!await hasUserGrant(adminId)) fail('You have no SSH access to extend to this address', 403);
   const network = normalizeIpNetwork(ip) ?? fail('Could not determine your address');
   const expiresAt = new Date(Date.now() + minutes * 60_000);
-  const id = await transaction(async client => {
+  return inTransaction(async client => {
+    const granted = async (id: string) => {
+      const grant = (await grantById(id, client))!;
+      await onGrant?.(client, grant);
+      return grant;
+    };
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`ssh-access-self:${adminId}`]);
     await client.query(PRUNE_EXPIRED);
     const existing = await client.query<{ id: string }>(`
       UPDATE ssh_access_grants SET expires_at = $3
       WHERE owner_admin_id = $1 AND network = $2::cidr AND expires_at > CURRENT_TIMESTAMP RETURNING id::text`,
     [adminId, network, expiresAt]);
-    if (existing.rows[0]) return existing.rows[0].id;
+    if (existing.rows[0]) return granted(existing.rows[0].id);
     const count = await client.query<{ n: number }>(`
       SELECT count(*)::int AS n FROM ssh_access_grants WHERE owner_admin_id = $1 AND expires_at > CURRENT_TIMESTAMP`, [adminId]);
     if (count.rows[0].n >= MAX_SELF_GRANTS) fail('Remove one of your admitted addresses first', 409);
     const { rows } = await client.query<{ id: string }>(`
       INSERT INTO ssh_access_grants (network, owner_admin_id, reason, created_by, expires_at)
       VALUES ($1::cidr, $2, 'My current address', $2, $3) RETURNING id::text`, [network, adminId, expiresAt]);
-    return rows[0].id;
+    return granted(rows[0].id);
   });
-  return (await grantById(id))!;
 }
 
 /** Every network the gate on this host admits now, and why. */

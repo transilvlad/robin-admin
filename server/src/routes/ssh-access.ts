@@ -1,7 +1,8 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import type { PoolClient } from 'pg';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
-import { AuditActions, logAudit } from '../middleware/audit.js';
+import { AuditActions, logAudit, transactionAudit } from '../middleware/audit.js';
 import { getTrustedClientIp } from '../middleware/security.js';
 import { getFleetAgentById } from '../db/queries/fleet-agents.js';
 import {
@@ -34,6 +35,13 @@ function auditValues(grant: SshAccessGrant) {
   };
 }
 
+async function auditGrant(req: Request) {
+  const audit = await transactionAudit(req);
+  return (client: PoolClient, grant: SshAccessGrant) => audit(client, AuditActions.SSH_ACCESS_GRANT, {
+    entityType: 'ssh_access_grant', entityId: grant.id, newValues: auditValues(grant),
+  });
+}
+
 function sessionAdminId(req: Request): number {
   if (req.apiKey || !req.session?.admin) throw new SshAccessError(401, 'Browser sign-in required');
   return req.session.admin.id;
@@ -48,11 +56,7 @@ sshAccessRoutes.get('/grants', handle(async req => listSshAccessGrants({
 
 sshAccessRoutes.post('/grants', handle(async req => {
   const createdBy = req.session?.admin?.id ?? req.apiKey?.createdBy ?? null;
-  const grants = await createSshAccessGrants(parseGrantInput(req.body), createdBy);
-  for (const grant of grants) {
-    await logAudit(req, AuditActions.SSH_ACCESS_GRANT, { entityType: 'ssh_access_grant', entityId: grant.id, newValues: auditValues(grant) });
-  }
-  return grants;
+  return createSshAccessGrants(parseGrantInput(req.body), createdBy, await auditGrant(req));
 }, 201));
 
 sshAccessRoutes.delete('/grants/:id', handle(async req => {
@@ -89,9 +93,7 @@ sshAccessProfileRoutes.post('/own-addresses', handle(async req => {
   const adminId = sessionAdminId(req);
   const { ip } = beaconObservedIp(await getTrustedClientIp(req));
   const minutes = req.body?.minutes === undefined ? DEFAULT_SELF_GRANT_MINUTES : Number(req.body.minutes);
-  const grant = await admitOwnAddress(adminId, ip, minutes);
-  await logAudit(req, AuditActions.SSH_ACCESS_GRANT, { entityType: 'ssh_access_grant', entityId: grant.id, newValues: auditValues(grant) });
-  return grant;
+  return admitOwnAddress(adminId, ip, minutes, await auditGrant(req));
 }, 201));
 
 sshAccessProfileRoutes.delete('/own-addresses/:id', handle(async req => {
