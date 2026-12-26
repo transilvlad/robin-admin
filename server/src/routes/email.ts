@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
+import { logAudit, AuditActions } from '../middleware/audit.js';
 import {
   enqueueEmailDelivery,
   confirmStatusPageSubscriber,
@@ -83,6 +84,15 @@ router.post('/admin/relays', requireAuth, requireAdmin, async (req: Request, res
       robinServiceId: parseOptionalString(req.body.robinServiceId, 'robinServiceId') ?? null,
       postfixServiceId: parseOptionalString(req.body.postfixServiceId, 'postfixServiceId') ?? null,
     });
+    await logAudit(req, AuditActions.EMAIL_RELAY_SAVE, {
+      entityType: 'email_relay',
+      entityId: String(relay.id),
+      newValues: {
+        name: relay.name, relayType: relay.relayType, enabled: relay.enabled, smtpHost: relay.smtpHost, smtpPort: relay.smtpPort,
+        username: relay.username, robinServiceId: relay.robinServiceId, postfixServiceId: relay.postfixServiceId,
+        passwordChanged: req.body.password !== undefined,
+      },
+    });
     res.status(req.body.id ? 200 : 201).json({ success: true, data: relay });
   } catch (error) {
     routeError(res, 'Failed to save email relay', error);
@@ -96,6 +106,10 @@ router.delete('/admin/relays/:id', requireAuth, requireAdmin, async (req: Reques
       res.status(404).json({ success: false, error: 'Email relay not found' });
       return;
     }
+    await logAudit(req, AuditActions.EMAIL_RELAY_DELETE, {
+      entityType: 'email_relay',
+      entityId: routeParam(req, 'id'),
+    });
     res.json({ success: true });
   } catch (error) {
     routeError(res, 'Failed to delete email relay', error);
@@ -113,6 +127,11 @@ router.put('/admin/senders/:profileKey', requireAuth, requireAdmin, async (req: 
       enabled: parseBoolean(req.body.enabled, 'enabled') ?? true,
       relayIds: parseIdArray(req.body.relayIds, 'relayIds'),
     });
+    await logAudit(req, AuditActions.EMAIL_SENDER_UPDATE, {
+      entityType: 'email_sender',
+      entityId: routeParam(req, 'profileKey'),
+      newValues: { fromEmail: profile.fromEmail, replyTo: profile.replyTo, envelopeFrom: profile.envelopeFrom, enabled: profile.enabled },
+    });
     res.json({ success: true, data: profile });
   } catch (error) {
     routeError(res, 'Failed to save sender profile', error);
@@ -128,6 +147,14 @@ router.put('/admin/notification-recipients/:adminId', requireAuth, requireAdmin,
       statusPageReports: parseBoolean(req.body.statusPageReports, 'statusPageReports') ?? false,
       emailDeliveryFailure: parseBoolean(req.body.emailDeliveryFailure, 'emailDeliveryFailure') ?? false,
     });
+    await logAudit(req, AuditActions.EMAIL_RECIPIENT_UPDATE, {
+      entityType: 'admin',
+      entityId: routeParam(req, 'adminId'),
+      newValues: {
+        monitoringIssueOpened: subscription.monitoringIssueOpened, monitoringIssueRecovered: subscription.monitoringIssueRecovered,
+        statusPageReports: subscription.statusPageReports, emailDeliveryFailure: subscription.emailDeliveryFailure,
+      },
+    });
     res.json({ success: true, data: subscription });
   } catch (error) {
     routeError(res, 'Failed to save admin subscription', error);
@@ -141,6 +168,10 @@ router.delete('/admin/status-subscribers/:id', requireAuth, requireAdmin, async 
       res.status(404).json({ success: false, error: 'Subscriber not found' });
       return;
     }
+    await logAudit(req, AuditActions.EMAIL_SUBSCRIBER_DELETE, {
+      entityType: 'status_subscriber',
+      entityId: routeParam(req, 'id'),
+    });
     res.json({ success: true });
   } catch (error) {
     routeError(res, 'Failed to delete subscriber', error);

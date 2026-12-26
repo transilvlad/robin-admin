@@ -3,6 +3,8 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import type { PoolClient } from 'pg';
+import { isRetriedError } from '../db/transaction.js';
 import { createAuditEntry } from '../db/queries/audit.js';
 import { getTrustedClientIp } from './security.js';
 import { logger } from '../logger.js';
@@ -34,6 +36,34 @@ export function redactAuditValues(value: unknown): unknown {
   }));
 }
 
+async function writeEntry(
+  req: Request,
+  ipAddress: string,
+  action: string,
+  context: AuditContext,
+  adminIdOverride?: number,
+  client?: PoolClient
+): Promise<void> {
+  await createAuditEntry(
+    adminIdOverride ?? req.session?.admin?.id ?? req.apiKey?.createdBy ?? null,
+    action,
+    context.entityType,
+    context.entityId ?? null,
+    context.oldValues ? redactAuditValues(context.oldValues) as Record<string, unknown> : null,
+    context.newValues ? redactAuditValues(context.newValues) as Record<string, unknown> : null,
+    ipAddress,
+    client
+  );
+}
+
+function logFailedWrite(error: unknown, action: string, context: AuditContext): void {
+  logger.error('Failed to create audit log entry', {
+    error: (error as Error).message,
+    action,
+    entityType: context.entityType,
+  });
+}
+
 /**
  * Log an audit entry for the current request.
  */
@@ -44,28 +74,38 @@ export async function logAudit(
   adminIdOverride?: number
 ): Promise<void> {
   try {
-    const adminId = adminIdOverride ?? req.session?.admin?.id ?? req.apiKey?.createdBy ?? null;
     // Uses the same trusted-CIDR IP resolution as rate limiting, IP
     // allowlisting, and ingestion auth so the audit trail can't disagree with
     // those decisions about who a request came from.
-    const ipAddress = await getTrustedClientIp(req);
-
-    await createAuditEntry(
-      adminId,
-      action,
-      context.entityType,
-      context.entityId ?? null,
-      context.oldValues ? redactAuditValues(context.oldValues) as Record<string, unknown> : null,
-      context.newValues ? redactAuditValues(context.newValues) as Record<string, unknown> : null,
-      ipAddress
-    );
+    await writeEntry(req, await getTrustedClientIp(req), action, context, adminIdOverride);
   } catch (error) {
-    logger.error('Failed to create audit log entry', {
-      error: (error as Error).message,
-      action,
-      entityType: context.entityType,
-    });
+    logFailedWrite(error, action, context);
   }
+}
+
+export type TransactionAudit = (
+  client: PoolClient, action: string, context: AuditContext, adminIdOverride?: number
+) => Promise<void>;
+
+/**
+ * For a change that gives or widens access, which is never made without its
+ * audit entry: returns a writer that stores the entry in the transaction of
+ * the change and throws when it can't, so both are saved or neither is. What
+ * removes access uses logAudit, which never stands in its way. Call this
+ * before the transaction starts, as finding the client's address may need a
+ * database connection of its own.
+ */
+export async function transactionAudit(req: Request): Promise<TransactionAudit> {
+  const ipAddress = await getTrustedClientIp(req);
+  return async (client, action, context, adminIdOverride) => {
+    try {
+      await writeEntry(req, ipAddress, action, context, adminIdOverride, client);
+    } catch (error) {
+      // A deadlock is not a failure yet: the whole change is tried again.
+      if (!isRetriedError(error)) logFailedWrite(error, action, context);
+      throw error;
+    }
+  };
 }
 
 /**
@@ -89,6 +129,8 @@ export const AuditActions = {
   APPROVAL_REQUEST: 'approval.request',
   APPROVAL_DECIDE: 'approval.decide',
   APPROVAL_BYPASS: 'approval.bypass',
+  KNOWN_ADDRESS_CREATE: 'known_address.create',
+  KNOWN_ADDRESS_UPDATE: 'known_address.update',
   SSH_ACCESS_GRANT: 'ssh_access.grant',
   SSH_ACCESS_REVOKE: 'ssh_access.revoke',
   IP_JAIL_CREATE: 'ip_jail.create',
@@ -149,6 +191,16 @@ export const AuditActions = {
   // Config actions
   CONFIG_UPDATE: 'config.update',
 
+  // Module actions
+  MODULE_SYNC: 'module.sync',
+  MODULE_LICENSE_ACTIVATE: 'module.license_activate',
+  MODULE_LICENSE_REFRESH: 'module.license_refresh',
+  MODULE_INSTALL: 'module.install',
+  MODULE_UPGRADE: 'module.upgrade',
+  MODULE_START: 'module.start',
+  MODULE_STOP: 'module.stop',
+  MODULE_UNINSTALL: 'module.uninstall',
+
   // Telemetry dashboard actions
   TELEMETRY_DASHBOARD_CREATE: 'telemetry_dashboard.create',
   TELEMETRY_DASHBOARD_UPDATE: 'telemetry_dashboard.update',
@@ -159,6 +211,24 @@ export const AuditActions = {
   
   // Email actions
   EMAIL_SEND: 'email.send',
+  EMAIL_RELAY_SAVE: 'email.relay_save',
+  EMAIL_RELAY_DELETE: 'email.relay_delete',
+  EMAIL_SENDER_UPDATE: 'email.sender_update',
+  EMAIL_RECIPIENT_UPDATE: 'email.recipient_update',
+  EMAIL_SUBSCRIBER_DELETE: 'email.subscriber_delete',
+
+  // Status page actions
+  STATUS_PAGE_SETTINGS_UPDATE: 'status_page.settings_update',
+  STATUS_PAGE_SECTION_SAVE: 'status_page.section_save',
+  STATUS_PAGE_SECTION_DELETE: 'status_page.section_delete',
+  STATUS_PAGE_COMPONENT_SAVE: 'status_page.component_save',
+  STATUS_PAGE_COMPONENT_DELETE: 'status_page.component_delete',
+  STATUS_PAGE_REPORT_CREATE: 'status_page.report_create',
+  STATUS_PAGE_REPORT_IMPORT: 'status_page.report_import',
+  STATUS_PAGE_REPORT_UPDATE: 'status_page.report_update',
+  STATUS_PAGE_REPORT_DELETE: 'status_page.report_delete',
+  STATUS_PAGE_MAINTENANCE_SAVE: 'status_page.maintenance_save',
+  STATUS_PAGE_MAINTENANCE_DELETE: 'status_page.maintenance_delete',
 
   // Sheriff (module licensing) actions
   SHERIFF_LICENSE_CREATE: 'sheriff.license_create',

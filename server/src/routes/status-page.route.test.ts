@@ -4,9 +4,15 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getPublicIncidentArchive, getStatusPageFeed, importStatusPageReports, updateStatusPageSettings } from '../db/queries/status-page.js';
 import router from './status-page.js';
+import { logAudit } from '../middleware/audit.js';
+import { upsertStatusPageSection } from '../db/queries/status-page.js';
 
 vi.mock('../middleware/auth.js', () => ({
   requireAuth: vi.fn((_req: Request, _res: Response, next: NextFunction) => next()),
+}));
+
+vi.mock('../middleware/audit.js', async (original) => ({
+  ...await original<typeof import('../middleware/audit.js')>(), logAudit: vi.fn(),
 }));
 
 vi.mock('../middleware/rbac.js', () => ({
@@ -214,5 +220,16 @@ describe('status page report import', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ success: false, error: message });
     expect(importStatusPageReports).not.toHaveBeenCalled();
+  });
+});
+
+it('audits a status page change', async () => {
+  vi.mocked(upsertStatusPageSection).mockResolvedValue({ id: 4, name: 'Mail', position: 0, enabled: true } as never);
+  const response = await fetch(`${baseUrl}/admin/sections`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Mail' }),
+  });
+  expect(response.status).toBe(201);
+  expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'status_page.section_save', {
+    entityType: 'status_page_section', entityId: '4', newValues: { name: 'Mail', position: 0, enabled: true },
   });
 });

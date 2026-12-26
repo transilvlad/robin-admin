@@ -9,6 +9,7 @@
 import { Router, Request, Response } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireEditor } from '../middleware/rbac.js';
+import { getTrustedClientIp } from '../middleware/security.js';
 import {
   resolveTimeframe,
   getTotals,
@@ -238,6 +239,7 @@ router.post('/sources/:key/review', requireEditor, async (req: Request, res: Res
     const actor = req.session?.admin?.email ?? 'unknown';
 
     await setSourceReview(key, state, actor, note);
+    const ip = await getTrustedClientIp(req).catch(() => null);
     await createAuditEntry(
       req.session?.admin?.id ?? null,
       'reporting.source.review',
@@ -245,7 +247,7 @@ router.post('/sources/:key/review', requireEditor, async (req: Request, res: Res
       key,
       null,
       { state, note },
-      req.ip ?? null
+      ip
     ).catch(() => {
       // Audit failure must not lose the operator's decision.
     });

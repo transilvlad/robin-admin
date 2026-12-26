@@ -2,6 +2,7 @@
  * Audit log database queries.
  */
 
+import type { PoolClient } from 'pg';
 import { query } from '../connection.js';
 import type { AuditLogEntry } from '../../types/index.js';
 
@@ -32,7 +33,7 @@ function rowToAuditEntry(row: AuditRow): AuditLogEntry {
 }
 
 /**
- * Create an audit log entry.
+ * Create an audit log entry, in the transaction of `client` when one is given.
  */
 export async function createAuditEntry(
   adminId: number | null,
@@ -41,9 +42,11 @@ export async function createAuditEntry(
   entityId: string | null,
   oldValues: Record<string, unknown> | null,
   newValues: Record<string, unknown> | null,
-  ipAddress: string | null
+  ipAddress: string | null,
+  client?: PoolClient
 ): Promise<AuditLogEntry> {
-  const result = await query<AuditRow>(
+  const run: typeof query = client ? client.query.bind(client) : query;
+  const result = await run<AuditRow>(
     `INSERT INTO admin_audit_log (admin_id, action, entity_type, entity_id, old_values, new_values, ip_address)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING id, admin_id, action, entity_type, entity_id, old_values, new_values, ip_address, created_at`,

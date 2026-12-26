@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
+import { logAudit, AuditActions } from '../middleware/audit.js';
 import {
   addStatusPageReportUpdate,
   createStatusPageReport,
@@ -297,6 +298,13 @@ router.put('/admin/settings', requireAuth, requireAdmin, async (req: Request, re
       incidentGroupingMinutes: parseOptionalNumber(req.body.incidentGroupingMinutes, 'incidentGroupingMinutes', 0, 1440),
       homeIncidentDays: parseOptionalNumber(req.body.homeIncidentDays, 'homeIncidentDays', 0, 90),
     });
+    await logAudit(req, AuditActions.STATUS_PAGE_SETTINGS_UPDATE, {
+      entityType: 'status_page',
+      newValues: {
+        companyName: settings.companyName, companyUrl: settings.companyUrl, customDomain: settings.customDomain,
+        published: settings.published, subscribable: settings.subscribable, announcement: settings.announcement,
+      },
+    });
     res.json({ success: true, data: settings });
   } catch (error) {
     routeError(res, 'Failed to update status page settings', error);
@@ -311,6 +319,11 @@ router.post('/admin/sections', requireAuth, requireAdmin, async (req: Request, r
       position: parseNumber(req.body.position ?? 0, 'position', 0, 10_000),
       enabled: parseBoolean(req.body.enabled, 'enabled') ?? true,
     });
+    await logAudit(req, AuditActions.STATUS_PAGE_SECTION_SAVE, {
+      entityType: 'status_page_section',
+      entityId: String(section.id),
+      newValues: { name: section.name, position: section.position, enabled: section.enabled },
+    });
     res.status(req.body.id ? 200 : 201).json({ success: true, data: section });
   } catch (error) {
     routeError(res, 'Failed to save status page section', error);
@@ -324,6 +337,10 @@ router.delete('/admin/sections/:id', requireAuth, requireAdmin, async (req: Requ
       res.status(404).json({ success: false, error: 'Section not found' });
       return;
     }
+    await logAudit(req, AuditActions.STATUS_PAGE_SECTION_DELETE, {
+      entityType: 'status_page_section',
+      entityId: routeParam(req, 'id'),
+    });
     res.json({ success: true });
   } catch (error) {
     routeError(res, 'Failed to delete status page section', error);
@@ -342,6 +359,11 @@ router.post('/admin/components', requireAuth, requireAdmin, async (req: Request,
       showHistory: parseBoolean(req.body.showHistory, 'showHistory') ?? true,
       checkIds: parseIdArray(req.body.checkIds, 'checkIds'),
     });
+    await logAudit(req, AuditActions.STATUS_PAGE_COMPONENT_SAVE, {
+      entityType: 'status_page_component',
+      entityId: String(component.id),
+      newValues: { sectionId: component.sectionId, publicName: component.publicName, enabled: component.enabled },
+    });
     res.status(req.body.id ? 200 : 201).json({ success: true, data: component });
   } catch (error) {
     routeError(res, 'Failed to save status page component', error);
@@ -355,6 +377,10 @@ router.delete('/admin/components/:id', requireAuth, requireAdmin, async (req: Re
       res.status(404).json({ success: false, error: 'Component not found' });
       return;
     }
+    await logAudit(req, AuditActions.STATUS_PAGE_COMPONENT_DELETE, {
+      entityType: 'status_page_component',
+      entityId: routeParam(req, 'id'),
+    });
     res.json({ success: true });
   } catch (error) {
     routeError(res, 'Failed to delete status page component', error);
@@ -369,6 +395,11 @@ router.post('/admin/reports', requireAuth, requireAdmin, async (req: Request, re
       componentIds: parseIdArray(req.body.componentIds, 'componentIds'),
       message: parseRequiredString(req.body.message, 'message'),
     });
+    await logAudit(req, AuditActions.STATUS_PAGE_REPORT_CREATE, {
+      entityType: 'status_page_report',
+      entityId: String(report.id),
+      newValues: { title: report.title, impact: report.impact },
+    });
     res.status(201).json({ success: true, data: report });
   } catch (error) {
     routeError(res, 'Failed to create status page report', error);
@@ -378,6 +409,10 @@ router.post('/admin/reports', requireAuth, requireAdmin, async (req: Request, re
 router.post('/admin/reports/import', requireAuth, requireAdmin, async (req: Request, res: Response) => {
   try {
     const result = await importStatusPageReports(parseImportedReports(req.body?.reports));
+    await logAudit(req, AuditActions.STATUS_PAGE_REPORT_IMPORT, {
+      entityType: 'status_page_report',
+      newValues: { imported: result.imported, skipped: result.skipped },
+    });
     res.status(201).json({ success: true, data: result });
   } catch (error) {
     routeError(res, 'Failed to import status page reports', error);
@@ -391,6 +426,10 @@ router.delete('/admin/reports/:id', requireAuth, requireAdmin, async (req: Reque
       res.status(404).json({ success: false, error: 'Report not found' });
       return;
     }
+    await logAudit(req, AuditActions.STATUS_PAGE_REPORT_DELETE, {
+      entityType: 'status_page_report',
+      entityId: routeParam(req, 'id'),
+    });
     res.json({ success: true });
   } catch (error) {
     routeError(res, 'Failed to delete status page report', error);
@@ -404,6 +443,11 @@ router.post('/admin/reports/:id/updates', requireAuth, requireAdmin, async (req:
       parseUpdateStatus(req.body.status),
       parseRequiredString(req.body.message, 'message')
     );
+    await logAudit(req, AuditActions.STATUS_PAGE_REPORT_UPDATE, {
+      entityType: 'status_page_report',
+      entityId: routeParam(req, 'id'),
+      newValues: { status: update.status },
+    });
     res.status(201).json({ success: true, data: update });
   } catch (error) {
     routeError(res, 'Failed to add status page report update', error);
@@ -421,6 +465,11 @@ router.post('/admin/maintenances', requireAuth, requireAdmin, async (req: Reques
       endsAt: parseDate(req.body.endsAt, 'endsAt'),
       componentIds: parseIdArray(req.body.componentIds, 'componentIds'),
     });
+    await logAudit(req, AuditActions.STATUS_PAGE_MAINTENANCE_SAVE, {
+      entityType: 'status_page_maintenance',
+      entityId: String(maintenance.id),
+      newValues: { title: maintenance.title, status: maintenance.status, startsAt: maintenance.startsAt, endsAt: maintenance.endsAt },
+    });
     res.status(req.body.id ? 200 : 201).json({ success: true, data: maintenance });
   } catch (error) {
     routeError(res, 'Failed to save status page maintenance', error);
@@ -434,6 +483,10 @@ router.delete('/admin/maintenances/:id', requireAuth, requireAdmin, async (req: 
       res.status(404).json({ success: false, error: 'Maintenance not found' });
       return;
     }
+    await logAudit(req, AuditActions.STATUS_PAGE_MAINTENANCE_DELETE, {
+      entityType: 'status_page_maintenance',
+      entityId: routeParam(req, 'id'),
+    });
     res.json({ success: true });
   } catch (error) {
     routeError(res, 'Failed to delete status page maintenance', error);
