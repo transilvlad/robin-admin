@@ -4,6 +4,7 @@ import * as fleetServices from '../db/queries/fleet-services.js';
 import * as fleetAgentQueries from '../db/queries/fleet-agent-sync.js';
 import * as fleetAgentSync from './fleet-agent-sync.js';
 import * as rspamdQueries from '../db/queries/rspamd.js';
+import { dkimKeyReaderUsedRecently } from '../db/queries/security.js';
 
 vi.mock('../db/queries/fleet-services.js', () => ({
   getEnabledFleetServices: vi.fn(),
@@ -15,6 +16,8 @@ vi.mock('../db/queries/rspamd.js', () => ({
   listActiveDkimSigningKeys: vi.fn(),
   listDeliveredDkimSigningKeys: vi.fn(),
 }));
+
+vi.mock('../db/queries/security.js', () => ({ DKIM_KEY_READER_EVIDENCE_DAYS: 7, dkimKeyReaderUsedRecently: vi.fn() }));
 
 vi.mock('../db/queries/secret-crypto.js', () => ({
   decryptStoredSecret: vi.fn((sealed: string) => {
@@ -74,6 +77,7 @@ beforeEach(() => {
   mockListDeliveredDkimSigningKeys.mockResolvedValue([]);
   mockGetEnabledFleetServices.mockReset();
   mockGetEnabledFleetServices.mockResolvedValue([]);
+  vi.mocked(dkimKeyReaderUsedRecently).mockReset().mockResolvedValue(false);
 });
 
 function robinConfig(serviceId: string, dkimSigning: Record<string, unknown>) {
@@ -154,40 +158,72 @@ describe('Robin DKIM key delivery check', () => {
     return { lastApplyStatus: 'succeeded', lastAppliedSha256: null, metadataJson: {}, syncRequestedAt: null, ...overrides } as never;
   }
 
-  it('counts a key delivered at once when no Robin gets keys from an agent', async () => {
-    mockGetEnabledFleetServices.mockResolvedValue([buildService({ serviceId: 'robin-direct', serviceType: 'robin' })]);
+  // The enabled services of the type asked for, as the query returns them.
+  function enabledServices(services: FleetService[]) {
+    mockGetEnabledFleetServices.mockImplementation(async (type) => services.filter((service) => !type || service.serviceType === type));
+    mockGetFleetServiceById.mockImplementation(async (serviceId) => services.find((service) => service.serviceId === serviceId) ?? null);
+  }
 
-    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ signDomain: 'example.test', selector: '20261218' }))
+  it('counts a key delivered at once when no Robin gets keys from an agent', async () => {
+    enabledServices([buildService({ serviceId: 'robin-direct', serviceType: 'robin' })]);
+    mockListRobinConfigStoreEntriesForService.mockResolvedValue([]);
+    vi.mocked(dkimKeyReaderUsedRecently).mockResolvedValue(true);
+
+    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ domain: 'example.test', signDomain: 'example.test', selector: '20261218' }))
       .resolves.toEqual({ mode: 'direct', delivered: true, pending: [] });
   });
 
+  it('waits, and says what to do, when nothing is known to sign', async () => {
+    const key = { domain: 'example.test', signDomain: 'example.test', selector: '20261218' };
+    mockListRobinConfigStoreEntriesForService.mockResolvedValue([]);
+    for (const services of [[], [buildService({ serviceId: 'robin-direct', serviceType: 'robin' })]]) {
+      enabledServices(services);
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({
+        mode: 'direct', delivered: false, pending: [expect.stringContaining('none is known')], reason: expect.stringContaining('dkim:read-key'),
+      });
+    }
+  });
+
   it('waits until the agent applied the manifest holding the key', async () => {
-    mockGetEnabledFleetServices.mockResolvedValue([agentRobin]);
-    mockGetFleetServiceById.mockResolvedValue(agentRobin);
+    enabledServices([agentRobin]);
     mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', { enabled: true }));
     mockListDeliveredDkimSigningKeys.mockResolvedValue(deliveredKeys.slice(0, 2));
     const manifest = await fleetAgentSync.buildManagedServiceManifest('robin-1');
 
     mockGetFleetServiceSyncStatus.mockResolvedValue(syncStatus({ lastAppliedSha256: 'older' }));
-    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ signDomain: 'example.test', selector: '20261218' }))
+    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ domain: 'example.test', signDomain: 'example.test', selector: '20261218' }))
       .resolves.toEqual({ mode: 'agent', delivered: false, pending: ['Robin 1'] });
 
     mockGetFleetServiceSyncStatus.mockResolvedValue(syncStatus({ lastAppliedSha256: manifest?.sha256 }));
-    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ signDomain: 'example.test', selector: '20261218' }))
+    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ domain: 'example.test', signDomain: 'example.test', selector: '20261218' }))
       .resolves.toEqual({ mode: 'agent', delivered: true, pending: [] });
 
     // A key the manifest does not hold is not delivered, whatever was applied.
-    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ signDomain: 'example.test', selector: 'other' }))
+    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ domain: 'example.test', signDomain: 'example.test', selector: 'other' }))
       .resolves.toMatchObject({ delivered: false });
   });
 
+  it('does not count a key delivered to a Robin that signs with key files no agent places', async () => {
+    enabledServices([buildService({ serviceId: 'robin-1', name: 'Robin 1', serviceType: 'robin' })]);
+    const key = { domain: 'example.test', signDomain: 'example.test', selector: '20261218' };
+    // Robin's own default is "file". Another Robin reading its keys here does not help this one.
+    vi.mocked(dkimKeyReaderUsedRecently).mockResolvedValue(true);
+    for (const signing of [{ enabled: true }, { enabled: true, keySource: 'file' }]) {
+      mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', signing));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({
+        mode: 'agent', delivered: false, pending: ['Robin 1'], reason: expect.stringContaining('no config agent'),
+      });
+    }
+    mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', { enabled: true, keySource: 'robin-admin' }));
+    await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'direct', delivered: true, pending: [] });
+  });
+
   it('does not count a failed apply, or files only staged by an apply-only agent', async () => {
-    mockGetEnabledFleetServices.mockResolvedValue([agentRobin]);
-    mockGetFleetServiceById.mockResolvedValue(agentRobin);
+    enabledServices([agentRobin]);
     mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', { enabled: true }));
     mockListDeliveredDkimSigningKeys.mockResolvedValue(deliveredKeys.slice(0, 2));
     const manifest = await fleetAgentSync.buildManagedServiceManifest('robin-1');
-    const key = { signDomain: 'example.test', selector: '20261218' };
+    const key = { domain: 'example.test', signDomain: 'example.test', selector: '20261218' };
 
     mockGetFleetServiceSyncStatus.mockResolvedValue(syncStatus({ lastApplyStatus: 'failed', lastAppliedSha256: manifest?.sha256 }));
     await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toMatchObject({ delivered: false });
@@ -203,12 +239,91 @@ describe('Robin DKIM key delivery check', () => {
   });
 
   it('treats an agent-managed Robin that does not sign as not needing the key', async () => {
-    mockGetEnabledFleetServices.mockResolvedValue([agentRobin]);
-    mockGetFleetServiceById.mockResolvedValue(agentRobin);
+    enabledServices([agentRobin]);
+    vi.mocked(dkimKeyReaderUsedRecently).mockResolvedValue(true);
     mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', { enabled: false }));
 
-    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ signDomain: 'example.test', selector: '20261218' }))
+    await expect(fleetAgentSync.checkRobinDkimKeyDelivery({ domain: 'example.test', signDomain: 'example.test', selector: '20261218' }))
       .resolves.toEqual({ mode: 'direct', delivered: true, pending: [] });
+  });
+
+  describe('with Rspamd signing', () => {
+    const key = { domain: 'Example.test', signDomain: 'example.test', selector: '20261218' };
+    const agentRspamd = buildService({ serviceId: 'rspamd-1', name: 'Rspamd 1', serviceType: 'rspamd', configAgentId: 'agent-1' } as Partial<FleetService>);
+    const dkimConf = (enabled: boolean) => [{
+      ownerId: 'default', fileName: 'dkim_signing.conf', payloadJson: { content: `enabled = ${enabled};\n` }, updatedEpoch: 200, sha256: 'c'.repeat(64),
+    }];
+    const staged = { ...deliveredKeys[1], domain: 'Example.test' };
+
+    beforeEach(() => {
+      mockListRobinConfigStoreEntriesForService.mockResolvedValue([]);
+      mockListRspamdConfigStoreEntriesForService.mockResolvedValue(dkimConf(true));
+      mockListDeliveredDkimSigningKeys.mockResolvedValue([staged]);
+    });
+
+    it('ships a staged key to Rspamd without naming it as a signing key', async () => {
+      enabledServices([agentRspamd]);
+      const manifest = await fleetAgentSync.buildManagedServiceManifest('rspamd-1');
+      expect(manifest?.files.map((file) => file.fileName)).toEqual(['dkim_signing.conf', 'dkim/Example.test.20261218.key']);
+      expect((await fleetAgentSync.getManagedServiceConfigFile('rspamd-1', 'dkim_signing.conf'))?.payload).not.toContain('20261218');
+    });
+
+    it('waits until Rspamd has the key in place, not only staged', async () => {
+      enabledServices([agentRspamd]);
+      const manifest = await fleetAgentSync.buildManagedServiceManifest('rspamd-1');
+      const waiting = { mode: 'agent', delivered: false, pending: ['Rspamd 1'] };
+
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual(waiting);
+      mockGetFleetServiceSyncStatus.mockResolvedValue(syncStatus({ lastAppliedSha256: manifest?.sha256, metadataJson: { stagedOnly: true } }));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual(waiting);
+      mockGetFleetServiceSyncStatus.mockResolvedValue(syncStatus({ lastAppliedSha256: manifest?.sha256 }));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'agent', delivered: true, pending: [] });
+    });
+
+    it('does not count a key delivered to an Rspamd no agent places files for', async () => {
+      enabledServices([buildService({ serviceId: 'rspamd-1', name: 'Rspamd 1', serviceType: 'rspamd' })]);
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toMatchObject({ delivered: false, pending: ['Rspamd 1'] });
+    });
+
+    it('waits for an Rspamd whose signing is not managed only when no Robin is known to sign', async () => {
+      const directRobin = buildService({ serviceId: 'robin-1', serviceType: 'robin' });
+      enabledServices([directRobin, agentRspamd]);
+      mockListRspamdConfigStoreEntriesForService.mockResolvedValue([]);
+      mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', { enabled: false }));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toMatchObject({ delivered: false, pending: ['Rspamd 1'] });
+
+      mockListRobinConfigStoreEntriesForService.mockResolvedValue(robinConfig('robin-1', { enabled: true, keySource: 'robin-admin' }));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'direct', delivered: true, pending: [] });
+    });
+
+    it('counts a key delivered in the suite, where Robin reads it and Rspamd is registered but does not sign', async () => {
+      enabledServices([
+        buildService({ serviceId: 'robin-1', serviceType: 'robin' }),
+        buildService({ serviceId: 'rspamd-1', name: 'Rspamd 1', serviceType: 'rspamd' }),
+      ]);
+      mockListRspamdConfigStoreEntriesForService.mockResolvedValue([]);
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toMatchObject({
+        delivered: false, pending: ['Rspamd 1'], reason: expect.stringContaining('dkim:read-key'),
+      });
+      vi.mocked(dkimKeyReaderUsedRecently).mockResolvedValue(true);
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'direct', delivered: true, pending: [] });
+    });
+
+    it('waits for an Rspamd that signs from delivered files, also when a Robin reads its keys', async () => {
+      enabledServices([agentRspamd]);
+      vi.mocked(dkimKeyReaderUsedRecently).mockResolvedValue(true);
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'agent', delivered: false, pending: ['Rspamd 1'] });
+      const manifest = await fleetAgentSync.buildManagedServiceManifest('rspamd-1');
+      mockGetFleetServiceSyncStatus.mockResolvedValue(syncStatus({ lastAppliedSha256: manifest?.sha256 }));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'agent', delivered: true, pending: [] });
+    });
+
+    it('leaves out an Rspamd whose managed signing is off', async () => {
+      enabledServices([agentRspamd]);
+      vi.mocked(dkimKeyReaderUsedRecently).mockResolvedValue(true);
+      mockListRspamdConfigStoreEntriesForService.mockResolvedValue(dkimConf(false));
+      await expect(fleetAgentSync.checkRobinDkimKeyDelivery(key)).resolves.toEqual({ mode: 'direct', delivered: true, pending: [] });
+    });
   });
 });
 

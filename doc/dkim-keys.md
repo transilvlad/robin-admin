@@ -45,7 +45,7 @@ once both of these hold:
 - **DNS:** the TXT record at `<selector>._domainkey.<signing domain>` carries
   the key's public key, as the server's own resolver sees it (5 seconds per
   try, two tries). Any failure to resolve counts as not published yet.
-- **Delivery:** every Robin that signs has the key. See
+- **Delivery:** every Robin and Rspamd that signs has the key. See
   [Where keys live](#where-keys-live).
 
 Promotion makes the staged key active and retires the previous one in one
@@ -96,6 +96,27 @@ the Rspamd service's config agent writes each enabled domain's active key to
 `local.d/dkim/<domain>.<selector>.key`, and `dkim_signing.conf` gets a
 `domain { }` block naming it. A promotion reaches Rspamd on the agent's next
 sync; until then Rspamd signs with the previous key, which is still published.
+A staged key's file goes out too, without being named in `dkim_signing.conf`, and
+counts as delivered once the agent reports the current manifest applied in
+place. An agent that only stages config does not count, nor does an Rspamd
+without a config agent: put the key in place by hand, then **Promote anyway**.
+A managed `dkim_signing.conf` with signing off needs no key.
+
+On a host, the agent gives the key files to the `_rspamd` or `rspamd` group with
+mode `0640`. With neither group, or no right to set it, a new file stays
+readable by every user of the host and the agent logs a warning: set its owner
+and mode by hand, and the agent keeps them. A key that other users cannot read, or
+that you gave to another group, always keeps its owner, group and mode, in a
+container too. The copy it keeps of a key it puts
+in a container is its own, `0600`.
+
+When `dkim_signing.conf` is not managed, Robin Admin cannot tell whether Rspamd
+signs. If a Robin is known to sign, from its managed configuration or because it
+[reads its keys here](#robin-direct-mode), Rspamd is taken for a scanner.
+Otherwise Rspamd is the likely signer, and a staged key waits: put the
+key in place on Rspamd, point its own `dkim_signing.conf` at it, and **Promote
+anyway**.
+
 Over an ssh exec prefix the agent cannot place files, so it cannot deliver
 keys.
 
@@ -128,17 +149,39 @@ staged key is not promoted.
 
 A staged key counts as delivered to a Robin once its agent reports the current
 manifest, the one that carries the key, applied. An agent that only stages
-config does not count. The staged key's list on the page names each Robin still
+config does not count. The staged key's list on the page names each service still
 waiting.
+
+A Robin whose managed configuration signs with key files but that has no config
+agent cannot get the key, so a staged key waits. Give the service a config agent,
+set `keySource: "robin-admin"`, or put the key in place by hand and **Promote
+anyway**.
 
 ### Robin, direct mode
 
-When no Robin that signs has a config agent, Robin reads the active key for a
+When no Robin that signs has a config agent, and no Rspamd signs, a Robin with
+`keySource: "robin-admin"` reads the active key for a
 domain from Robin Admin as it signs, with
 [`GET /api/dkim/signing-key?domain=`](api.md#dkim-signing-key-for-robin) and an
 API key that has only the `dkim:read-key` scope. Only the active key is served,
-so a staged key counts as delivered as soon as it exists. Set these in Robin's
-`rspamd.json5`:
+so a staged key counts as delivered as soon as it exists.
+
+Robin Admin must know that such a Robin exists. Either its managed configuration
+has signing on with that `keySource`, or an API key whose only scope is `dkim:read-key` was used in the
+last 7 days: Robin asks for a key when it signs a message, also for a domain that
+has none yet. The key must not be revoked or expired, nor its creator disabled or
+no longer an admin.
+In the suite, where Robin's configuration is not managed, this use of the
+[bootstrap key](#the-suites-bootstrap-key) is the evidence.
+
+With neither, and no Rspamd that signs, nothing shows that a staged key would be
+used, so it waits. On a new install, or after 7 days without outgoing mail, it is
+promoted at the next check after Robin sends a message. Otherwise turn signing on
+in a managed Robin or Rspamd configuration, or use **Promote anyway**. The
+`delivery.reason` field of the
+[selector list](api.md) says what is missing.
+
+Set these in Robin's `rspamd.json5`:
 
 ```json5
 dkimSigning: {
@@ -173,7 +216,10 @@ set `ROBIN_DKIM_API_KEY_FILE` to it. On every start, Robin Admin reads that
 file and keeps one API key matching it, named **Robin DKIM key reader
 (bootstrap)**, with only the `dkim:read-key` scope and no expiry:
 
-- A changed file replaces the key: the old one is revoked.
+- A changed file replaces the key: the old one is revoked. While the audit log
+  can't be written, Robin Admin refuses that change: the old key stays valid
+  and the new one is refused until the next start that can write it, so a Robin
+  that already holds the new token gets no signing keys until then.
 - A missing, unreadable, or too short (under 32 characters) file is logged as a
   warning and changes nothing, so a key Robin already uses keeps working.
 - Unset, nothing is done.

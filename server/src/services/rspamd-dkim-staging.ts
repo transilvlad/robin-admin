@@ -77,12 +77,12 @@ export interface StagingDependencies {
 
 /** Check one staged key's DNS record and delivery, and record what was found. */
 export async function checkStagedSelector(
-  staged: Pick<StagedDkimSelector, 'id' | 'selector' | 'signDomain' | 'publicKeyP'>,
+  staged: Pick<StagedDkimSelector, 'id' | 'domain' | 'selector' | 'signDomain' | 'publicKeyP'>,
   dependencies: StagingDependencies = {}
 ): Promise<StagedSelectorCheck> {
   const [dnsVerified, delivery] = await Promise.all([
     dkimDnsMatches(staged.selector, staged.signDomain, staged.publicKeyP, dependencies.lookup),
-    (dependencies.checkDelivery ?? checkRobinDkimKeyDelivery)({ signDomain: staged.signDomain, selector: staged.selector }),
+    (dependencies.checkDelivery ?? checkRobinDkimKeyDelivery)({ domain: staged.domain, signDomain: staged.signDomain, selector: staged.selector }),
   ]);
   await recordStagedSelectorChecks(staged.id, { dnsVerified, delivered: delivery.delivered });
   return { dnsVerified, delivery };

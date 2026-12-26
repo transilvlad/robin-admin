@@ -81,7 +81,7 @@ import {
 import { getFleetServiceById } from '../db/queries/fleet-services.js';
 import { encryptStoredSecret } from '../db/queries/secret-crypto.js';
 import { logger } from '../logger.js';
-import { runBackgroundTask } from './background-tasks.js';
+import { runBackgroundTask, runLeaderTask } from './background-tasks.js';
 import { promoteIfReady, promoteReadyDkimSelectors } from './rspamd-dkim-staging.js';
 import { commandAgentFor, runAgentCommand } from './agent-commands.js';
 import { checkRobinDkimKeyDelivery } from './fleet-agent-sync.js';
@@ -326,9 +326,15 @@ async function probeConfiguredPath(
   return probePath(trimmed);
 }
 
+// An Rspamd that accepts a connection and never answers must not hold a page or
+// a job open. Scans may wait for DNS and network checks inside Rspamd.
+const RSPAMD_PROBE_TIMEOUT_MS = 5_000;
+const RSPAMD_CONTROLLER_TIMEOUT_MS = 30_000;
+const RSPAMD_SCAN_TIMEOUT_MS = 60_000;
+
 async function probeEndpoint(url: string, headers?: Record<string, string>): Promise<EndpointProbe> {
   try {
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(RSPAMD_PROBE_TIMEOUT_MS) });
     return {
       ok: response.ok,
       reachable: true,
@@ -534,6 +540,7 @@ async function scanMessageWithRspamd(
     response = await fetch(url, {
       method: 'POST',
       body: form,
+      signal: AbortSignal.timeout(RSPAMD_SCAN_TIMEOUT_MS),
     });
   } else {
     const headers = buildScanHeaders(metadata);
@@ -542,6 +549,7 @@ async function scanMessageWithRspamd(
       method: 'POST',
       headers,
       body: content,
+      signal: AbortSignal.timeout(RSPAMD_SCAN_TIMEOUT_MS),
     });
   }
 
@@ -563,6 +571,7 @@ async function fetchControllerJson(
   const password = settings.rspamdControllerPassword || settings.rspamdEnablePassword;
   const response = await fetch(`${controllerUrl}/${endpoint}`, {
     headers: password ? { Password: password } : undefined,
+    signal: AbortSignal.timeout(RSPAMD_CONTROLLER_TIMEOUT_MS),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
@@ -590,6 +599,7 @@ async function postControllerMessage(
       ...headers,
     },
     body: content,
+    signal: AbortSignal.timeout(RSPAMD_CONTROLLER_TIMEOUT_MS),
   });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
@@ -1096,7 +1106,7 @@ export async function listDkimSelectorsWithDelivery(domainId: number) {
   return Promise.all(selectors.map(async (selector) => {
     if (selector.state !== 'staged' || !domain) return { ...selector, delivery: null };
     try {
-      return { ...selector, delivery: await checkRobinDkimKeyDelivery({ signDomain: domain.signDomain, selector: selector.selector }) };
+      return { ...selector, delivery: await checkRobinDkimKeyDelivery({ domain: domain.domain, signDomain: domain.signDomain, selector: selector.selector }) };
     } catch (error) {
       logger.warn('DKIM key delivery could not be checked', { domain: domain.domain, selector: selector.selector, error: (error as Error).message });
       return { ...selector, delivery: null };
@@ -1148,7 +1158,7 @@ export async function revokeDkimSelector(selectorId: number): Promise<boolean> {
 }
 
 export function runRspamdDkimMaintenance(): Promise<void> {
-  return runBackgroundTask(runRspamdDkimMaintenanceWork);
+  return runLeaderTask(runRspamdDkimMaintenanceWork);
 }
 
 async function runRspamdDkimMaintenanceWork(): Promise<void> {

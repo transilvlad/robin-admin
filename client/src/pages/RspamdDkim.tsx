@@ -51,7 +51,8 @@ function mapDomainToEditor(domain: RspamdDkimDomain): DomainEditor {
 }
 
 export function RspamdDkimPage() {
-  const { selectedRspamdService } = useServices();
+  const { selectedRspamdService, rspamdServices } = useServices();
+  const rspamdNames = new Set(rspamdServices.map((service) => service.name || service.serviceId));
   const confirm = useConfirm();
   const [domains, setDomains] = useState<RspamdDkimDomain[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -272,7 +273,7 @@ export function RspamdDkimPage() {
     const message = [
       `Promote ${selector.selector} now? It signs ${selected.domain}'s mail from now on${selected.activeSelector ? ` and ${selected.activeSelector} is retired` : ''}.`,
       waitingFor.length > 0 ? `Not yet confirmed: ${waitingFor.join('; ')}.` : '',
-      'If the record is not published where receivers look, they fail DKIM for this mail. If a Robin does not have the key, it sends that mail without this signature.',
+      'If the record is not published where receivers look, they fail DKIM for this mail. A signer that does not have the key sends that mail without this signature.',
     ].filter(Boolean).join('\n\n');
     if (!(await confirm(message))) return;
     setError('');
@@ -664,12 +665,20 @@ export function RspamdDkimPage() {
                             <PendingItem
                               done={selector.delivery ? selector.delivery.delivered : selector.deliveredAt !== null}
                               doneText={selector.delivery?.mode === 'agent'
-                                ? 'Key delivered to every Robin that signs'
+                                ? 'Key delivered to every service that signs'
                                 : 'Key available to Robin through the signing-key API'}
-                              waitingText={selector.delivery && selector.delivery.pending.length > 0
-                                ? `Key not applied yet on ${selector.delivery.pending.join(', ')}`
-                                : 'Key delivery not confirmed yet'}
+                              waitingText={selector.delivery?.reason
+                                // An agent mode has services to name; without a known signer there is none.
+                                ? `${selector.delivery.mode === 'agent' ? `${selector.delivery.pending.join(', ')}. ` : ''}${selector.delivery.reason}`
+                                : selector.delivery && selector.delivery.pending.length > 0
+                                  ? `Key not applied yet on ${selector.delivery.pending.join(', ')}`
+                                  : 'Key delivery not confirmed yet'}
                             />
+                            {!selector.delivery?.reason && selector.delivery?.pending.some((name) => rspamdNames.has(name)) && (
+                              <li className="text-gray-500 dark:text-gray-400">
+                                Rspamd signs with key files on its own disk. If it has no config agent that applies files in place, put the key there by hand, then promote it.
+                              </li>
+                            )}
                           </ul>
                         )}
 

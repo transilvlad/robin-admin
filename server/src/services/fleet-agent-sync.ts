@@ -36,6 +36,7 @@ import {
 import { deepMerge, isRecord } from '../db/queries/config-layering.js';
 import { listActiveDkimSigningKeys, listDeliveredDkimSigningKeys } from '../db/queries/rspamd.js';
 import { decryptStoredSecret } from '../db/queries/secret-crypto.js';
+import { DKIM_KEY_READER_EVIDENCE_DAYS, dkimKeyReaderUsedRecently } from '../db/queries/security.js';
 import {
   DKIM_SIGNING_FILE,
   dkimKeyFileName,
@@ -295,8 +296,9 @@ function renderClamavFromValues(
 
 // dkim_signing.conf is stored without the per-domain selectors, which change
 // with every key rotation. They are added here along with the key files, so a
-// rotation reaches rspamd on the next sync. A service whose DKIM file isn't
-// managed gets no keys.
+// rotation reaches rspamd on the next sync. A staged key's file goes out too, not
+// named in the file, so rspamd has it before it is promoted. A service whose
+// DKIM file isn't managed gets no keys.
 async function withDkimSigningKeys(
   service: FleetService,
   files: ResolvedManagedConfigEntry[]
@@ -322,7 +324,20 @@ async function withDkimSigningKeys(
     delivered.push(key);
     keyFiles.push(toResolvedFile(service, dkimKeyFileName(key), pem, 'text', 'service', updatedEpoch));
   }
-  if (delivered.length === 0) return files;
+  for (const key of await listDeliveredDkimSigningKeys()) {
+    if (key.state !== 'staged' || !isDeliverableKeyName(key.domain, key.selector)) continue;
+    try {
+      const pem = decryptStoredSecret(key.privateKeyEnc);
+      keyFiles.push(toResolvedFile(service, dkimKeyFileName(key), pem, 'text', 'service', Math.floor(key.createdAt.getTime() / 1000)));
+    } catch (error) {
+      logger.error('Staged DKIM key could not be decrypted; it is not delivered to rspamd', {
+        domain: key.domain,
+        selector: key.selector,
+        error: (error as Error).message,
+      });
+    }
+  }
+  if (delivered.length === 0) return [...files, ...keyFiles];
 
   const content = `${files[index].payload as string}${renderDkimDomainBlock(delivered)}`;
   const next = [...files];
@@ -333,11 +348,11 @@ async function withDkimSigningKeys(
 // Robin's signing settings live in its rspamd.json5 (dkimSigning).
 const ROBIN_RSPAMD_FILE = 'rspamd.json5';
 
-/** Whether a Robin service's resolved config has DKIM signing on. */
-function robinSignsDkim(files: ResolvedManagedConfigEntry[]): boolean {
+/** A Robin service's DKIM signing settings, when its resolved config has signing on. */
+function robinDkimSigning(files: ResolvedManagedConfigEntry[]): Record<string, unknown> | null {
   const rspamd = files.find((file) => file.fileName === ROBIN_RSPAMD_FILE && file.payloadKind === 'json');
   const signing = rspamd && isRecord(rspamd.payload) ? rspamd.payload.dkimSigning : undefined;
-  return isRecord(signing) && signing.enabled === true;
+  return isRecord(signing) && signing.enabled === true ? signing : null;
 }
 
 // Robin signs with the key file its keyPath names, for the d= domain and
@@ -348,7 +363,7 @@ async function withRobinDkimKeys(
   service: FleetService,
   files: ResolvedManagedConfigEntry[]
 ): Promise<ResolvedManagedConfigEntry[]> {
-  if (!robinSignsDkim(files)) return files;
+  if (!robinDkimSigning(files)) return files;
 
   const keyFiles: ResolvedManagedConfigEntry[] = [];
   const names = new Set(files.map((file) => file.fileName));
@@ -506,39 +521,81 @@ function appliedOnlyAsStaging(status: FleetServiceSyncStatus): boolean {
 
 export interface DkimKeyDelivery {
   /**
-   * agent: some Robin signs with keys its config agent places, and each such
-   * Robin must have the key. direct: no Robin gets keys from an agent; Robin
-   * reads the active key from Robin Admin's signing-key API, so the key is
-   * there as soon as it is stored.
+   * agent: some signer, a Robin or an Rspamd, needs the key's file placed, and
+   * each such signer must have it. direct: none does; Robin reads the active
+   * key from Robin Admin's signing-key API, so the key is there as soon as it
+   * is stored.
    */
   mode: 'direct' | 'agent';
   delivered: boolean;
-  /** Agent-managed Robin services that do not have the key yet. */
+  /** Signing services that do not have the key yet, or cannot be seen to have it. */
   pending: string[];
+  /** Why the key waits, where waiting alone may not be enough. */
+  reason?: string;
+}
+
+const DIRECT_READER_REASON = 'A Robin that reads its keys from Robin Admin counts as the signer once it has asked for one, '
+  + `which it does when it sends mail, in the last ${DKIM_KEY_READER_EVIDENCE_DAYS} days with an API key that has only the dkim:read-key scope.`;
+const NO_SIGNER_REASON = `No Robin or Rspamd is known to sign. ${DIRECT_READER_REASON} `
+  + 'Otherwise turn on DKIM signing in a managed Robin or Rspamd config, or put the key in place and promote it by hand.';
+const UNMANAGED_RSPAMD_REASON = 'Robin Admin does not manage this Rspamd\'s dkim_signing.conf and knows no Robin that signs, so Rspamd may be the signer. '
+  + `${DIRECT_READER_REASON} If Rspamd signs, put the key in place there and promote it by hand.`;
+
+const NO_AGENT_ROBIN_REASON = 'A Robin signs with key files but has no config agent to place them. Give it one, set its dkimSigning.keySource to '
+  + '"robin-admin", or put the key in place and promote it by hand.';
+
+/** Whether the agent applied, without error and in place, the current manifest and it holds the file. */
+function agentPlacedFile(snapshot: ManagedServiceSnapshot, fileName: string): boolean {
+  const manifest = manifestOf(snapshot);
+  const status = snapshot.syncStatus;
+  return manifest.files.some((file) => file.fileName === fileName)
+    && status !== null
+    && status.lastApplyStatus === 'succeeded'
+    && status.lastAppliedSha256 === manifest.sha256
+    && !appliedOnlyAsStaging(status);
 }
 
 /**
- * Whether every Robin that signs with agent-delivered key files has a key:
- * the manifest it last applied, without error and in place, is the current
- * one and holds the key's file.
+ * Whether every signer that needs a key's file has it: each Robin that signs,
+ * unless it has no config agent and reads its keys from Robin Admin, and each Rspamd whose DKIM signing is managed
+ * and on. An Rspamd whose DKIM file is not managed gets no keys from here; it
+ * holds a key back only when no Robin is known to sign, as it is then the
+ * likely signer. A Robin is known to sign from its managed config, or from
+ * reading its keys from Robin Admin lately. With no signer known, nothing shows
+ * that the key would sign, so it waits.
  */
-export async function checkRobinDkimKeyDelivery(key: { signDomain: string; selector: string }): Promise<DkimKeyDelivery> {
+export async function checkRobinDkimKeyDelivery(key: { domain: string; signDomain: string; selector: string }): Promise<DkimKeyDelivery> {
   const fileName = dkimKeyFileName({ domain: key.signDomain.toLowerCase(), selector: key.selector });
-  const robins = (await getEnabledFleetServices('robin')).filter((service) => commandAgentFor(service, 'config') !== null);
   const pending: string[] = [];
   let signers = 0;
-  for (const service of robins) {
+  let robinSigns = false;
+  let reason: string | undefined;
+  for (const service of await getEnabledFleetServices('robin')) {
     const snapshot = await loadManagedServiceSnapshot(service.serviceId);
-    if (!snapshot || !robinSignsDkim(snapshot.files)) continue;
+    const signing = snapshot && robinDkimSigning(snapshot.files);
+    if (!signing) continue;
+    robinSigns = true;
+    const hasAgent = commandAgentFor(service, 'config') !== null;
+    if (!hasAgent && signing.keySource === 'robin-admin') continue;
     signers += 1;
-    const manifest = manifestOf(snapshot);
-    const status = snapshot.syncStatus;
-    const applied = manifest.files.some((file) => file.fileName === fileName)
-      && status !== null
-      && status.lastApplyStatus === 'succeeded'
-      && status.lastAppliedSha256 === manifest.sha256
-      && !appliedOnlyAsStaging(status);
-    if (!applied) pending.push(service.name || service.serviceId);
+    if (!hasAgent) reason = NO_AGENT_ROBIN_REASON;
+    if (!hasAgent || !agentPlacedFile(snapshot, fileName)) pending.push(service.name || service.serviceId);
   }
-  return { mode: signers > 0 ? 'agent' : 'direct', delivered: pending.length === 0, pending };
+  robinSigns ||= await dkimKeyReaderUsedRecently();
+  const rspamdFileName = dkimKeyFileName(key);
+  for (const service of await getEnabledFleetServices('rspamd')) {
+    const snapshot = await loadManagedServiceSnapshot(service.serviceId);
+    if (!snapshot) continue;
+    const signing = snapshot.files.find((file) => file.fileName === DKIM_SIGNING_FILE && file.payloadKind === 'text');
+    if (signing ? /^\s*enabled\s*=\s*false\b/m.test(signing.payload as string) : robinSigns) continue;
+    signers += 1;
+    if (!signing) reason = UNMANAGED_RSPAMD_REASON;
+    if (commandAgentFor(service, 'config') === null || !agentPlacedFile(snapshot, rspamdFileName)) {
+      pending.push(service.name || service.serviceId);
+    }
+  }
+  if (signers === 0 && !robinSigns) {
+    return { mode: 'direct', delivered: false, pending: ['a DKIM signer (none is known)'], reason: NO_SIGNER_REASON };
+  }
+  return { mode: signers > 0 ? 'agent' : 'direct', delivered: pending.length === 0, pending, ...(pending.length > 0 && reason && { reason }) };
 }

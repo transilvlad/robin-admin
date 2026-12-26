@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { RspamdDkimPage } from './RspamdDkim';
 
 const { api, confirmMock, servicesState } = vi.hoisted(() => ({
-  servicesState: { selectedRspamdService: { serviceId: 'rspamd', name: 'Rspamd' } },
+  servicesState: { selectedRspamdService: { serviceId: 'rspamd', name: 'Rspamd' }, rspamdServices: [{ serviceId: 'rspamd', name: 'Rspamd' }] },
   api: {
     listDomains: vi.fn(),
     listSelectors: vi.fn(),
@@ -121,6 +121,48 @@ describe('RspamdDkimPage staged keys', () => {
     expect(screen.getByText(/the active key signs until this one is promoted/)).toBeTruthy();
     // Only one key may be staged at a time.
     expect((screen.getByRole('button', { name: /Generate replacement key/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says when a key waits for an Rspamd service and what to do without an agent there', async () => {
+    api.listSelectors.mockResolvedValue({
+      success: true,
+      data: [{ ...staged, delivery: { mode: 'agent', delivered: false, pending: ['Robin edge', 'Rspamd'] } }, selector({})],
+    });
+    render(<RspamdDkimPage />);
+
+    const waiting = await screen.findByRole('list', { name: 'Waiting for 20261218' });
+    expect(within(waiting).getByText(/Key not applied yet on Robin edge, Rspamd/)).toBeTruthy();
+    expect(within(waiting).getByText(/put the key there by hand, then promote it/)).toBeTruthy();
+  });
+
+  it('says why a key waits instead of naming a signer nobody knows', async () => {
+    api.listSelectors.mockResolvedValue({
+      success: true,
+      data: [{
+        ...staged,
+        delivery: { mode: 'direct', delivered: false, pending: ['a DKIM signer (none is known)'], reason: 'No Robin or Rspamd is known to sign.' },
+      }, selector({})],
+    });
+    render(<RspamdDkimPage />);
+
+    const waiting = await screen.findByRole('list', { name: 'Waiting for 20261218' });
+    expect(within(waiting).getByText('Waiting: No Robin or Rspamd is known to sign.')).toBeTruthy();
+    expect(within(waiting).queryByText(/not applied yet/)).toBeNull();
+  });
+
+  it('names the service a reason is about', async () => {
+    api.listSelectors.mockResolvedValue({
+      success: true,
+      data: [{
+        ...staged,
+        delivery: { mode: 'agent', delivered: false, pending: ['Rspamd'], reason: 'Robin Admin does not manage its signing.' },
+      }, selector({})],
+    });
+    render(<RspamdDkimPage />);
+
+    const waiting = await screen.findByRole('list', { name: 'Waiting for 20261218' });
+    expect(within(waiting).getByText('Waiting: Rspamd. Robin Admin does not manage its signing.')).toBeTruthy();
+    expect(within(waiting).queryByText(/put the key there by hand, then promote it/)).toBeNull();
   });
 
   it('promotes anyway only after the operator confirms, naming what is unconfirmed', async () => {

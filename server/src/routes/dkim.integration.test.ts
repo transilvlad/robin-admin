@@ -186,7 +186,9 @@ describe.skipIf(!RUN)('DKIM signing-key API (integration)', () => {
       ['/api/rspamd', '/dkim/domains', 'GET'], ['/api/rspamd', '/dkim/selectors/1/promote', 'POST'], ['/api/users', '/', 'GET'],
       ['/api/metrics', '/', 'GET'], ['/api/fleet/services', '/', 'GET'], ['/api', '/anything', 'GET'], ['/api', '/anything', 'POST'],
     ]) {
-      expect(hasApiKeyScope(readerRequest, scopeFor(baseUrl, routePath, method))).toBe(false);
+      // A path without a scope is refused to every API key.
+      const scope = scopeFor(baseUrl, routePath, method);
+      expect(scope !== null && hasApiKeyScope(readerRequest, scope), baseUrl + routePath).toBe(false);
     }
   });
 
