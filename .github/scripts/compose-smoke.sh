@@ -20,6 +20,8 @@ esac
 P=(-p "robin-admin-smoke-$LAYOUT" --env-file /dev/null "${FILES[@]}")
 random() { openssl rand -hex "$1"; }
 export SESSION_SECRET=$(random 32) ROBIN_ADMIN_ENCRYPTION_KEY=$(random 32) DB_PASSWORD=$(random 16)
+# The images are built here from source; the Compose file still wants a release named.
+export ROBIN_ADMIN_VERSION=0.0.0
 export ADMIN_HTTPS_PORT=${ADMIN_HTTPS_PORT:-3443}
 export ROBIN_ADMIN_PUBLIC_URL="https://localhost:$ADMIN_HTTPS_PORT"
 BASE="https://localhost:$ADMIN_HTTPS_PORT"
@@ -37,6 +39,10 @@ if [ "$LAYOUT" = suite ]; then
   export SUITE_AGENT_CREDENTIAL=$(random 32) MODULE_PROXY_SECRETS_JSON='{}'
   export SUITE_LOG_MOUNT=$(mktemp -d)
   mkdir -p "$SUITE_LOG_MOUNT/robin"
+  # The suite secret Robin Admin makes Robin's DKIM key reader from, readable by its user.
+  export ROBIN_DKIM_API_KEY_MOUNT=$(mktemp)
+  random 32 > "$ROBIN_DKIM_API_KEY_MOUNT"
+  chmod 644 "$ROBIN_DKIM_API_KEY_MOUNT"
   docker network create suite >/dev/null
   docker run -d --name smoke-suite-postgres --network suite --network-alias postgres-backend \
     -e POSTGRES_DB=robin -e POSTGRES_USER=robin -e "POSTGRES_PASSWORD=$DB_PASSWORD" postgres:18-alpine >/dev/null
@@ -54,6 +60,7 @@ cleanup() {
     docker rm -f smoke-suite-postgres smoke-suite-redis >/dev/null 2>&1
     docker network rm suite >/dev/null 2>&1
     rmdir "$SUITE_LOG_MOUNT/robin" "$SUITE_LOG_MOUNT" 2>/dev/null || true
+    rm -f "$ROBIN_DKIM_API_KEY_MOUNT"
   fi
   rm -f "$JAR"
 }
