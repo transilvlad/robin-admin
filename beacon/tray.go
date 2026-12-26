@@ -52,6 +52,7 @@ type trayUI struct {
 	prompts           map[string]*approvalPrompt
 	askApproval       func(context.Context, api.Approval, string) (api.ApprovalAnswer, error)
 	answerApproval    func(context.Context, string, string, api.ApprovalAnswer) (string, error)
+	reportError       func(error)
 	alertError        string
 	staged            *selfupdate.Staged
 	stageURL          string
@@ -78,7 +79,7 @@ type trayUI struct {
 func runTray(ctx context.Context, store *storage.Store, onReady func()) {
 	updateCtx, cancel := context.WithCancel(ctx)
 	ui := &trayUI{ctx: updateCtx, cancel: cancel, onReady: onReady, store: store, notifySend: notifications.Send,
-		eventsWake: make(chan struct{}, 1), prompts: map[string]*approvalPrompt{}, askApproval: askApproval}
+		eventsWake: make(chan struct{}, 1), prompts: map[string]*approvalPrompt{}, askApproval: askApproval, reportError: showError}
 	ui.client = app.New(ctx, store, version, []string{"approvals"}, ui.refresh)
 	ui.answerApproval = ui.client.AnswerApproval
 	systray.Run(func() { ui.ready(ctx) }, ui.close)

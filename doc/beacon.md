@@ -67,7 +67,8 @@ six-digit number the sign-in page shows and choose **Approve**. A wrong
 number, **Deny** or closing the dialog denies the sign-in; **This wasn't me**
 denies it and alerts administrators. The first answer from any of your devices
 counts, and the dialog closes on your other devices. Requests expire after 2
-minutes. Only the tray app answers approvals, not `--headless`.
+minutes. Only the tray app answers approvals, not `--headless`. When Beacon
+cannot show the dialog it says so; answer on another device or sign in again.
 
 Administrators can also require approval for Robin Admin's own sign-ins and for
 new Beacon devices; see

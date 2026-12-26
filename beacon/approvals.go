@@ -21,6 +21,10 @@ const (
 
 type approvalPrompt struct {
 	cancel context.CancelFunc
+	// done keeps a prompt that was answered, or could not be shown, until its
+	// request is no longer listed: an update already on its way when the answer
+	// was sent must not ask again.
+	done bool
 }
 
 // showApprovals opens a prompt for each new pending approval and closes
@@ -65,7 +69,7 @@ func (ui *trayUI) runPrompt(ctx context.Context, prompt *approvalPrompt, state a
 	defer func() {
 		prompt.cancel()
 		ui.mu.Lock()
-		if ui.prompts[approval.ID] == prompt {
+		if ui.prompts[approval.ID] == prompt && !prompt.done {
 			delete(ui.prompts, approval.ID)
 		}
 		ui.mu.Unlock()
@@ -77,6 +81,8 @@ func (ui *trayUI) runPrompt(ctx context.Context, prompt *approvalPrompt, state a
 	}
 	if err != nil {
 		log.Printf("Robin Admin approval: %v", err)
+		ui.finishPrompt(prompt)
+		go ui.reportError(fmt.Errorf("could not show the approval request from %s. Answer it on another device, or sign in again: %w", approval.AppName, err))
 		return
 	}
 	answerCtx, cancel := context.WithTimeout(ui.ctx, 30*time.Second)
@@ -85,9 +91,18 @@ func (ui *trayUI) runPrompt(ctx context.Context, prompt *approvalPrompt, state a
 		log.Printf("Robin Admin approval: %v", err)
 		var apiErr *api.Error
 		if !errors.As(err, &apiErr) || apiErr.Status != 409 {
-			go showError(fmt.Errorf("could not send your answer: %w", err))
+			// The next update asks again.
+			go ui.reportError(fmt.Errorf("could not send your answer: %w", err))
+			return
 		}
 	}
+	ui.finishPrompt(prompt)
+}
+
+func (ui *trayUI) finishPrompt(prompt *approvalPrompt) {
+	ui.mu.Lock()
+	defer ui.mu.Unlock()
+	prompt.done = true
 }
 
 // approvalDetails is what a prompt shows about an approval request.
