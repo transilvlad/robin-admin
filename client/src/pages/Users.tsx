@@ -23,6 +23,8 @@ export function UsersPage() {
   const [optionalColumns, setOptionalColumns] = useState<string[] | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
+  // What the server says a rename or delete left as it was.
+  const [notice, setNotice] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
@@ -90,16 +92,18 @@ export function UsersPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setNotice('');
     setIsSaving(true);
 
     try {
       if (editingUser) {
-        await usersApi.update(editingUser.id, {
+        const response = await usersApi.update(editingUser.id, {
           email: formEmail !== editingUser.email ? formEmail : undefined,
           password: formPassword || undefined,
           uid: optionalColumns?.includes('uid') ? Number(formUid) : undefined,
           gid: optionalColumns?.includes('gid') ? Number(formGid) : undefined,
         });
+        setNotice(response.message ?? '');
       } else {
         await usersApi.create(formEmail, formPassword, optionalColumns?.includes('uid') ? Number(formUid) : undefined, optionalColumns?.includes('gid') ? Number(formGid) : undefined);
       }
@@ -119,8 +123,10 @@ export function UsersPage() {
   const handleDelete = async (user: MailUser) => {
     if (!(await confirm(`Delete user ${user.email}?`))) return;
 
+    setNotice('');
     try {
-      await usersApi.delete(user.id);
+      const response = await usersApi.delete(user.id);
+      setNotice(response.message ?? '');
       fetchUsers();
     } catch (err) {
       alert(err instanceof ApiError ? err.message : 'Failed to delete user');
@@ -193,6 +199,12 @@ export function UsersPage() {
       {error && (
         <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-sm text-red-600 dark:text-red-400">
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div role="status" className="mb-4 rounded-sm border border-amber-200 bg-amber-50 p-3 text-amber-800 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-300">
+          {notice}
         </div>
       )}
 

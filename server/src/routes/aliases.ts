@@ -21,6 +21,7 @@ import { logAudit, AuditActions } from '../middleware/audit.js';
 import { logger } from '../logger.js';
 import { routeParam } from './params.js';
 import { requireMailboxBackend } from '../middleware/mailboxes.js';
+import { mayChangeMailboxAddresses } from '../middleware/admin-mailbox-guard.js';
 
 const router = Router();
 
@@ -116,6 +117,8 @@ router.post('/auto', requireEditor, async (req: Request, res: Response) => {
       return;
     }
 
+    if (!await mayChangeMailboxAddresses(req, res, [String(source)], true)) return;
+
     const alias = await createAutoAlias(source, destination);
 
     // Audit log
@@ -174,6 +177,8 @@ router.put('/auto/:id', requireEditor, async (req: Request, res: Response) => {
       updates.destination = destination;
     }
 
+    if (!await mayChangeMailboxAddresses(req, res, [oldAlias.source, String(updates.source ?? oldAlias.source)], true)) return;
+
     const alias = await updateAutoAlias(id, updates);
 
     // Audit log
@@ -220,6 +225,8 @@ router.delete('/auto/:id', requireEditor, async (req: Request, res: Response) =>
       });
       return;
     }
+
+    if (!await mayChangeMailboxAddresses(req, res, [alias.source], true)) return;
 
     await deleteAutoAlias(id);
 
@@ -351,6 +358,8 @@ router.post('/', requireEditor, async (req: Request, res: Response) => {
       return;
     }
 
+    if (!await mayChangeMailboxAddresses(req, res, [String(source)])) return;
+
     const alias = await createAlias(source, destination);
 
     // Audit log
@@ -428,6 +437,8 @@ router.put('/:id', requireEditor, async (req: Request, res: Response) => {
       updates.destination = destination;
     }
 
+    if (!await mayChangeMailboxAddresses(req, res, [oldAlias.source, String(updates.source ?? oldAlias.source)])) return;
+
     const alias = await updateAlias(id, updates);
 
     // Audit log
@@ -474,6 +485,8 @@ router.delete('/:id', requireEditor, async (req: Request, res: Response) => {
       });
       return;
     }
+
+    if (!await mayChangeMailboxAddresses(req, res, [alias.source])) return;
 
     await deleteAlias(id);
 

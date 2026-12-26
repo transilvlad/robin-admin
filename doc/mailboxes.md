@@ -34,6 +34,26 @@ schema columns are available through the users API's `extra` map, not arbitrary
 UI form controls. Extra columns that are required need defaults or explicit API
 values. Existing viewer/editor/admin permissions still apply.
 
+Password recovery mails its link to an administrator's login email, so whoever
+controls that mailbox can sign in as that administrator. Only an administrator
+can therefore create, rename, delete or set the password of a mailbox, or create,
+change or delete an alias or auto alias, whose address receives mail for the
+login email of an account with the admin role. Others get HTTP 403.
+
+Robin Admin finds those addresses by following each such login email, enabled or
+not, through aliases, auto aliases (domain aliases included) and the domain's
+catch-all mailbox, one after the other, up to where the mail is stored. Every
+address on the way is protected, with and without its `+tag`, and so are the
+sources that would take its mail over: its bare local part, its `@domain`
+catch-all and, for an auto alias, any matching pattern. In a mailbox or alias
+address `_` and `%` stand for themselves. When the mail passes through more than
+100 aliases in a row or 1,000 addresses, only an administrator can change any
+mailbox or alias. An alias that leads to a mailbox on another system is followed
+no further than that address.
+
+Setting other columns of such a mailbox through `extra` is refused in the same
+way. Domains and their catch-all always need an administrator.
+
 ## Users
 
 Manage Dovecot mailbox users (virtual email accounts).
@@ -57,6 +77,10 @@ Manage Dovecot mailbox users (virtual email accounts).
 4. Customize UID/GID if these fields are supported (defaults: 5000; accepted range: 0-2147483647)
 5. Home and Maildir are auto-generated from email when those columns exist
 
+The address must be a plain mail address, without spaces, consecutive dots or a
+slash, and is stored in lower case. An existing mailbox whose address does not
+fit keeps working and can still get a new password. A password must not be empty.
+
 > **Gotcha**: The password is hashed using SHA512-CRYPT format compatible with Dovecot. The hash includes `{SHA512-CRYPT}` prefix.
 
 ### Password format
@@ -75,6 +99,19 @@ its auth cache for next-login revocation; active sessions still require a kick o
 reconnect. Admin-console password recovery and sessions are separate from mailbox
 authentication. This editor does not provision mailbox self-service login,
 MFA, OAuth tokens or protocol app passwords.
+
+### What deleting and renaming do not do
+
+Robin Admin changes the account's row only. Deleting a mailbox leaves its mail
+where the mail server stores it, and does not end IMAP/POP sessions that are
+signed in. **A mailbox created later with the same address opens the old mail.**
+Remove the old mail on the mail server first (for example with
+`doveadm expunge -u user mailbox '*' all`, or by deleting the mailbox tree in
+Cyrus) when the address goes to someone else.
+
+Renaming does not move mail either: it stays under the old address, and the
+renamed mailbox may start empty. Move it on the mail server. The API's answers
+to both say so in `message`.
 
 A mailbox referenced as a domain catch-all cannot be deleted until that reference
 is removed. Admin reports this as HTTP 409 instead of implying deletion succeeded.

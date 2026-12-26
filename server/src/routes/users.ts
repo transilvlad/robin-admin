@@ -20,8 +20,23 @@ import { logAudit, AuditActions } from '../middleware/audit.js';
 import { logger } from '../logger.js';
 import { routeParam } from './params.js';
 import { requireMailboxBackend } from '../middleware/mailboxes.js';
+import { mayChangeMailboxAddresses } from '../middleware/admin-mailbox-guard.js';
+import { normalizeMailAddress } from '../db/queries/mail-policy.js';
 
 const router = Router();
+
+/**
+ * The canonical form of a mailbox address, or null when it is not one. The
+ * address becomes a directory path, so it must not hold a slash either.
+ */
+function mailboxAddress(value: unknown): string | null {
+  try {
+    const address = normalizeMailAddress(value);
+    return address.includes('/') ? null : address;
+  } catch {
+    return null;
+  }
+}
 
 // All routes require authentication
 router.use(requireAuth);
@@ -123,10 +138,10 @@ router.get('/:id', requireViewer, async (req: Request, res: Response) => {
 router.post('/', requireEditor, async (req: Request, res: Response) => {
   try {
     // Additional fields must be supported by the selected mailbox schema.
-    const { email, password, uid, gid, extra } = req.body;
+    const { password, uid, gid, extra } = req.body;
 
     // Validate required fields
-    if (!email || !password) {
+    if (!req.body.email || !password || typeof password !== 'string') {
       res.status(400).json({
         success: false,
         error: 'Email and password are required',
@@ -135,14 +150,15 @@ router.post('/', requireEditor, async (req: Request, res: Response) => {
     }
 
     // Validate email format
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    const email = mailboxAddress(req.body.email);
+    if (!email) {
       res.status(400).json({
         success: false,
         error: 'Invalid email format',
       });
       return;
     }
+    if (!await mayChangeMailboxAddresses(req, res, [email])) return;
 
     // Check if user already exists
     const existing = await getUserByEmail(email);
@@ -226,7 +242,7 @@ router.put('/:id', requireEditor, async (req: Request, res: Response) => {
       return;
     }
 
-    const { email, password, uid, gid, extra } = req.body;
+    const { password, uid, gid, extra } = req.body;
     const updates: {
       email?: string;
       passwordHash?: string;
@@ -236,9 +252,9 @@ router.put('/:id', requireEditor, async (req: Request, res: Response) => {
     } = {};
 
     // Validate and set email
-    if (email !== undefined) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(email)) {
+    if (req.body.email !== undefined && String(req.body.email).toLowerCase() !== oldUser.email.toLowerCase()) {
+      const email = mailboxAddress(req.body.email);
+      if (!email) {
         res.status(400).json({
           success: false,
           error: 'Invalid email format',
@@ -247,19 +263,29 @@ router.put('/:id', requireEditor, async (req: Request, res: Response) => {
       }
 
       // Check if email is taken by another user
-      if (email.toLowerCase() !== oldUser.email.toLowerCase()) {
-        const existing = await getUserByEmail(email);
-        if (existing) {
-          res.status(400).json({
-            success: false,
-            error: 'A user with this email already exists',
-          });
-          return;
-        }
+      const existing = await getUserByEmail(email);
+      if (existing) {
+        res.status(400).json({
+          success: false,
+          error: 'A user with this email already exists',
+        });
+        return;
       }
 
       updates.email = email;
     }
+
+    if (password !== undefined && (typeof password !== 'string' || !password)) {
+      res.status(400).json({
+        success: false,
+        error: 'Password must not be empty',
+      });
+      return;
+    }
+    // A schema's own columns can hold a forward or a path, so they count too.
+    const extraChanged = Object.entries(extra ?? {}).some(([key, value]) => oldUser.extra?.[key] !== value);
+    if ((updates.email !== undefined || password !== undefined || extraChanged)
+      && !await mayChangeMailboxAddresses(req, res, [oldUser.email, ...(updates.email ? [updates.email] : [])])) return;
 
     // Hash new password if provided
     if (password !== undefined) {
@@ -284,12 +310,15 @@ router.put('/:id', requireEditor, async (req: Request, res: Response) => {
       entityType: 'user',
       entityId: id.toString(),
       oldValues: { email: oldUser.email },
-      newValues: { email: user?.email },
+      newValues: { email: user?.email, ...(password !== undefined && { passwordChanged: true }) },
     });
 
     res.json({
       success: true,
       data: user,
+      ...(updates.email !== undefined && {
+        message: 'Mailbox renamed. Mail already stored stays under the old address, and signed-in mail sessions are not ended.',
+      }),
     });
   } catch (error) {
     logger.error('Failed to update user', { error: (error as Error).message });
@@ -338,6 +367,8 @@ router.delete('/:id', requireEditor, async (req: Request, res: Response) => {
       return;
     }
 
+    if (!await mayChangeMailboxAddresses(req, res, [user.email])) return;
+
     await deleteUser(id);
 
     // Audit log
@@ -351,7 +382,8 @@ router.delete('/:id', requireEditor, async (req: Request, res: Response) => {
 
     res.json({
       success: true,
-      message: 'User deleted successfully',
+      message: 'Mailbox account deleted. Its stored mail is kept and signed-in mail sessions are not ended: '
+        + 'a new mailbox with the same address opens the old mail.',
     });
   } catch (error) {
     logger.error('Failed to delete user', { error: (error as Error).message });

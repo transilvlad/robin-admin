@@ -280,3 +280,55 @@ export async function autoAliasesTableExists(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Where mail for these lower-case addresses goes next: one row for each
+ * destination that an alias, an auto alias or a domain's catch-all gives one of
+ * them. Follows the order Robin and Postfix use: an alias of the exact address
+ * comes first, then one of the bare local part or of `@domain`; an auto alias
+ * and the catch-all apply only to an address that is no mailbox.
+ */
+export async function listMailRoutes(addresses: string[]): Promise<Array<{ address: string; destination: string }>> {
+  const [hasAliases, hasAutoAliases, hasDomains] = await Promise.all([
+    tableHasColumns('aliases', ['source', 'destination']),
+    tableHasColumns('auto_aliases', ['source', 'destination']),
+    tableHasColumns('mail_domains', ['domain', 'plus_addressing', 'catch_all']),
+  ]);
+  const routes: string[] = [];
+  if (hasAliases) {
+    routes.push(
+      'SELECT k.address, a.destination FROM known k JOIN aliases a ON lower(a.source) = k.address',
+      "SELECT k.address, a.destination FROM known k JOIN aliases a ON NOT k.aliased AND lower(a.source) IN (k.local, '@' || k.domain)",
+    );
+  }
+  if (hasAutoAliases) {
+    // The source is a LIKE pattern; without an escape character none is malformed.
+    routes.push(`SELECT k.address, a.destination FROM known k JOIN auto_aliases a ON NOT k.aliased AND NOT k.mailbox
+      AND (k.address LIKE lower(a.source) ESCAPE '' OR lower(a.source) IN (k.local, '@' || k.domain))`);
+  }
+  if (hasDomains) {
+    routes.push(`SELECT k.address, d.catch_all AS destination FROM known k JOIN mail_domains d ON lower(d.domain) = k.domain
+      AND NOT k.aliased AND NOT k.mailbox AND NOT (d.plus_addressing AND strpos(k.local, '+') > 1)`);
+  }
+  if (!routes.length) return [];
+  const aliased = hasAliases ? "EXISTS (SELECT 1 FROM aliases WHERE lower(source) = address AND destination <> '')" : 'false';
+  const result = await query<{ address: string; destination: string }>(
+    `WITH known AS (
+       SELECT address, regexp_replace(address, '@[^@]*$', '') AS local, substring(address from '[^@]*$') AS domain,
+         ${aliased} AS aliased, EXISTS (SELECT 1 FROM users WHERE lower(email) = address) AS mailbox
+       FROM unnest($1::text[]) AS address
+     )
+     SELECT address, destination FROM (${routes.join(' UNION ')}) AS routes WHERE destination <> ''`,
+    [addresses]
+  );
+  return result.rows;
+}
+
+async function tableHasColumns(table: string, columns: string[]): Promise<boolean> {
+  const result = await query<{ exists: boolean }>(
+    `SELECT COUNT(*) = $3 AS exists FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = $1 AND column_name = ANY($2::text[])`,
+    [table, columns, columns.length]
+  );
+  return result.rows[0]?.exists ?? false;
+}
