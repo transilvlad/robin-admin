@@ -40,6 +40,7 @@ import { stopBeaconEventPolls } from './services/beacon-events.js';
 import { testConnection, closePool, queryTimeoutMillis } from './db/connection.js';
 import { initializeSchema } from './db/schema.js';
 import { getConfig, startReportingMaintenanceScheduler, stopReportingMaintenanceScheduler } from './db/queries/config.js';
+import { dropLegacySessionCookie, SESSION_COOKIE } from './middleware/session-cookie.js';
 import { attachApiKey, csrfProtection, enforceIpJail, enforceIpRestrictions, enforceSessionPolicy, getClientRateKey, isLoopbackConnection, parseList, startTrustedProxyRefresh, stopTrustedProxyRefresh } from './middleware/security.js';
 import { requestContext } from './middleware/request-context.js';
 
@@ -299,11 +300,16 @@ sessionPool.on('error', (error) => {
   });
 });
 
+// A configured cookie domain never left a second session cookie behind.
+if (!config.cookieDomain) {
+  app.use(dropLegacySessionCookie);
+}
+
 // Session configuration with PostgreSQL store
 app.use(session({
   store: new SessionStore(sessionPool),
   secret: config.sessionSecret,
-  name: 'robin.admin.sid',
+  name: SESSION_COOKIE,
   resave: false,
   saveUninitialized: false,
   cookie: {

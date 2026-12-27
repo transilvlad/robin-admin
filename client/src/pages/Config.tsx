@@ -957,7 +957,7 @@ export function ConfigPageView({ section = 'security' }: { section?: ConfigSecti
       <ReadOnlyList
         items={[
           { label: 'Environment', value: runtime?.nodeEnv ?? 'Unknown' },
-          { label: 'Cookie domain', value: runtime?.cookieDomain ?? 'Unknown' },
+          { label: 'Cookie domain', value: runtime ? runtime.cookieDomain || 'Host only' : 'Unknown' },
           { label: 'Secure cookie', value: <StatusBadge tone={runtime?.cookieSecure ? 'success' : 'warning'}>{runtime?.cookieSecure ? 'Enabled' : 'Disabled'}</StatusBadge> },
           { label: 'Body limit', value: runtime?.bodyLimit ?? 'Unknown' },
           { label: 'API rate limit', value: runtime ? `${runtime.rateLimit.maxRequests} per ${formatDurationMs(runtime.rateLimit.windowMs)}` : 'Unknown' },

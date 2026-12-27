@@ -22,6 +22,7 @@ import {
   recordLoginAttempt,
 } from '../db/queries/security.js';
 import { getClientRateKey, getCsrfToken, getTrustedClientIp } from '../middleware/security.js';
+import { SESSION_COOKIE } from '../middleware/session-cookie.js';
 import { logger } from '../logger.js';
 import { rateLimit } from 'express-rate-limit';
 import { config } from '../config.js';
@@ -466,7 +467,7 @@ router.post('/logout', requireAuth, async (req: Request, res: Response) => {
         return;
       }
 
-      res.clearCookie('robin.admin.sid', {
+      res.clearCookie(SESSION_COOKIE, {
         domain: config.nodeEnv === 'production' ? config.cookieDomain : undefined,
         path: config.cookiePath,
         secure: config.cookieSecure,

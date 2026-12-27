@@ -45,7 +45,7 @@ missing or left at a known default.
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `COOKIE_SECURE` | on in production | Marks the session cookie HTTPS-only. Turn off only for plain-HTTP development. |
-| `COOKIE_DOMAIN` | `localhost` | Cookie domain in production. |
+| `COOKIE_DOMAIN` | none | Domain of the session cookie in production. Unset, the cookie belongs to the host name the UI was opened under, whichever that is; set it only to share the session with that domain's subdomains. |
 | `COOKIE_PATH` | `/` | Cookie path; set it to the base path when the UI is served under one. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Window for the API rate limits. |
 | `RATE_LIMIT_MAX_REQUESTS` | `100` | Requests per window per client IP; signed-in admins get five times this, per account. Agents and telemetry senders get ten times this. Loopback requests are not limited. |

@@ -266,7 +266,8 @@ export const config: Config = {
   nodeEnv: getEnv('NODE_ENV', 'development'),
   publicBaseUrl: getPublicBaseUrl(),
   sessionSecret,
-  cookieDomain: getEnv('COOKIE_DOMAIN', 'localhost'),
+  // Unset keeps the session cookie on the host name the UI was opened under.
+  cookieDomain: getEnv('COOKIE_DOMAIN', ''),
   cookiePath: getCookiePath(),
   cookieSecure: getEnvBool('COOKIE_SECURE', (process.env.NODE_ENV || 'development') === 'production'),
   allowedOrigins: getEnv('ALLOWED_ORIGINS', '')
