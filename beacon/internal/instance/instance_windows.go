@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 func Lock(dir string) (func(), error) {
@@ -27,7 +29,7 @@ func Lock(dir string) (func(), error) {
 		if handle != 0 {
 			windows.CloseHandle(handle)
 		}
-		return nil, errors.New("Robin Beacon is already running")
+		return nil, errors.New(branding.Name + " is already running")
 	}
 	if err != nil {
 		return nil, err

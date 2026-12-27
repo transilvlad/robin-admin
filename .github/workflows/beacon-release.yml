@@ -38,6 +38,16 @@ jobs:
           go test ./...
           go vet ./...
           go build ./...
+      # Releases are the only other place this runs, too late to find it broken.
+      - name: Package the macOS app
+        if: runner.os == 'macOS'
+        working-directory: beacon
+        env:
+          BEACON_VERSION: v0.0.0
+        run: |
+          bash scripts/package-macos.sh
+          test -s dist/robin-beacon-darwin-universal.zip
+          test "$(package/*.app/Contents/MacOS/RobinBeacon --version)" = "$BEACON_VERSION"
 
   build:
     name: Package ${{ matrix.target }}
@@ -89,6 +99,8 @@ jobs:
         shell: pwsh
         env:
           ARCH: ${{ matrix.arch }}
+          BEACON_WINDOWS_CERTIFICATE: ${{ secrets.BEACON_WINDOWS_CERTIFICATE }}
+          BEACON_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.BEACON_WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Force dist, package | Out-Null
           go run ./cmd/beacon-icon -output dist\robin.ico
@@ -104,6 +116,7 @@ jobs:
           $flags = "-s -w -H windowsgui -X main.version=$env:BEACON_VERSION -X main.updatePublicKey=$env:BEACON_UPDATE_PUBLIC_KEY"
           go build -trimpath -ldflags $flags -o "dist\$binary" .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/sign-windows.ps1 "dist\$binary"
           Copy-Item "dist\$binary" package\
           Copy-Item ..\LICENSE package\LICENSE.txt
           Compress-Archive -Path package\* -DestinationPath "dist\robin-beacon-windows-$env:ARCH.zip"
@@ -122,9 +135,10 @@ jobs:
             -ldflags "-s -w -X main.version=$BEACON_VERSION -X main.updatePublicKey=$BEACON_UPDATE_PUBLIC_KEY" \
             -o "dist/$binary" .
           cp "dist/$binary" package/robin-beacon
-          cp internal/icon/robin.png package/robin-beacon.png
+          cp branding/icon.png package/robin-beacon.png
           cp ../LICENSE package/LICENSE.txt
-          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Robin Beacon' \
+          name=$(go run ./cmd/beacon-branding | sed -n 's/^BEACON_NAME=//p')
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' "Name=$name" \
             'Exec=robin-beacon' 'Icon=robin-beacon' 'Terminal=false' \
             'Categories=Network;Security;' > package/robin-beacon.desktop
           tar -C package -czf "dist/robin-beacon-linux-$ARCH.tar.gz" \
@@ -133,38 +147,13 @@ jobs:
         if: matrix.platform == 'darwin'
         working-directory: beacon
         shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist "package/Robin Beacon.app/Contents/MacOS" \
-            "package/Robin Beacon.app/Contents/Resources" package/robin.iconset
-          go run ./cmd/beacon-licenses -goos darwin -goarch amd64 \
-            -output "package/Robin Beacon.app/Contents/Resources/third-party-licenses"
-          go run ./cmd/beacon-licenses -goos darwin -goarch arm64 \
-            -output "package/Robin Beacon.app/Contents/Resources/third-party-licenses"
-          flags="-s -w -X main.version=$BEACON_VERSION -X main.updatePublicKey=$BEACON_UPDATE_PUBLIC_KEY"
-          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" \
-            go build -trimpath -ldflags "$flags" -o package/beacon-amd64 .
-          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CC="clang -arch arm64" \
-            go build -trimpath -ldflags "$flags" -o package/beacon-arm64 .
-          lipo -create package/beacon-amd64 package/beacon-arm64 -output dist/robin-beacon-darwin-universal
-          cp dist/robin-beacon-darwin-universal "package/Robin Beacon.app/Contents/MacOS/RobinBeacon"
-          cp ../LICENSE "package/Robin Beacon.app/Contents/Resources/LICENSE.txt"
-          for size in 16 32 128 256 512; do
-            sips -z "$size" "$size" internal/icon/robin.png --out "package/robin.iconset/icon_${size}x${size}.png" >/dev/null
-            double=$((size * 2))
-            sips -z "$double" "$double" internal/icon/robin.png --out "package/robin.iconset/icon_${size}x${size}@2x.png" >/dev/null
-          done
-          iconutil -c icns package/robin.iconset -o "package/Robin Beacon.app/Contents/Resources/robin.icns"
-          short_version=${BEACON_VERSION#v}
-          short_version=${short_version%%-*}
-          /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string com.robin-admin.beacon' \
-            -c 'Add :CFBundleName string Robin Beacon' -c 'Add :CFBundleDisplayName string Robin Beacon' \
-            -c 'Add :CFBundleExecutable string RobinBeacon' -c 'Add :CFBundlePackageType string APPL' \
-            -c 'Add :CFBundleIconFile string robin' -c 'Add :LSUIElement bool true' \
-            -c "Add :CFBundleShortVersionString string $short_version" \
-            "package/Robin Beacon.app/Contents/Info.plist"
-          codesign --force --deep --sign - "package/Robin Beacon.app"
-          ditto -c -k --sequesterRsrc --keepParent "package/Robin Beacon.app" dist/robin-beacon-darwin-universal.zip
+        env:
+          BEACON_MACOS_CERTIFICATE: ${{ secrets.BEACON_MACOS_CERTIFICATE }}
+          BEACON_MACOS_CERTIFICATE_PASSWORD: ${{ secrets.BEACON_MACOS_CERTIFICATE_PASSWORD }}
+          BEACON_NOTARY_KEY: ${{ secrets.BEACON_NOTARY_KEY }}
+          BEACON_NOTARY_KEY_ID: ${{ secrets.BEACON_NOTARY_KEY_ID }}
+          BEACON_NOTARY_ISSUER_ID: ${{ secrets.BEACON_NOTARY_ISSUER_ID }}
+        run: bash scripts/package-macos.sh
       - name: Upload package and update binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

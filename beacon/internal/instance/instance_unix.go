@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 func Lock(dir string) (func(), error) {
@@ -28,7 +30,7 @@ func Lock(dir string) (func(), error) {
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		unix.Close(fd)
-		return nil, fmt.Errorf("Robin Beacon is already running: %w", err)
+		return nil, fmt.Errorf("%s is already running: %w", branding.Name, err)
 	}
 	return func() { _ = unix.Close(fd) }, nil
 }

@@ -12,9 +12,9 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/windows"
-)
 
-const windowsAppID = "RobinMTA.RobinBeacon"
+	"github.com/transilvlad/robin-admin/beacon/branding"
+)
 
 type windowsSettingsError struct {
 	message string
@@ -39,13 +39,13 @@ func Send(ctx context.Context, message string) error {
 	if err := ensureWindowsShortcut(); err != nil {
 		return err
 	}
-	return showWindowsToast(ctx, windowsAppID, message)
+	return showWindowsToast(ctx, branding.WindowsAppID, message)
 }
 
 func showWindowsToast(ctx context.Context, appID, message string) error {
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsToastScript)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Env = append(os.Environ(), "ROBIN_BEACON_TOAST_APP_ID="+appID, "ROBIN_BEACON_TOAST_MESSAGE="+message)
+	cmd.Env = append(os.Environ(), "ROBIN_BEACON_TOAST_APP_ID="+appID, "ROBIN_BEACON_TOAST_TITLE="+branding.Name, "ROBIN_BEACON_TOAST_MESSAGE="+message)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil
@@ -61,7 +61,7 @@ func windowsToastError(output string, cause error) error {
 	case "NOTIFICATION_SETTING:DisabledForUser":
 		return &windowsSettingsError{message: "Windows notifications are off; enable them in Settings > System > Notifications"}
 	case "NOTIFICATION_SETTING:DisabledForApplication":
-		return &windowsSettingsError{message: "Robin Beacon notifications are off in Windows settings"}
+		return &windowsSettingsError{message: branding.Name + " notifications are off in Windows settings"}
 	case "NOTIFICATION_SETTING:DisabledByGroupPolicy":
 		return errors.New("Windows notifications are disabled by group policy")
 	case "NOTIFICATION_SETTING:DisabledByManifest":
@@ -80,7 +80,8 @@ try {
     [void][Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]
     [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-    $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Robin Beacon</text><text></text></binding></visual></toast>')
+    $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text></text><text></text></binding></visual></toast>')
+    [void]$xml.GetElementsByTagName('text').Item(0).AppendChild($xml.CreateTextNode($env:ROBIN_BEACON_TOAST_TITLE))
     [void]$xml.GetElementsByTagName('text').Item(1).AppendChild($xml.CreateTextNode($env:ROBIN_BEACON_TOAST_MESSAGE))
     $toast = New-Object Windows.UI.Notifications.ToastNotification $xml
     $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:ROBIN_BEACON_TOAST_APP_ID)

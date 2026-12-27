@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/transilvlad/robin-admin/beacon/branding"
 	"github.com/transilvlad/robin-admin/beacon/internal/api"
 )
 
@@ -50,7 +51,7 @@ func deviceName(name string) string {
 		}
 	}
 	if len(result) == 0 {
-		return "Robin Beacon device"
+		return branding.Name + " device"
 	}
 	return string(result)
 }

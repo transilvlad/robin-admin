@@ -47,21 +47,13 @@ func Begin(staged *Staged) error {
 	if err := validatePaths(staged.Path, staged.Target, marker, nonce); err != nil {
 		return err
 	}
-	file, err := os.Open(staged.Path)
-	if err != nil {
+	if err := verifyStaged(staged.Path, staged.SHA256); err != nil {
 		return err
 	}
-	digest := sha256.New()
-	_, err = io.Copy(digest, file)
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), staged.SHA256) {
-		return errors.New("staged Beacon update no longer matches its signed checksum")
+	if staged.PackageSHA256 != "" {
+		if err := verifyStaged(packagePath(staged.Path), staged.PackageSHA256); err != nil {
+			return err
+		}
 	}
 	cmd := exec.Command(staged.Path, "--beacon-apply", "--beacon-target", staged.Target,
 		"--beacon-marker", marker, "--beacon-nonce", nonce)
@@ -69,6 +61,22 @@ func Begin(staged *Staged) error {
 		return fmt.Errorf("start update helper: %w", err)
 	}
 	return cmd.Process.Release()
+}
+
+func verifyStaged(path, expected string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	digest := sha256.New()
+	_, err = io.Copy(digest, file)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), expected) {
+		return errors.New("staged Beacon update no longer matches its signed checksum")
+	}
+	return nil
 }
 
 func waitForInstance(ctx context.Context, lockDir string) (func(), error) {
@@ -104,19 +112,14 @@ func Apply(target, marker, nonce, lockDir string) error {
 	if err != nil {
 		return err
 	}
-	backup := stage + ".backup"
-	if err := replace(target, stage, backup); err != nil {
-		release()
+	installed, err := install(target, stage)
+	release()
+	if err != nil {
 		return errors.Join(err, restartPrevious(target))
 	}
-	if err := resignBundle(target); err != nil {
-		release()
-		return rollback(target, backup, lockDir, fmt.Errorf("sign updated application: %w", err))
-	}
-	release()
 	cmd := exec.Command(target, "--beacon-confirm", marker, "--beacon-nonce", nonce)
 	if err := cmd.Start(); err != nil {
-		return rollback(target, backup, lockDir, fmt.Errorf("start updated Beacon: %w", err))
+		return rollback(target, installed, lockDir, fmt.Errorf("start updated Beacon: %w", err))
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
@@ -131,19 +134,45 @@ func Apply(target, marker, nonce, lockDir string) error {
 				if err := os.Remove(marker); err != nil {
 					return fmt.Errorf("update started but its confirmation could not be removed: %w", err)
 				}
-				if err := os.Remove(backup); err != nil {
+				if err := installed.finish(); err != nil {
 					return fmt.Errorf("update started but its backup could not be removed: %w", err)
 				}
 				return nil
 			}
 		case err := <-exited:
-			return rollback(target, backup, lockDir, fmt.Errorf("updated Beacon exited before becoming ready: %v", err))
+			return rollback(target, installed, lockDir, fmt.Errorf("updated Beacon exited before becoming ready: %v", err))
 		case <-timer.C:
 			_ = cmd.Process.Kill()
 			<-exited
-			return rollback(target, backup, lockDir, errors.New("updated Beacon did not become ready"))
+			return rollback(target, installed, lockDir, errors.New("updated Beacon did not become ready"))
 		}
 	}
+}
+
+// installation is an update in place that can still be undone.
+type installation struct {
+	restore, finish func() error
+}
+
+func install(target, stage string) (installation, error) {
+	if bundleContents(target) != "" {
+		if _, err := os.Lstat(packagePath(stage)); err == nil {
+			return replaceBundle(target, stage)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return installation{}, err
+		}
+	}
+	backup := stage + ".backup"
+	if err := replace(target, stage, backup); err != nil {
+		return installation{}, err
+	}
+	if err := resignBundle(target); err != nil {
+		return installation{}, errors.Join(fmt.Errorf("sign updated application: %w", err), restore(target, backup))
+	}
+	return installation{
+		restore: func() error { return restore(target, backup) },
+		finish:  func() error { return os.Remove(backup) },
+	}, nil
 }
 
 func replace(target, stage, backup string) error {
@@ -207,14 +236,14 @@ func restore(target, backup string) error {
 	return nil
 }
 
-func rollback(target, backup, lockDir string, cause error) error {
+func rollback(target string, installed installation, lockDir string, cause error) error {
 	waitCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	release, err := waitForInstance(waitCtx, lockDir)
 	if err != nil {
 		return errors.Join(cause, err)
 	}
-	if err := restore(target, backup); err != nil {
+	if err := installed.restore(); err != nil {
 		release()
 		return errors.Join(cause, err)
 	}

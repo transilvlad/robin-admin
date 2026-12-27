@@ -13,6 +13,7 @@ import (
 
 	"fyne.io/systray"
 	"github.com/ncruces/zenity"
+	"github.com/transilvlad/robin-admin/beacon/branding"
 	"github.com/transilvlad/robin-admin/beacon/internal/api"
 	"github.com/transilvlad/robin-admin/beacon/internal/app"
 	"github.com/transilvlad/robin-admin/beacon/internal/auth"
@@ -86,9 +87,9 @@ func runTray(ctx context.Context, store *storage.Store, onReady func()) {
 }
 
 func (ui *trayUI) ready(ctx context.Context) {
-	systray.SetTitle("Robin Beacon")
-	systray.SetTooltip("Robin Beacon")
-	ui.title = systray.AddMenuItem("Robin Beacon", "")
+	systray.SetTitle(branding.Name)
+	systray.SetTooltip(branding.Name)
+	ui.title = systray.AddMenuItem(branding.Name, "")
 	ui.title.Disable()
 	ui.status = systray.AddMenuItem("Signed out", "")
 	ui.status.Disable()
@@ -101,7 +102,7 @@ func (ui *trayUI) ready(ctx context.Context) {
 	ui.update = systray.AddMenuItem("Update now", "Refresh known addresses now")
 	ui.open = systray.AddMenuItem("Open Robin Admin", "Manage your devices")
 	systray.AddSeparator()
-	ui.start = systray.AddMenuItemCheckbox("Start at login", "Launch Beacon when you sign in", false)
+	ui.start = systray.AddMenuItemCheckbox("Start at login", "Launch "+branding.Name+" when you sign in", false)
 	enabled, err := ui.store.NotificationsEnabled()
 	if err != nil {
 		go showError(fmt.Errorf("could not read notification preference: %w", err))
@@ -117,11 +118,11 @@ func (ui *trayUI) ready(ctx context.Context) {
 	ui.mu.Lock()
 	ui.setAlertsStateLocked(alerts)
 	ui.mu.Unlock()
-	ui.alertsMenu = systray.AddMenuItemCheckbox("Robin Admin alerts", "Show Robin Admin alerts sent to the Robin Beacon destination", alerts)
+	ui.alertsMenu = systray.AddMenuItemCheckbox("Robin Admin alerts", "Show Robin Admin alerts sent to the desktop destination", alerts)
 	ui.alertsMenu.Hide()
 	ui.restart = systray.AddMenuItem("Restart to update", "Install the verified update")
 	ui.restart.Hide()
-	ui.about = systray.AddMenuItem("About", "About Robin Beacon")
+	ui.about = systray.AddMenuItem("About", "About "+branding.Name)
 	systray.AddSeparator()
 	ui.signOut = systray.AddMenuItem("Sign out", "Revoke the device and expire its addresses")
 	ui.quit = systray.AddMenuItem("Quit", "Exit without revoking the device")
@@ -138,7 +139,7 @@ func (ui *trayUI) ready(ctx context.Context) {
 		fallback, err := ui.client.Restore()
 		ui.signIn.Enable()
 		if err != nil {
-			showError(fmt.Errorf("could not restore the Beacon session: %w", err))
+			showError(fmt.Errorf("could not restore the %s session: %w", branding.Name, err))
 		} else {
 			if ui.onReady != nil {
 				ui.onReady()
@@ -171,7 +172,7 @@ func (ui *trayUI) ready(ctx context.Context) {
 			case <-ui.restart.ClickedCh:
 				go ui.restartAction()
 			case <-ui.about.ClickedCh:
-				go showInfo("Robin Beacon " + version + "\n\nConnect Beacon to your Robin Admin account with browser sign-in and device approval. Keep network addresses current, check status, refresh on demand, and receive optional desktop notifications. Administrators can also receive Robin Admin alerts.")
+				go showInfo(branding.Name + " " + version + "\n\nConnect " + branding.Name + " to your Robin Admin account with browser sign-in and device approval. Keep network addresses current, check status, refresh on demand, and receive optional desktop notifications. Administrators can also receive Robin Admin alerts.")
 			case <-ui.signOut.ClickedCh:
 				go ui.signOutAction(ctx)
 			case <-ui.quit.ClickedCh:
@@ -272,7 +273,7 @@ func (ui *trayUI) scheduleUpdateLocked(state app.State) {
 		target = *state.Sync.ServerVersion
 	}
 	if ui.staged != nil && (ui.staged.Version != target || ui.stageURL != state.Sync.UpdateURL) {
-		if err := os.Remove(ui.staged.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ui.staged.Remove(); err != nil {
 			ui.updateError = fmt.Sprintf("could not remove an outdated staged update: %v", err)
 			log.Print(ui.updateError)
 		}
@@ -385,7 +386,7 @@ func (ui *trayUI) signInAction(ctx context.Context) {
 		return
 	}
 	defer ui.busy.Store(false)
-	server, err := zenity.Entry("Enter your Robin Admin URL:", zenity.Title("Sign in to Robin Beacon"), zenity.EntryText("https://"))
+	server, err := zenity.Entry("Enter your Robin Admin URL:", zenity.Title("Sign in to "+branding.Name), zenity.EntryText("https://"))
 	if errors.Is(err, zenity.ErrCanceled) {
 		return
 	}
@@ -711,7 +712,7 @@ type notificationSettingsError interface {
 func showNotificationError(err error) {
 	handleNotificationError(err, func(message string) error {
 		return zenity.Question(message+"\n\nOpen Windows notification settings?",
-			zenity.Title("Robin Beacon"), zenity.OKLabel("Open settings"), zenity.CancelLabel("Not now"))
+			zenity.Title(branding.Name), zenity.OKLabel("Open settings"), zenity.CancelLabel("Not now"))
 	}, showError)
 }
 
@@ -738,7 +739,7 @@ func (ui *trayUI) signOutAction(ctx context.Context) {
 	}
 	defer ui.busy.Store(false)
 	if err := zenity.Question("Sign out and expire this device's known addresses immediately?",
-		zenity.Title("Sign out of Robin Beacon"), zenity.OKLabel("Sign out")); err != nil {
+		zenity.Title("Sign out of "+branding.Name), zenity.OKLabel("Sign out")); err != nil {
 		if !errors.Is(err, zenity.ErrCanceled) {
 			showError(err)
 		}
@@ -774,13 +775,13 @@ func statusText(state app.State) string {
 }
 
 func showInfo(message string) {
-	if err := zenity.Info(message, zenity.Title("Robin Beacon")); err != nil {
+	if err := zenity.Info(message, zenity.Title(branding.Name)); err != nil {
 		log.Printf("show Beacon dialog: %v; %s", err, message)
 	}
 }
 
 func showError(err error) {
-	if dialogErr := zenity.Error(err.Error(), zenity.Title("Robin Beacon")); dialogErr != nil {
+	if dialogErr := zenity.Error(err.Error(), zenity.Title(branding.Name)); dialogErr != nil {
 		log.Printf("Beacon error: %v (dialog: %v)", err, dialogErr)
 	}
 }

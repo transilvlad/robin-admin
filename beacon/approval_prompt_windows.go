@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 // The approval prompt is a small window of its own on Windows: zenity's list and
@@ -342,7 +344,7 @@ func showApprovalWindow(ctx context.Context, details approvalDetails) (promptRes
 
 	instance, _, _ := procGetModuleHandleW.Call(0)
 	hwnd, _, err := procCreateWindowExW.Call(exStyle, uintptr(unsafe.Pointer(promptClassName)),
-		uintptr(unsafe.Pointer(utf16("Robin Beacon"))), style,
+		uintptr(unsafe.Pointer(utf16(branding.Name))), style,
 		uintptr(left), uintptr(top), uintptr(outerWidth), uintptr(outerHeight), 0, 0, instance, 0)
 	if hwnd == 0 {
 		return promptResult{}, fmt.Errorf("%w: create window: %v", errPromptUnavailable, err)

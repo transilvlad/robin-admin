@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/transilvlad/robin-admin/beacon/branding"
 	"github.com/transilvlad/robin-admin/beacon/internal/api"
 	"github.com/transilvlad/robin-admin/beacon/internal/auth"
 	"github.com/transilvlad/robin-admin/beacon/internal/storage"
@@ -204,7 +205,7 @@ func (a *App) SignOut(ctx context.Context) error {
 		if loadErr != nil {
 			return errors.Join(fmt.Errorf("could not revoke device: %w", err), loadErr)
 		}
-		return fmt.Errorf("could not revoke device; Beacon remains signed in: %w", err)
+		return fmt.Errorf("could not revoke device; %s remains signed in: %w", branding.Name, err)
 	}
 	deleteErr := a.store.Delete()
 	a.mu.Lock()

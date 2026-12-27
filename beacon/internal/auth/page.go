@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/transilvlad/robin-admin/beacon/branding"
 	"github.com/transilvlad/robin-admin/beacon/internal/icon"
 )
 
@@ -28,12 +29,12 @@ p{margin:0;color:var(--muted)}
 
 var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Robin Beacon</title><style>{{.Style}}</style></head>
+<title>{{.Name}}</title><style>{{.Style}}</style></head>
 <body><main>
-<div class="logo">{{if .Logo}}<img src="{{.Logo}}" alt="Robin Beacon">{{end}}<span class="badge {{.Badge}}" aria-hidden="true">{{.Mark}}</span></div>
+<div class="logo">{{if .Logo}}<img src="{{.Logo}}" alt="{{.Name}}">{{end}}<span class="badge {{.Badge}}" aria-hidden="true">{{.Mark}}</span></div>
 <h1>{{.Title}}</h1>
 <p>{{.Message}}</p>
-<p class="hint">You can close this browser tab and return to Robin Beacon.</p>
+<p class="hint">You can close this browser tab and return to {{.Name}}.</p>
 </main></body></html>`))
 
 var (
@@ -56,18 +57,18 @@ func logo() template.URL {
 
 func writeResultPage(w http.ResponseWriter, denied bool) {
 	data := struct {
-		Style                       template.CSS
-		Logo                        template.URL
-		Badge, Mark, Title, Message string
-	}{Style: template.CSS(pageStyle), Logo: logo(), Badge: "ok", Mark: "✓",
-		Title: "Robin Beacon is connected", Message: "Your device was approved. Beacon will keep your address up to date."}
+		Style                             template.CSS
+		Logo                              template.URL
+		Name, Badge, Mark, Title, Message string
+	}{Style: template.CSS(pageStyle), Logo: logo(), Name: branding.Name, Badge: "ok", Mark: "✓",
+		Title: branding.Name + " is connected", Message: "Your device was approved. " + branding.Name + " will keep your address up to date."}
 	if denied {
 		data.Badge, data.Mark = "no", "✕"
-		data.Title, data.Message = "Sign-in declined", "This device was not approved. Beacon remains signed out."
+		data.Title, data.Message = "Sign-in declined", "This device was not approved. "+branding.Name+" remains signed out."
 	}
 	var page strings.Builder
 	if err := pageTemplate.Execute(&page, data); err != nil {
-		http.Error(w, "You can close this browser tab and return to Robin Beacon.", http.StatusInternalServerError)
+		http.Error(w, "You can close this browser tab and return to "+branding.Name+".", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Security-Policy",

@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/transilvlad/robin-admin/beacon/branding"
 	"github.com/transilvlad/robin-admin/beacon/internal/app"
 	"github.com/transilvlad/robin-admin/beacon/internal/browser"
 	"github.com/transilvlad/robin-admin/beacon/internal/instance"
@@ -97,7 +98,7 @@ func runHeadless(ctx context.Context, store *storage.Store, server string, signO
 		return err
 	}
 	if fallback {
-		log.Print("The system keyring is unavailable; Beacon uses a private local credential file.")
+		log.Print("The system keyring is unavailable; " + branding.Name + " uses a private local credential file.")
 	}
 	if signOut {
 		if !client.State().SignedIn {

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 func desktopEntry(executable string) (string, error) {
@@ -14,7 +16,7 @@ func desktopEntry(executable string) (string, error) {
 		return "", errors.New("executable path cannot contain a newline")
 	}
 	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`", "%", "%%").Replace(executable)
-	return "[Desktop Entry]\nType=Application\nName=Robin Beacon\nExec=\"" + escaped +
+	return "[Desktop Entry]\nType=Application\nName=" + branding.Name + "\nExec=\"" + escaped +
 		"\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", nil
 }
 

@@ -7,6 +7,8 @@ import (
 	"encoding/xml"
 	"os"
 	"path/filepath"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 func entry() (string, []byte, error) {
@@ -25,10 +27,10 @@ func entry() (string, []byte, error) {
 	content := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>com.robin-admin.beacon</string>
+<key>Label</key><string>` + branding.MacOSBundleID + `</string>
 <key>ProgramArguments</key><array><string>` + escaped.String() + `</string></array>
 <key>RunAtLoad</key><true/>
 </dict></plist>
 `
-	return filepath.Join(home, "Library", "LaunchAgents", "com.robin-admin.beacon.plist"), []byte(content), nil
+	return filepath.Join(home, "Library", "LaunchAgents", branding.MacOSBundleID+".plist"), []byte(content), nil
 }

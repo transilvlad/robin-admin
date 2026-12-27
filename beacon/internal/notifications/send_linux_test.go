@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 type testNotificationService struct {
@@ -17,7 +19,7 @@ type testNotificationService struct {
 }
 
 func (s *testNotificationService) Notify(app string, _ uint32, _ string, title, body string, _ []string, _ map[string]dbus.Variant, _ int32) (uint32, *dbus.Error) {
-	if app != "Robin Beacon" || title != "Robin Beacon" {
+	if app != branding.Name || title != branding.Name {
 		return 0, dbus.MakeFailedError(errors.New("unexpected notification identity"))
 	}
 	if body == "reject" {

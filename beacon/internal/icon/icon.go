@@ -2,7 +2,6 @@ package icon
 
 import (
 	"bytes"
-	_ "embed"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -10,14 +9,13 @@ import (
 	"runtime"
 
 	"golang.org/x/image/draw"
-)
 
-//go:embed robin.png
-var robin []byte
+	"github.com/transilvlad/robin-admin/beacon/branding"
+)
 
 // PNG returns the logo scaled to a square of the given size.
 func PNG(size int) ([]byte, error) {
-	source, err := png.Decode(bytes.NewReader(robin))
+	source, err := png.Decode(bytes.NewReader(branding.Icon))
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +29,7 @@ func PNG(size int) ([]byte, error) {
 }
 
 func Images(state string) (regular, template []byte, err error) {
-	source, err := png.Decode(bytes.NewReader(robin))
+	source, err := png.Decode(bytes.NewReader(branding.Icon))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,7 +91,7 @@ func Images(state string) (regular, template []byte, err error) {
 
 // WindowsICO embeds the same logo at the sizes used by Windows Explorer.
 func WindowsICO() ([]byte, error) {
-	source, err := png.Decode(bytes.NewReader(robin))
+	source, err := png.Decode(bytes.NewReader(branding.Icon))
 	if err != nil {
 		return nil, err
 	}

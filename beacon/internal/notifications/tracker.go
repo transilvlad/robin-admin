@@ -1,11 +1,14 @@
 package notifications
 
-import "github.com/transilvlad/robin-admin/beacon/internal/app"
+import (
+	"github.com/transilvlad/robin-admin/beacon/branding"
+	"github.com/transilvlad/robin-admin/beacon/internal/app"
+)
 
-const (
-	failedMessage    = "A known address could not be updated. Beacon will retry; check status for details."
+var (
+	failedMessage    = "A known address could not be updated. " + branding.Name + " will retry; check status for details."
 	changedMessage   = "Your known address has changed."
-	recoveredMessage = "Beacon is connected again and your known address is up to date."
+	recoveredMessage = branding.Name + " is connected again and your known address is up to date."
 	updatedMessage   = "Your known address is up to date."
 )
 
@@ -65,11 +68,11 @@ func transition(previous, current app.State) string {
 	changed := addressChanged(previous, current)
 	switch {
 	case failed && !wasFailed && changed:
-		return "Your known address has changed, but another address could not be updated. Beacon will retry."
+		return "Your known address has changed, but another address could not be updated. " + branding.Name + " will retry."
 	case failed && !wasFailed:
 		return failedMessage
 	case !failed && wasFailed && changed:
-		return "Beacon is connected again and your known address has changed."
+		return branding.Name + " is connected again and your known address has changed."
 	case !failed && wasFailed:
 		return recoveredMessage
 	case changed && failed:

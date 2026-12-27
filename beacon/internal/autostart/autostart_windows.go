@@ -7,10 +7,13 @@ import (
 	"os"
 
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
-const name = "Robin Beacon"
+
+var name = branding.Name
 
 func command() (string, error) {
 	executable, err := os.Executable()

@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 func TestWindowsNotificationErrors(t *testing.T) {
@@ -24,7 +26,7 @@ func TestWindowsNotificationErrors(t *testing.T) {
 		wantOpen    bool
 	}{
 		{output: "NOTIFICATION_SETTING:DisabledForUser", wantMessage: "Windows notifications are off", wantOpen: true},
-		{output: "NOTIFICATION_SETTING:DisabledForApplication", wantMessage: "Robin Beacon notifications are off", wantOpen: true},
+		{output: "NOTIFICATION_SETTING:DisabledForApplication", wantMessage: branding.Name + " notifications are off", wantOpen: true},
 		{output: "NOTIFICATION_SETTING:DisabledByGroupPolicy", wantMessage: "disabled by group policy"},
 		{output: "NOTIFICATION_SETTING:DisabledByManifest", wantMessage: "disabled by the application configuration"},
 		{output: "unexpected failure", wantMessage: "unexpected failure"},
@@ -57,15 +59,15 @@ func TestWindowsShortcutPreservesExistingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "Robin Beacon.lnk")
-	if err := ensureWindowsShortcutAt(path, executable, windowsAppID); err != nil {
+	path := filepath.Join(t.TempDir(), branding.Name+".lnk")
+	if err := ensureWindowsShortcutAt(path, executable, branding.WindowsAppID); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureWindowsShortcutAt(path, executable, windowsAppID); err != nil {
+	if err := ensureWindowsShortcutAt(path, executable, branding.WindowsAppID); err != nil {
 		t.Fatalf("reusing the shortcut failed: %v", err)
 	}
 	after, err := os.ReadFile(path)
@@ -83,7 +85,7 @@ func TestWindowsShortcutPreservesExistingFiles(t *testing.T) {
 	if err := ensureWindowsShortcutAt(path, executable, "Other.Application"); err == nil {
 		t.Fatal("an existing shortcut with a different app ID must not be overwritten")
 	}
-	if err := ensureWindowsShortcutAt(path, executable+".moved", windowsAppID); err == nil {
+	if err := ensureWindowsShortcutAt(path, executable+".moved", branding.WindowsAppID); err == nil {
 		t.Fatal("a shortcut to another executable must not be silently reused")
 	}
 	after, err = os.ReadFile(path)

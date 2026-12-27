@@ -23,8 +23,8 @@ required.
   are optional: they expect the binary in `PATH` and the icon installed under
   the user's desktop icon directory.
 
-Windows and macOS binaries are not yet signed by a platform publisher or
-notarized. SmartScreen or Gatekeeper may warn or block their first launch.
+The official Windows and macOS binaries are not yet signed by a platform
+publisher or notarized; a [build of your own](#build-your-own-beacon) can be. SmartScreen or Gatekeeper may warn or block their first launch.
 Verify that the archive came from the expected release before using the OS
 option to run an unrecognized app. On Linux, a StatusNotifier/AppIndicator tray
 and one of `zenity`, `matedialog`, or `qarma` are needed for the tray and
@@ -130,13 +130,14 @@ update** to install it. A failed startup restores the previous executable.
 The install directory must be writable. Platform publisher signing and
 notarization are separate from this update signature.
 
-On macOS, an update replaces the executable inside the existing app and
-re-signs the bundle ad hoc. The original bundle icon and metadata remain until
-the app is replaced from a newer archive.
+On macOS, an update replaces the whole contents of the app, keeping the
+publisher's signature, icon and metadata of the new version. An app signed with
+an Apple Developer ID accepts only updates signed by the same developer team.
 
 The default update source is the GitHub release URL. An HTTPS mirror must serve
 `download/<version>/SHA256SUMS.beacon`, `SHA256SUMS.beacon.sig`, and the
-matching raw `robin-beacon-<platform>-<architecture>` binary. The signed
+matching raw `robin-beacon-<platform>-<architecture>` binary (with `.exe` on
+Windows), plus `robin-beacon-darwin-universal.zip` for macOS. The signed
 checksum manifest begins with `# robin-beacon-version: <version>`, binding it
 to the server-advertised version. A mirror cannot select a different version
 or downgrade the client.
@@ -164,6 +165,53 @@ Released clients pin the public key. Changing it without a planned key
 transition prevents existing clients from accepting later updates; those
 clients need a separately trusted reinstall. Never replace a lost key
 silently.
+
+## Build your own Beacon
+
+You can give your users a Beacon with your own name, icon and publisher
+signature. Fork the repository and:
+
+1. **Brand it.** Edit `beacon/branding/branding.json` and replace
+   `beacon/branding/icon.png` with a square PNG, ideally 1024 × 1024 pixels.
+   `macosBundleId` and `windowsAppId` identify the app to the operating
+   system, so use your own domain or company name and keep them from then on.
+   Run `go test ./...` in `beacon/` to check the values.
+2. **Create your own update key** as described in
+   [Release maintainer setup](#release-maintainer-setup). Do this before the
+   first rollout: a client accepts only updates signed with the key it was
+   built with.
+3. **Add your certificates** as repository Actions secrets. Each group is
+   optional, and an incomplete group stops the release.
+
+   | Secret | Value |
+   |---|---|
+   | `BEACON_WINDOWS_CERTIFICATE` | Code signing certificate and key as a base64 PFX file |
+   | `BEACON_WINDOWS_CERTIFICATE_PASSWORD` | Its password |
+   | `BEACON_MACOS_CERTIFICATE` | Developer ID Application certificate and key as a base64 P12 file |
+   | `BEACON_MACOS_CERTIFICATE_PASSWORD` | Its password |
+   | `BEACON_NOTARY_KEY` | App Store Connect API key (`.p8`) in base64 |
+   | `BEACON_NOTARY_KEY_ID` | Its key ID |
+   | `BEACON_NOTARY_ISSUER_ID` | Its issuer ID |
+
+   On Windows, a certificate from your company's internal authority is enough
+   for computers that already trust it. Publicly trusted certificates usually
+   keep the key in hardware or a cloud service instead of a PFX file; for those,
+   replace `beacon/scripts/sign-windows.ps1` with your provider's tool. macOS
+   needs an Apple Developer Program membership.
+4. **Release it** by pushing a tag for the exact version your Robin Admin
+   server runs, such as `v2.0.0`. The tag runs the whole release workflow,
+   including the server images and Robin Agent. Repeat this whenever you upgrade
+   Robin Admin.
+5. **Point Robin Admin at it.** Set the Beacon update source to your fork's
+   release URL, `https://github.com/<owner>/robin-admin/releases`. Downloads in
+   Profile and automatic updates both use it. Release files of a private
+   repository cannot be downloaded without signing in to GitHub, so publish
+   them on an HTTPS mirror instead (see [Verified updates](#verified-updates)).
+
+Users who already run another build must install yours once by hand. Robin
+Admin's own pages, the download file names and the settings folder keep the name
+Robin Beacon. The licence lets you change and redistribute Beacon if you keep its
+notices; it does not grant rights to the Robin name or logo.
 
 ## Troubleshooting
 

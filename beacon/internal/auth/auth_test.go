@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/transilvlad/robin-admin/beacon/internal/api"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 func TestAuthorizationValidatesStateAndPKCE(t *testing.T) {
@@ -79,7 +81,7 @@ func TestResultPageStyleMatchesPolicy(t *testing.T) {
 		if !strings.Contains(body, `src="data:image/png;base64,`) {
 			t.Fatal("page has no logo")
 		}
-		if want := map[bool]string{false: "Robin Beacon is connected", true: "Sign-in declined"}[denied]; !strings.Contains(body, want) {
+		if want := map[bool]string{false: branding.Name + " is connected", true: "Sign-in declined"}[denied]; !strings.Contains(body, want) {
 			t.Fatalf("page does not say %q", want)
 		}
 	}

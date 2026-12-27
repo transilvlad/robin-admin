@@ -1,0 +1,5 @@
+{
+  "name": "Robin Beacon",
+  "macosBundleId": "com.robin-admin.beacon",
+  "windowsAppId": "RobinMTA.RobinBeacon"
+}

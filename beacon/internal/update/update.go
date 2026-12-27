@@ -28,6 +28,20 @@ type Staged struct {
 	Target  string
 	Version string
 	SHA256  string
+	// PackageSHA256 is set when the whole macOS app was staged beside Path.
+	PackageSHA256 string
+}
+
+// Remove deletes the staged files of an update that will not be installed.
+func (staged *Staged) Remove() error {
+	return errors.Join(removeStaged(staged.Path), removeStaged(packagePath(staged.Path)))
+}
+
+func removeStaged(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func ParsePublicKey(value string) (ed25519.PublicKey, error) {
@@ -126,48 +140,66 @@ func checkAndStage(ctx context.Context, current, targetVersion, baseURL, publicK
 	if err != nil {
 		return nil, fmt.Errorf("stage update beside executable: %w", err)
 	}
-	stage := file.Name()
+	staged := &Staged{Path: file.Name(), Target: executable, Version: targetVersion, SHA256: expected}
 	succeeded := false
 	defer func() {
 		_ = file.Close()
 		if !succeeded {
-			_ = os.Remove(stage)
+			_ = staged.Remove()
 		}
 	}()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL(asset), nil)
-	if err != nil {
+	if err := downloadVerified(ctx, client, downloadURL(asset), expected, info.Mode().Perm(), file); err != nil {
 		return nil, err
+	}
+	if runtime.GOOS == "darwin" && bundleContents(executable) != "" {
+		if staged.PackageSHA256, err = checksumFor(manifest, bundleAsset, targetVersion); err != nil {
+			return nil, err
+		}
+		archive, err := os.OpenFile(packagePath(staged.Path), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, fmt.Errorf("stage the updated app: %w", err)
+		}
+		defer archive.Close()
+		if err := downloadVerified(ctx, client, downloadURL(bundleAsset), staged.PackageSHA256, 0600, archive); err != nil {
+			return nil, err
+		}
+	}
+	succeeded = true
+	return staged, nil
+}
+
+// downloadVerified saves the asset to file and closes it once its checksum matches.
+func downloadVerified(ctx context.Context, client *http.Client, target, expected string, mode os.FileMode, file *os.File) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("download update: %w", err)
+		return fmt.Errorf("download update: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download update: HTTP %d", response.StatusCode)
+		return fmt.Errorf("download update: HTTP %d", response.StatusCode)
 	}
 	digest := sha256.New()
 	n, err := io.Copy(io.MultiWriter(file, digest), io.LimitReader(response.Body, maxBinary+1))
 	if err != nil {
-		return nil, fmt.Errorf("save update: %w", err)
+		return fmt.Errorf("save update: %w", err)
 	}
 	if n == 0 || n > maxBinary {
-		return nil, errors.New("Beacon update has an invalid size")
+		return errors.New("Beacon update has an invalid size")
 	}
 	if !strings.EqualFold(hex.EncodeToString(digest.Sum(nil)), expected) {
-		return nil, errors.New("Beacon update checksum does not match the signed manifest")
+		return errors.New("Beacon update checksum does not match the signed manifest")
 	}
-	if err := file.Chmod(info.Mode().Perm()); err != nil {
-		return nil, err
+	if err := file.Chmod(mode); err != nil {
+		return err
 	}
 	if err := file.Sync(); err != nil {
-		return nil, err
+		return err
 	}
-	if err := file.Close(); err != nil {
-		return nil, err
-	}
-	succeeded = true
-	return &Staged{Path: stage, Target: executable, Version: targetVersion, SHA256: expected}, nil
+	return file.Close()
 }
 
 func downloadSmall(ctx context.Context, client *http.Client, target string, limit int64) ([]byte, error) {

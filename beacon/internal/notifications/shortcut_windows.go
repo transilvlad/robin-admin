@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/transilvlad/robin-admin/beacon/branding"
 )
 
 var (
@@ -89,7 +91,7 @@ func ensureWindowsShortcut() error {
 	if err != nil {
 		return fmt.Errorf("find the Beacon executable: %w", err)
 	}
-	return ensureWindowsShortcutAt(filepath.Join(programs, "Robin Beacon.lnk"), executable, windowsAppID)
+	return ensureWindowsShortcutAt(filepath.Join(programs, branding.Name+".lnk"), executable, branding.WindowsAppID)
 }
 
 func ensureWindowsShortcutAt(path, executable, appID string) (resultErr error) {
@@ -121,7 +123,7 @@ func ensureWindowsShortcutAt(path, executable, appID string) (resultErr error) {
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return errors.New("the Robin Beacon Start Menu shortcut is not a regular file")
+			return errors.New("the " + branding.Name + " Start Menu shortcut is not a regular file")
 		}
 		pathPtr, err := windows.UTF16PtrFromString(path)
 		if err != nil {
@@ -136,7 +138,7 @@ func ensureWindowsShortcutAt(path, executable, appID string) (resultErr error) {
 			return err
 		}
 		if existingID != appID {
-			return errors.New("the existing Robin Beacon Start Menu shortcut is not registered for Beacon; move or remove it")
+			return errors.New("the existing " + branding.Name + " Start Menu shortcut is not registered for Beacon; move or remove it")
 		}
 		var target [32768]uint16
 		result, _, _ = syscall.SyscallN(link.vtable.getPath, uintptr(unsafe.Pointer(link)),
@@ -145,7 +147,7 @@ func ensureWindowsShortcutAt(path, executable, appID string) (resultErr error) {
 			return err
 		}
 		if !strings.EqualFold(filepath.Clean(windows.UTF16ToString(target[:])), filepath.Clean(executable)) {
-			return errors.New("the Robin Beacon Start Menu shortcut points to a different executable; update or remove it")
+			return errors.New("the " + branding.Name + " Start Menu shortcut points to a different executable; update or remove it")
 		}
 		return nil
 	}
