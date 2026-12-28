@@ -66,6 +66,21 @@ describe('ScannersConfigForm', () => {
     expect(step).toEqual({ stage: 'primary' });
   });
 
+  it('sets a stage CA file and removes it when cleared', () => {
+    const onChange = vi.fn();
+    render(<ScannersConfigForm config={valid} onChange={onChange} />);
+
+    const input = screen.getByPlaceholderText('/run/secrets/module_tls_ca');
+    fireEvent.change(input, { target: { value: '/run/secrets/module_tls_ca' } });
+    expect(onChange.mock.calls[0][0].stages[0].caFile).toBe('/run/secrets/module_tls_ca');
+
+    cleanup();
+    const stages = [{ ...valid.stages![0], caFile: '/run/secrets/module_tls_ca' }];
+    render(<ScannersConfigForm config={{ ...valid, stages }} onChange={onChange} />);
+    fireEvent.change(screen.getByPlaceholderText('/run/secrets/module_tls_ca'), { target: { value: '' } });
+    expect(onChange.mock.calls[1][0].stages[0]).toEqual(valid.stages![0]);
+  });
+
   it('shows Robin validation errors', () => {
     render(<ScannersConfigForm config={{ enabled: true }} onChange={() => undefined} />);
     expect(screen.getByRole('alert')).toHaveTextContent('at least one stage and one policy');

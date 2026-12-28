@@ -442,6 +442,7 @@ export interface ScannerStageConfig {
   timeoutSeconds?: number;
   maxMessageBytes?: number;
   maxResponseBytes?: number;
+  caFile?: string;
 }
 
 export interface ScannerPolicyStep {

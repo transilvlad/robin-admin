@@ -145,6 +145,14 @@ function StageEditor({ stage, onChange, onDelete, disabled }: {
           max={1024}
           disabled={disabled}
         />
+        <TextField
+          label="CA file"
+          value={stage.caFile ?? ''}
+          onChange={(v) => onChange(withOptional(stage, 'caFile', v.trim() ? v : undefined))}
+          help="Optional PEM file in Robin's container; the scanner's certificate must then come from it"
+          placeholder="/run/secrets/module_tls_ca"
+          disabled={disabled}
+        />
       </div>
     </ItemCard>
   );
