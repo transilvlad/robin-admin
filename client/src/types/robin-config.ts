@@ -443,6 +443,7 @@ export interface ScannerStageConfig {
   maxMessageBytes?: number;
   maxResponseBytes?: number;
   caFile?: string;
+  retrySeconds?: number;
 }
 
 export interface ScannerPolicyStep {

@@ -127,6 +127,16 @@ function StageEditor({ stage, onChange, onDelete, disabled }: {
           disabled={disabled}
         />
         <NumberField
+          label="Retry after"
+          value={stage.retrySeconds ?? 30}
+          onChange={(v) => onChange({ ...stage, retrySeconds: v })}
+          help="How long scans fail at once after the scanner stopped answering; 0 waits for every scan"
+          suffix="sec"
+          min={0}
+          max={3600}
+          disabled={disabled}
+        />
+        <NumberField
           label="Max message size"
           value={Math.round((stage.maxMessageBytes ?? 10 * MIB) / MIB)}
           onChange={(v) => onChange({ ...stage, maxMessageBytes: v * MIB })}

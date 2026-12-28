@@ -81,6 +81,16 @@ describe('ScannersConfigForm', () => {
     expect(onChange.mock.calls[1][0].stages[0]).toEqual(valid.stages![0]);
   });
 
+  it('shows the stage retry default and sets it, also to zero', () => {
+    const onChange = vi.fn();
+    render(<ScannersConfigForm config={valid} onChange={onChange} />);
+
+    const input = screen.getByText('Retry after').closest('.space-y-1')!.querySelector('input')!;
+    expect(input).toHaveValue(30);
+    fireEvent.change(input, { target: { value: '0' } });
+    expect(onChange.mock.calls[0][0].stages[0].retrySeconds).toBe(0);
+  });
+
   it('shows Robin validation errors', () => {
     render(<ScannersConfigForm config={{ enabled: true }} onChange={() => undefined} />);
     expect(screen.getByRole('alert')).toHaveTextContent('at least one stage and one policy');
