@@ -712,8 +712,8 @@ export function RobinConfigPage() {
             <div className="card">
               {/* Header */}
               <div className="p-4 border-b border-gray-200 dark:border-robin-gray-700">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
+                <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex-1 min-w-36">
                     <h2 className="text-lg font-semibold">
                       {LABELS[selectedFile || ''] || selectedFile}
                     </h2>
@@ -723,7 +723,7 @@ export function RobinConfigPage() {
                       )}
                     </p>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     {/* Server ID selector */}
                     <div className="flex items-center gap-2">
                       <label className="text-sm text-gray-600 dark:text-gray-400">Server:</label>
