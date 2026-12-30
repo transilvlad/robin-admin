@@ -338,3 +338,72 @@ than the host policy. Bodies are bounded but buffered for signing, not unlimited
 streaming uploads. Large imports should create asynchronous jobs with progress,
 idempotency and a separate execution deadline; assertion expiry limits acceptance,
 not the duration of an already authorized job.
+
+## Module configuration store
+
+A module can take its settings the way Robin does: from a PostgreSQL table that
+Robin Admin writes and the module only reads. A module that does not use the
+store keeps its own settings and needs none of this.
+
+**The table.** One per module, in the `public` schema of Robin Admin's database,
+named after the module's slug with hyphens as underscores and `_config_store`
+added (`example-module` uses `example_module_config_store`). A slug whose name
+would be a store Robin Admin keeps for Robin or a fleet service is refused. The
+columns are those of Robin's store:
+
+```sql
+CREATE TABLE public.example_module_config_store (
+    service_id VARCHAR(64) NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_epoch BIGINT NOT NULL DEFAULT FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP))::BIGINT,
+    sha256 VARCHAR(64) NOT NULL DEFAULT '',
+    PRIMARY KEY (service_id, file_name)
+);
+```
+
+The module's own database provisioning creates the table, makes Robin Admin's
+role its owner and grants the module's role `SELECT` and nothing else. Robin
+Admin does not create it, and reports a table that is missing.
+
+**Rows.** `service_id` `default` is the base. A row under the module instance's
+own service ID is merged on top by the module: objects key by key, any other
+value replaced. `file_name` names one settings document. Secrets do not go in
+the store; a document refers to them by name.
+
+**The hash names a version.** Robin Admin sets `sha256` on every write.
+PostgreSQL does not keep the key order of a JSON document, so a module cannot
+compute the same hash from `payload_json` and must not try: it compares hashes
+to see that a row changed, and reports the hashes it applied.
+
+**What the module does.** It reads its rows when it starts, on its own timer,
+and when asked to reload. It checks the merged document before applying it. A
+document it refuses changes nothing: the module keeps the last settings it
+applied, also across a restart and while the table cannot be read.
+
+**What the module serves**, below its backend URL, to requests signed as in
+[signed module identity](#signed-module-identity):
+
+| Method | Path | Answer |
+|--------|------|--------|
+| POST | `/api/config/reload` | Read the store now. `{applied, sync}`: `applied` is `true` when the rows in the store are in force |
+| GET | `/api/config/sync/status` | The `sync` report: `enabled`, `lastAttemptEpochMillis`, `lastSuccessEpochMillis`, `appliedFiles`, `skippedFiles`, `lastError` when there is one, and per file the row hashes under `store` (held now) and `applied` (in force) |
+| GET | `/api/config/schema` | `{files: {<file_name>: <JSON Schema>}}` for the documents the module accepts |
+
+Robin Admin calls only the reload path itself, after each write. The other two
+are reached through the module proxy (`/api/modules/:slug/api/config/...`).
+
+**A module's own settings page** can save through these routes when it runs
+inside Robin Admin: it reads the row for its hash, sends the write with
+`expectedSha256` and Robin Admin's CSRF token, and shows the `reload` part of
+the answer. The administrator's Robin Admin session is what authorises the
+write, so the module's backend never needs to write the table.
+
+**Writing.** Robin Admin's endpoints are listed under
+[module configuration store](api.md#module-configuration-store). Each write names
+the hash of the row it replaces and is refused when the row changed in between.
+Robin Admin keeps the last 200 writes and deletes of each row, with who made
+them, in a table of its own that modules cannot read.
+
+A module with several instances has one backend URL in Robin Admin, so the
+reload request reaches one instance; the others apply the rows on their timer.

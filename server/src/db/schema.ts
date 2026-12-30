@@ -1384,6 +1384,30 @@ export async function initializeSchema(): Promise<void> {
       )
     `);
 
+    // Every write and delete Robin Admin makes in a module's configuration
+    // store (<slug>_config_store). The stores themselves belong to the modules'
+    // own provisioning; this history is Robin Admin's and no module reads it.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS module_config_revisions (
+        id BIGSERIAL PRIMARY KEY,
+        module_slug VARCHAR(120) NOT NULL,
+        service_id VARCHAR(64) NOT NULL,
+        file_name VARCHAR(255) NOT NULL,
+        action VARCHAR(10) NOT NULL,
+        payload_json JSONB,
+        sha256 VARCHAR(64),
+        previous_sha256 VARCHAR(64),
+        admin_id INTEGER,
+        admin_name TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT valid_module_config_revision_action CHECK (action IN ('write', 'delete'))
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_module_config_revisions_row
+      ON module_config_revisions (module_slug, service_id, file_name, id DESC)
+    `);
+
     // Counters are cumulative since the server started (24h deltas are taken at
     // read time); database_size_bytes is collected on a slower cadence and
     // carried forward between collections.

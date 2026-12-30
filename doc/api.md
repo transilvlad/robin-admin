@@ -273,6 +273,27 @@ Module responses include these runtime fields in addition to the catalog/install
   Browser traffic stays same-origin; Robin Admin remains the authentication and
   CSRF boundary.
 
+### Module configuration store
+
+A module can take its settings from a table that only Robin Admin writes
+(see [module configuration store](module-protocol.md#module-configuration-store)).
+These endpoints are admin-only, and an API key needs the `admin:*` scope.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/module-config/:slug` | The module's table name, whether it is provisioned, and each row's `serviceId`, `fileName`, `sha256` and `updatedEpoch` |
+| GET | `/module-config/:slug/:serviceId/:fileName` | One row with its `payload` |
+| PUT | `/module-config/:slug/:serviceId/:fileName` | Write one row. Body: `{payload, expectedSha256, reload?}` |
+| DELETE | `/module-config/:slug/:serviceId/:fileName` | Delete one row. Body: `{expectedSha256, reload?}` |
+| POST | `/module-config/:slug/reload` | Ask the module to read its store now |
+| GET | `/module-config/:slug/:serviceId/:fileName/revisions?limit=` | The row's writes and deletes, newest first (up to 200 are kept) |
+| GET | `/module-config/:slug/:serviceId/:fileName/revisions/:id` | One revision with the document written |
+
+- `expectedSha256` is required: the `sha256` of the row the change is based on, or `null` for a row that does not exist yet. HTTP 409 means the row has changed since.
+- After a write or delete Robin Admin asks the module to reload, unless `reload` is `false`. The answer is in `data.reload`: `ok`, `status`, `applied`, the module's own `sync` report, and `error`.
+- The write stands whatever the module answers. `applied: false` with an `error` means the module refused the rows and kept its previous settings. `ok: false` means the module could not be asked; it reads the rows when it next starts or polls.
+- HTTP 409 with a message about provisioning means the table is missing, has another shape, or is not writable by Robin Admin's database role.
+
 ## Configuration endpoints
 
 | Method | Path | Description |

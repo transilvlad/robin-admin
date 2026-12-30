@@ -88,6 +88,7 @@ import moduleIdentityRoutes from './routes/module-identity.js';
 import moduleBackendRoutes, { moduleAssetRoutes } from './routes/module-backends.js';
 import moduleAlertEventsRoutes from './routes/module-alert-events.js';
 import moduleDirectoryRoutes from './routes/module-directory.js';
+import moduleConfigRoutes from './routes/module-config.js';
 import { moduleRequestBody } from './middleware/module-body.js';
 import { requireAuth } from './middleware/auth.js';
 import { requireViewer } from './middleware/rbac.js';
@@ -459,6 +460,7 @@ app.use('/api/email', emailRoutes);
 // The control router (list/activate/status/jobs/sync) must be mounted before
 // the module-backend proxy: the proxy claims '/:slug/*', which would otherwise
 // shadow control paths like '/:slug/activate' and block paid-module activation.
+app.use('/api/module-config', requireModulesEnabled, moduleConfigRoutes);
 app.use('/api/modules', requireModulesEnabled, modulesRoutes);
 app.use('/api/modules', requireModulesEnabled, moduleBackendRoutes);
 

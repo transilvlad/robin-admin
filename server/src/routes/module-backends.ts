@@ -119,7 +119,19 @@ async function readLimitedResponse(response: globalThis.Response, maxBytes: numb
   return Buffer.concat(chunks, total);
 }
 
-async function proxyModuleRequest(moduleSlug: string, req: Request, res: Response) {
+/**
+ * Sends one request to a module's backend as the signed-in administrator, with
+ * the module secret and a signed identity. `forwardPath` is the path and query
+ * below the module's backend URL.
+ */
+export async function requestModuleBackend(
+  moduleSlug: string,
+  req: Request,
+  method: string,
+  forwardPath: string,
+  body: Buffer,
+  requestHeaders: Request['headers'] = req.headers,
+): Promise<globalThis.Response> {
   const moduleSummary = await assertModuleRuntimeAccess(moduleSlug);
 
   const currentAdmin = getCurrentAdmin(req);
@@ -133,12 +145,10 @@ async function proxyModuleRequest(moduleSlug: string, req: Request, res: Respons
     throw new ModuleAccessError('Module backend credential is not configured.', 503);
   }
   const instanceFingerprint = await getLocalInstanceFingerprint().catch(() => undefined);
-  const headers = buildModuleProxyHeaders(req.headers, currentAdmin, moduleProxySecret, instanceFingerprint);
+  const headers = buildModuleProxyHeaders(requestHeaders, currentAdmin, moduleProxySecret, instanceFingerprint);
 
-  const method = req.method.toUpperCase();
   const unsafe = !['GET', 'HEAD'].includes(method);
-  const body = unsafe ? getModuleRequestBody(req) : Buffer.alloc(0);
-  const targetUrl = new URL(`${targetBase}${getForwardPath(req)}`);
+  const targetUrl = new URL(`${targetBase}${forwardPath}`);
   const target = targetUrl.pathname + targetUrl.search;
   if (unsafe && !headers.has('content-type')) headers.set('content-type', 'application/json');
   if (!currentAdmin) throw new ModuleAccessError('Authentication required.', 401);
@@ -155,14 +165,25 @@ async function proxyModuleRequest(moduleSlug: string, req: Request, res: Respons
     init.body = new Uint8Array(body);
   }
 
-  const response = await fetch(targetUrl, init);
+  return fetch(targetUrl, init);
+}
+
+/** Reads a module backend's answer, refusing one larger than a proxied answer may be. */
+export function readModuleBackendResponse(response: globalThis.Response): Promise<Buffer> {
+  return readLimitedResponse(response, MAX_MODULE_BACKEND_RESPONSE_BYTES);
+}
+
+async function proxyModuleRequest(moduleSlug: string, req: Request, res: Response) {
+  const method = req.method.toUpperCase();
+  const body = ['GET', 'HEAD'].includes(method) ? Buffer.alloc(0) : getModuleRequestBody(req);
+  const response = await requestModuleBackend(moduleSlug, req, method, getForwardPath(req), body);
   const contentType = response.headers.get('content-type');
   if (contentType) {
     res.setHeader('content-type', contentType);
   }
   res.status(response.status);
 
-  res.send(await readLimitedResponse(response, MAX_MODULE_BACKEND_RESPONSE_BYTES));
+  res.send(await readModuleBackendResponse(response));
 }
 
 async function proxyModuleAsset(moduleSlug: string, req: Request, res: Response) {

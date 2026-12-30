@@ -318,7 +318,8 @@ export function requiredScopeForRequest(req: Request): string | null {
   const base = (req.baseUrl || req.path).toLowerCase();
   const path = req.path.toLowerCase();
 
-  if (base.startsWith('/api/admins') || base.startsWith('/api/config') || base.startsWith('/api/robin-config')) {
+  if (base.startsWith('/api/admins') || base.startsWith('/api/config') || base.startsWith('/api/robin-config')
+    || base.startsWith('/api/module-config')) {
     return 'admin:*';
   }
   if (base.startsWith('/api/rspamd')) {
