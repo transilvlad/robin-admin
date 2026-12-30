@@ -11,7 +11,10 @@ practical, so we can confirm whether it is already fixed.
 ## Reporting a vulnerability
 
 Please report security vulnerabilities privately rather than opening a public
-GitHub issue. Email [transilvlad@gmail.com](mailto:transilvlad@gmail.com) with:
+GitHub issue. Use the private reporting form of the Robin repository: open its
+[Security tab](https://github.com/transilvlad/robin/security), choose
+**Report a vulnerability**, and say that the report is about Robin Admin.
+Only the maintainers can read a report made this way. Include:
 
 - A description of the vulnerability and its potential impact
 - Steps to reproduce, or a proof of concept
