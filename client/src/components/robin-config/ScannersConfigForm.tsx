@@ -206,7 +206,7 @@ function StepEditor({ step, stageIds, onChange, onDelete, disabled }: {
           disabled={disabled}
         />
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
         {VERDICTS.map((verdict) => (
           <ToggleField
             key={verdict}
@@ -216,21 +216,21 @@ function StepEditor({ step, stageIds, onChange, onDelete, disabled }: {
             disabled={disabled}
           />
         ))}
-        <ToggleField
-          label="Share previous results"
-          value={step.sharePreviousResults ?? false}
-          onChange={(v) => onChange({ ...step, sharePreviousResults: v })}
-          help="Disclose earlier stage results to this scanner"
-          disabled={disabled}
-        />
-        <ToggleField
-          label="Required"
-          value={step.required ?? false}
-          onChange={(v) => onChange({ ...step, required: v })}
-          help="Run even when an earlier non-terminal finding would stop the chain"
-          disabled={disabled}
-        />
       </div>
+      <ToggleField
+        label="Share previous results"
+        value={step.sharePreviousResults ?? false}
+        onChange={(v) => onChange({ ...step, sharePreviousResults: v })}
+        help="Disclose earlier stage results to this scanner"
+        disabled={disabled}
+      />
+      <ToggleField
+        label="Required"
+        value={step.required ?? false}
+        onChange={(v) => onChange({ ...step, required: v })}
+        help="Run even when an earlier non-terminal finding would stop the chain"
+        disabled={disabled}
+      />
     </ItemCard>
   );
 }
