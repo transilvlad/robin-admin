@@ -416,6 +416,10 @@ export interface BotDefinition extends EmailAnalysisBotOptions {
   authType?: BotAuthType;
   authValue?: string;
   headers?: Record<string, string>;
+  // Spam and ham reporting bots (learnspam, learnham).
+  requireAuth?: boolean;
+  wholeMessage?: boolean;
+  maxMessages?: number;
 }
 
 export interface BotRetryConfig extends RetryBackoffConfig {
@@ -678,6 +682,30 @@ export interface StalwartConfig {
   inboxMailboxId?: string;
 }
 
+// S3 storage configuration (s3.json5)
+export interface S3Config {
+  enabled?: boolean;
+  mode?: 'sync' | 'async';
+  endpoint?: string;
+  region?: string;
+  bucket?: string;
+  accessKey?: string;
+  secretKey?: string;
+  pathStyle?: boolean;
+  keyPrefix?: string;
+  inbound?: boolean;
+  outbound?: boolean;
+  envelopeMetadata?: boolean;
+  inlineSaveMaxAttempts?: number;
+  inlineSaveRetryDelay?: number;
+  failureBehaviour?: 'retry' | 'bounce';
+  maxRetryCount?: number;
+  bounce?: boolean;
+  connectTimeoutSeconds?: number;
+  readTimeoutSeconds?: number;
+  writeTimeoutSeconds?: number;
+}
+
 export interface VaultConfig {
   enabled?: boolean;
   address?: string;
@@ -742,6 +770,7 @@ export const CONFIG_FILES: ConfigFileDefinition[] = [
   { fileName: 'server.json5', label: 'Server', description: 'SMTP server settings, ports, TLS, authentication', icon: 'Server', category: 'core' },
   { fileName: 'queue.json5', label: 'Queue', description: 'Message queue backend configuration', icon: 'ListOrdered', category: 'core' },
   { fileName: 'storage.json5', label: 'Storage', description: 'Email storage and mailbox settings', icon: 'HardDrive', category: 'core' },
+  { fileName: 's3.json5', label: 'S3 storage', description: 'A copy of received messages in an S3 compatible store', icon: 'Archive', category: 'delivery' },
   { fileName: 'users.json5', label: 'Users', description: 'Static test users for local/e2e workflows', icon: 'Users', category: 'delivery' },
   { fileName: 'relay.json5', label: 'Relay', description: 'Inbound/outbound relay configuration', icon: 'ArrowRightLeft', category: 'delivery' },
   { fileName: 'dovecot.json5', label: 'Dovecot', description: 'Dovecot authentication and delivery', icon: 'Key', category: 'delivery' },
@@ -752,7 +781,7 @@ export const CONFIG_FILES: ConfigFileDefinition[] = [
   { fileName: 'clamav.json5', label: 'ClamAV', description: 'Virus scanning configuration', icon: 'Shield', category: 'security' },
   { fileName: 'rspamd.json5', label: 'Rspamd', description: 'Spam detection and DKIM signing', icon: 'ShieldAlert', category: 'security' },
   { fileName: 'stalwart.json5', label: 'Stalwart', description: 'Stalwart mailbox backend integration', icon: 'ServerCog', category: 'integration' },
-  { fileName: 'bots.json5', label: 'Bots', description: 'Email analysis and DMARC bots', icon: 'Bot', category: 'integration' },
+  { fileName: 'bots.json5', label: 'Bots', description: 'Email analysis, report and spam reporting bots', icon: 'Bot', category: 'integration' },
   { fileName: 'webhooks.json5', label: 'Webhooks', description: 'SMTP event webhooks', icon: 'Webhook', category: 'integration' },
   { fileName: 'whitelist.json5', label: 'Whitelist', description: 'Trusted IP addresses', icon: 'CheckCircle', category: 'security' },
   { fileName: 'blocklist.json5', label: 'Blocklist', description: 'Blocked IP addresses', icon: 'XCircle', category: 'security' },

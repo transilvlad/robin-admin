@@ -1556,6 +1556,13 @@ export async function initializeSchema(): Promise<void> {
       )
     `);
 
+    // Samples users reported by mail to Robin's spam and ham reporting addresses.
+    await client.query(`
+      ALTER TABLE rspamd_training_samples
+      ADD COLUMN IF NOT EXISTS reported_by TEXT,
+      ADD COLUMN IF NOT EXISTS report_address TEXT
+    `);
+
     await client.query(`
       CREATE TABLE IF NOT EXISTS rspamd_scan_runs (
         id BIGSERIAL PRIMARY KEY,

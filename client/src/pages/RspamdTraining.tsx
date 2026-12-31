@@ -26,6 +26,7 @@ export function RspamdTrainingPage() {
   const [search, setSearch] = useState('');
   const [labelFilter, setLabelFilter] = useState<'' | 'spam' | 'ham'>('');
   const [statusFilter, setStatusFilter] = useState<'' | 'pending' | 'learned' | 'failed'>('');
+  const [sourceFilter, setSourceFilter] = useState<'' | 'report' | 'import'>('');
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [classifierSummary, setClassifierSummary] = useState<RspamdClassifierSummary | null>(null);
@@ -40,6 +41,7 @@ export function RspamdTrainingPage() {
         search: search.trim() || undefined,
         label: labelFilter,
         status: statusFilter,
+        source: sourceFilter,
       });
       const classifierResponse = await rspamdApi.getClassifiers(selectedRspamdService?.serviceId);
       setSamples(response.data ?? []);
@@ -59,7 +61,7 @@ export function RspamdTrainingPage() {
     if (selectedRspamdService) {
       void load();
     }
-  }, [limit, labelFilter, selectedRspamdService, statusFilter]);
+  }, [limit, labelFilter, selectedRspamdService, sourceFilter, statusFilter]);
 
   if (!selectedRspamdService) {
     return (
@@ -252,7 +254,7 @@ export function RspamdTrainingPage() {
             </div>
           </div>
 
-          <div className="grid gap-4 md:grid-cols-4">
+          <div className="grid gap-4 md:grid-cols-5">
             <Input
               label="Search"
               value={search}
@@ -262,7 +264,7 @@ export function RspamdTrainingPage() {
                   void load(1);
                 }
               }}
-              placeholder="filename or hash"
+              placeholder="filename, hash or reporter"
             />
             <label className="space-y-1 text-sm">
               <span className="block font-medium text-gray-700 dark:text-gray-300">Label</span>
@@ -279,6 +281,14 @@ export function RspamdTrainingPage() {
                 <option value="pending">Pending</option>
                 <option value="learned">Learned</option>
                 <option value="failed">Failed</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-sm">
+              <span className="block font-medium text-gray-700 dark:text-gray-300">Source</span>
+              <select value={sourceFilter} onChange={(event) => { setSourceFilter(event.target.value as '' | 'report' | 'import'); setPage(1); }} className="input">
+                <option value="">All</option>
+                <option value="report">Reported by users</option>
+                <option value="import">Imported here</option>
               </select>
             </label>
             <label className="space-y-1 text-sm">
@@ -299,7 +309,7 @@ export function RspamdTrainingPage() {
                 <RefreshCw className="h-4 w-4" />
                 Apply filters
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => { setSearch(''); setLabelFilter(''); setStatusFilter(''); setPage(1); void load(1); }}>
+              <Button variant="secondary" size="sm" onClick={() => { setSearch(''); setLabelFilter(''); setStatusFilter(''); setSourceFilter(''); setPage(1); void load(1); }}>
                 Reset
               </Button>
             </div>
@@ -308,7 +318,7 @@ export function RspamdTrainingPage() {
           <div className="space-y-3">
             {samples.length === 0 && (
               <div className="rounded-lg border border-dashed border-gray-300 p-8 text-sm text-gray-500 dark:border-robin-gray-700 dark:text-gray-400">
-                No training samples stored yet.
+                No training samples to show.
               </div>
             )}
 
@@ -320,6 +330,12 @@ export function RspamdTrainingPage() {
                     <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                       {sample.label} · {sample.sourceType} · {sample.learnStatus}
                     </div>
+                    {sample.reportAddress && (
+                      <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                        Reported by {sample.reportedBy ?? 'a sender who was not signed in'} to {sample.reportAddress}
+                        {' on '}{new Date(sample.createdAt).toLocaleString()}
+                      </div>
+                    )}
                     {sample.learnError && <div className="mt-2 text-xs text-red-600 dark:text-red-400">{sample.learnError}</div>}
                   </div>
                   <div className="flex flex-wrap gap-2">

@@ -3,7 +3,7 @@
  * Single source of truth for all protocol-related constants.
  */
 
-export type Protocol = 'esmtp' | 'smtp' | 'lmtp' | 'dovecot-lda' | 'stalwart-direct';
+export type Protocol = 'esmtp' | 'smtp' | 'lmtp' | 'dovecot-lda' | 'stalwart-direct' | 's3';
 
 export interface ProtocolConfig {
   label: string;
@@ -37,6 +37,11 @@ export const PROTOCOLS: Record<Protocol, ProtocolConfig> = {
     label: 'Stalwart direct',
     color: '#8B5CF6',
     badgeClass: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400',
+  },
+  s3: {
+    label: 'S3 storage',
+    color: '#EC4899',
+    badgeClass: 'bg-pink-100 text-pink-800 dark:bg-pink-900/30 dark:text-pink-400',
   },
 };
 

@@ -174,7 +174,7 @@ Representative scopes:
 | `queue:read` / `queue:write` | Queue inspection and actions |
 | `reporting:read` / `reporting:write` | Reporting intelligence reads and actions |
 | `reports:read` | Raw report reads |
-| `reports:ingest` | DMARC, TLSRPT, and forensic report ingestion |
+| `reports:ingest` | DMARC, TLSRPT, and forensic report ingestion, and spam and ham reports that train Rspamd |
 | `telemetry:read` / `telemetry:write` / `telemetry:manage` | Telemetry reads, metric ingestion, and dashboard, alert rule and alert issue changes |
 | `admin:*` | Admin-only settings and management APIs |
 
@@ -308,6 +308,11 @@ These endpoints do not require a browser admin session, but ingestion authentica
 - `POST /api/dmarc/reports`
 - `POST /api/tlsrpt/reports`
 - `POST /api/forensic/reports`
+- `POST /api/rspamd/reports/learnspam` and `POST /api/rspamd/reports/learnham` (mail that users
+  report as spam or as wrongly marked spam)
+
+Robin's suite needs no access method set by hand: it mounts a generated key that Robin Admin
+accepts with the `reports:ingest` scope (`ROBIN_INGEST_API_KEY_FILE`), and its bots send it.
 
 Accepted access methods:
 

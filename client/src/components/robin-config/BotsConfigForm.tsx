@@ -23,6 +23,7 @@ interface BotsConfigFormProps {
 }
 
 const REPORT_BOTS = new Set(['dmarc', 'tlsrpt', 'forensic']);
+const LEARN_BOTS = new Set(['learnspam', 'learnham']);
 
 type CheckKey = { [K in keyof EmailAnalysisBotOptions]-?: EmailAnalysisBotOptions[K] extends boolean | undefined ? K : never }[keyof EmailAnalysisBotOptions];
 
@@ -360,6 +361,8 @@ function BotEditor({
                 { value: 'dmarc', label: 'DMARC - Extract and POST DMARC reports' },
                 { value: 'tlsrpt', label: 'TLSRPT - Extract and POST TLS reports' },
                 { value: 'forensic', label: 'Forensic - Extract and POST failure reports' },
+                { value: 'learnspam', label: 'Learn spam - Train Rspamd with mail users report as spam' },
+                { value: 'learnham', label: 'Learn ham - Train Rspamd with mail users report as not spam' },
               ]}
               help="Bot implementation to use"
               disabled={disabled}
@@ -454,6 +457,81 @@ function BotEditor({
               />
             </>
           )}
+
+          {LEARN_BOTS.has(bot.botName) && (
+            <>
+              <TextField
+                label="Learn endpoint URL"
+                value={bot.endpoint ?? ''}
+                onChange={(v) => update('endpoint', v)}
+                help={`Robin posts each reported message to /${bot.botName} on it. Use Robin Admin's /api/rspamd/reports to keep the reports and list them under Rspamd training, or the Rspamd controller itself.`}
+                placeholder="https://admin.example.com/api/rspamd/reports"
+                disabled={disabled}
+              />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <SelectField
+                  label="Sign-in"
+                  value={bot.authType ?? 'none'}
+                  onChange={(v) => update('authType', v as BotAuthType)}
+                  options={[
+                    { value: 'none', label: 'Rspamd controller password' },
+                    { value: 'bearer', label: 'Bearer token (Robin Admin API key)' },
+                    { value: 'basic', label: 'Basic (another service)' },
+                  ]}
+                  disabled={disabled}
+                />
+                <TextField
+                  label={(bot.authType ?? 'none') === 'none' ? 'Controller password' : 'Sign-in value'}
+                  value={bot.authValue ?? ''}
+                  onChange={(v) => update('authValue', v)}
+                  help={(bot.authType ?? 'none') === 'none'
+                    ? 'Sent in the Password header. Rspamd asks for its enable password to learn, when one is set.'
+                    : bot.authType === 'basic' ? 'username:password' : 'A key that may ingest reports'}
+                  type="password"
+                  disabled={disabled}
+                />
+              </div>
+              <ToggleField
+                label="Authenticated senders only"
+                value={bot.requireAuth ?? true}
+                onChange={(v) => update('requireAuth', v)}
+                help="Answer only users who signed in to send the report. Off lets anyone allowed by IP or token train Rspamd."
+                disabled={disabled}
+              />
+              <ToggleField
+                label="Learn the report itself when nothing is attached"
+                value={bot.wholeMessage ?? false}
+                onChange={(v) => update('wholeMessage', v)}
+                help="A mail forwarded inline carries the reporter's headers and wording. Leave off unless users cannot forward as attachment."
+                disabled={disabled}
+              />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <NumberField
+                  label="Most messages per report"
+                  value={bot.maxMessages ?? 20}
+                  onChange={(v) => update('maxMessages', v)}
+                  min={1}
+                  help="Attached messages learned from one report; the rest are left"
+                  disabled={disabled}
+                />
+              </div>
+              <ToggleField
+                label="Insecure (Skip TLS Verification)"
+                value={bot.insecure ?? false}
+                onChange={(v) => update('insecure', v)}
+                help="Skip TLS certificate verification (for self-signed certs)"
+                disabled={disabled}
+              />
+              <KeyValueEditor
+                label="Custom headers"
+                value={bot.headers ?? {}}
+                onChange={(v) => update('headers', v)}
+                keyPlaceholder="Header-Name"
+                valuePlaceholder="Header-Value"
+                disabled={disabled}
+              />
+            </>
+          )}
         </div>
       )}
     </div>
@@ -528,6 +606,8 @@ export function BotsConfigForm({ config, onChange, disabled }: BotsConfigFormPro
           <li><strong>dmarc</strong> - Extracts DMARC reports from incoming emails and POSTs to endpoint</li>
           <li><strong>tlsrpt</strong> - Extracts TLS reports (RFC 8460) and POSTs to endpoint</li>
           <li><strong>forensic</strong> - Extracts forensic failure reports (RFC 6591) and POSTs to endpoint</li>
+          <li><strong>learnspam</strong> - Trains Rspamd with the messages users attach to a report of spam</li>
+          <li><strong>learnham</strong> - Trains Rspamd with the messages users attach to a report of mail wrongly marked spam</li>
         </ul>
       </div>
     </div>

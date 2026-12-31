@@ -204,12 +204,18 @@ export interface TrainingSample {
   createdAt: Date;
   learnedAt: Date | null;
   relabeledAt: Date | null;
+  /** Who sent the report, for a sample a user reported by mail; null when not signed in or imported. */
+  reportedBy: string | null;
+  /** The reporting address the report was sent to; null for an imported sample. */
+  reportAddress: string | null;
 }
 
 export interface TrainingSampleListOptions {
   page?: number;
   limit?: number;
   label?: 'spam' | 'ham';
+  /** Only samples users reported by mail, or only those imported here. */
+  source?: 'report' | 'import';
   status?: 'pending' | 'learned' | 'failed';
   search?: string;
 }
@@ -1222,6 +1228,8 @@ interface TrainingSampleRow {
   created_at: Date;
   learned_at: Date | null;
   relabeled_at: Date | null;
+  reported_by: string | null;
+  report_address: string | null;
 }
 
 function mapImport(row: TrainingImportRow): TrainingImportJob {
@@ -1256,6 +1264,8 @@ function mapSample(row: TrainingSampleRow): TrainingSample {
     createdAt: row.created_at,
     learnedAt: row.learned_at,
     relabeledAt: row.relabeled_at,
+    reportedBy: row.reported_by,
+    reportAddress: row.report_address,
   };
 }
 
@@ -1375,9 +1385,13 @@ export async function listTrainingSamples(options: TrainingSampleListOptions = {
     values.push(options.status);
     where.push(`learn_status = $${values.length}`);
   }
+  if (options.source) {
+    where.push(`report_address IS ${options.source === 'report' ? 'NOT NULL' : 'NULL'}`);
+  }
   if (options.search) {
     values.push(`%${options.search.toLowerCase()}%`);
-    where.push(`(LOWER(filename) LIKE $${values.length} OR LOWER(content_hash) LIKE $${values.length})`);
+    where.push(`(LOWER(filename) LIKE $${values.length} OR LOWER(content_hash) LIKE $${values.length}
+      OR LOWER(COALESCE(reported_by, '')) LIKE $${values.length})`);
   }
 
   const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
@@ -1387,7 +1401,7 @@ export async function listTrainingSamples(options: TrainingSampleListOptions = {
     query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM rspamd_training_samples ${whereClause}`, values),
     query<TrainingSampleRow>(
       `SELECT id, job_id AS import_id, filename, content_hash, label, source_type, stored_relpath, size_bytes,
-              learn_status, learn_error, created_at, learned_at, relabeled_at
+              learn_status, learn_error, created_at, learned_at, relabeled_at, reported_by, report_address
        FROM rspamd_training_samples
        ${whereClause}
        ORDER BY created_at DESC
@@ -1407,7 +1421,7 @@ export async function listTrainingSamples(options: TrainingSampleListOptions = {
 export async function getTrainingSample(id: number): Promise<TrainingSample | null> {
   const result = await query<TrainingSampleRow>(`
     SELECT id, job_id AS import_id, filename, content_hash, label, source_type, stored_relpath, size_bytes,
-           learn_status, learn_error, created_at, learned_at, relabeled_at
+           learn_status, learn_error, created_at, learned_at, relabeled_at, reported_by, report_address
     FROM rspamd_training_samples
     WHERE id = $1
   `, [id]);
@@ -1417,7 +1431,7 @@ export async function getTrainingSample(id: number): Promise<TrainingSample | nu
 export async function getTrainingSampleByHash(hash: string): Promise<TrainingSample | null> {
   const result = await query<TrainingSampleRow>(`
     SELECT id, job_id AS import_id, filename, content_hash, label, source_type, stored_relpath, size_bytes,
-           learn_status, learn_error, created_at, learned_at, relabeled_at
+           learn_status, learn_error, created_at, learned_at, relabeled_at, reported_by, report_address
     FROM rspamd_training_samples
     WHERE content_hash = $1
   `, [hash]);
@@ -1432,14 +1446,17 @@ export async function createTrainingSample(input: {
   sourceType: 'eml' | 'mbox' | 'archive';
   storedRelpath: string;
   sizeBytes: number;
+  reportedBy?: string | null;
+  reportAddress?: string | null;
 }): Promise<TrainingSample | null> {
   const result = await query<TrainingSampleRow>(`
     INSERT INTO rspamd_training_samples
-      (job_id, filename, content_hash, label, source_type, stored_relpath, size_bytes, learn_status)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
+      (job_id, filename, content_hash, label, source_type, stored_relpath, size_bytes, learn_status,
+       reported_by, report_address)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9)
     ON CONFLICT (content_hash) DO NOTHING
     RETURNING id, job_id AS import_id, filename, content_hash, label, source_type, stored_relpath, size_bytes,
-              learn_status, learn_error, created_at, learned_at, relabeled_at
+              learn_status, learn_error, created_at, learned_at, relabeled_at, reported_by, report_address
   `, [
     input.importId,
     input.filename,
@@ -1448,6 +1465,8 @@ export async function createTrainingSample(input: {
     input.sourceType,
     input.storedRelpath,
     input.sizeBytes,
+    input.reportedBy ?? null,
+    input.reportAddress ?? null,
   ]);
   return result.rows[0] ? mapSample(result.rows[0]) : null;
 }
@@ -1474,7 +1493,7 @@ export async function relabelTrainingSample(id: number, label: 'spam' | 'ham'): 
         learn_error = NULL
     WHERE id = $1
     RETURNING id, job_id AS import_id, filename, content_hash, label, source_type, stored_relpath, size_bytes,
-              learn_status, learn_error, created_at, learned_at, relabeled_at
+              learn_status, learn_error, created_at, learned_at, relabeled_at, reported_by, report_address
   `, [id, label]);
   return result.rows[0] ? mapSample(result.rows[0]) : null;
 }
@@ -1484,7 +1503,7 @@ export async function deleteTrainingSample(id: number): Promise<TrainingSample |
     DELETE FROM rspamd_training_samples
     WHERE id = $1
     RETURNING id, job_id AS import_id, filename, content_hash, label, source_type, stored_relpath, size_bytes,
-              learn_status, learn_error, created_at, learned_at, relabeled_at
+              learn_status, learn_error, created_at, learned_at, relabeled_at, reported_by, report_address
   `, [id]);
   return result.rows[0] ? mapSample(result.rows[0]) : null;
 }

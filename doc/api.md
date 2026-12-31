@@ -351,7 +351,8 @@ Rspamd is managed as an isolated integration. Availability depends on readable m
 | POST | `/rspamd/dkim/selectors/:id/revoke` | Revoke a staged or retired selector |
 | POST | `/rspamd/training/import-file?label=spam&fileName=batch.tar.gz&serviceId=...` | Upload one raw `.eml`, `.mbox`, `.zip`, `.tar`, `.tar.gz` or `.tgz` as `application/octet-stream`; its messages are stored and learned |
 | GET | `/rspamd/training/imports/:id` | Fetch one import job |
-| GET | `/rspamd/training/samples` | List stored training samples with `page`, `limit`, `label`, `status`, and `search` filters |
+| GET | `/rspamd/training/samples` | List stored training samples with `page`, `limit`, `label`, `status`, `source` (`report` for mail users reported, `import` for uploads) and `search` (file name, hash or reporter) filters |
+| POST | `/rspamd/reports/learnspam`, `/rspamd/reports/learnham` | Keep one message a mail user reported and have Rspamd learn it. Ingestion authentication, not an admin session; see below |
 | GET | `/rspamd/training/samples/:id` | Fetch one stored sample |
 | POST | `/rspamd/training/samples/:id/learn` | Relearn one stored sample with its current label |
 | POST | `/rspamd/training/samples/:id/relabel` | Change label (`spam`/`ham`) and relearn |
@@ -374,6 +375,28 @@ Rspamd is managed as an isolated integration. Availability depends on readable m
   "settingsId": "outbound-customer"
 }
 ```
+
+### Spam and ham reports from mail users
+
+Robin's `learnspam` and `learnham` bots can post what users report here in place of the Rspamd
+controller: set the bot's endpoint to `<admin>/api/rspamd/reports`. Each message is kept in the
+training corpus with who reported it and the address it was sent to, Rspamd learns it, and it shows on
+**Rspamd -> Training**, where **Source** narrows the list to reports. A wrong report is undone there
+with **Mark Ham** / **Mark Spam** or **Delete**.
+
+- The body is the raw message, sent as `message/rfc822` or `application/octet-stream`, up to the
+  report ingestion size limit. `?serviceId=...` names the Rspamd service when there are several.
+- The Rspamd service needs a training directory, as for imports.
+- `X-Robin-Reporter` names the authenticated user who sent the report and `X-Robin-Report-Address`
+  the reporting address. Robin sends both.
+- The answers are those of the Rspamd controller: `200` learned, `208` the message is already in the
+  corpus (its label is left as it is, also when this report gives the other one; a sample kept but
+  not yet learned is learned now), `502` kept but Rspamd did not learn it (it shows as failed and can
+  be relearned), `400` empty body, `413` over the size limit, `415` another content type, `500` the
+  message could not be kept, as when no training directory is set.
+- Access is that of the other bot ingestion endpoints: a trusted source address, an API key with the
+  `reports:ingest` scope, or the ingestion secret. Whoever may post reports here can change what
+  Rspamd learns, so trust only the networks your mail servers post from.
 
 ### Rspamd training import example
 

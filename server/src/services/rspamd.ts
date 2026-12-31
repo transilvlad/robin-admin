@@ -590,7 +590,9 @@ async function postControllerMessage(
   if (!controllerUrl) {
     throw new Error('Rspamd controller URL is not configured');
   }
-  const password = settings.rspamdControllerPassword || settings.rspamdEnablePassword;
+  // Learning and fuzzy storage are privileged: Rspamd asks for the enable
+  // password when one is set, and takes the read password only when none is.
+  const password = settings.rspamdEnablePassword || settings.rspamdControllerPassword;
   const response = await fetch(`${controllerUrl}/${endpoint}`, {
     method: 'POST',
     headers: {
@@ -1456,6 +1458,85 @@ export async function importTrainingBinary(
   serviceId?: string,
 ): Promise<TrainingImportResult> {
   return importTrainingBuffers([file], label, createdBy, serviceId);
+}
+
+/** What became of one message a user reported by mail. */
+export interface ReportedSampleResult {
+  outcome: 'learned' | 'known' | 'failed';
+  sample: TrainingSample | null;
+  error?: string;
+  /** The sample is kept under the other label, which this report did not change. */
+  conflict?: boolean;
+}
+
+/**
+ * Keeps one message a user reported to Robin's spam or ham reporting address as a
+ * training sample and has Rspamd learn it. A message already in the corpus is left
+ * as it is, label included: what an administrator decided is not undone by a report.
+ */
+export async function ingestReportedSample(
+  label: 'spam' | 'ham',
+  content: Buffer,
+  report: { reportedBy: string | null; reportAddress: string },
+  serviceId?: string,
+): Promise<ReportedSampleResult> {
+  const settings = await getRspamdSettings(serviceId);
+  const trainingDir = requireConfiguredPath(settings.rspamdTrainingDir, 'Rspamd training directory');
+  const hash = createHash('sha256').update(content).digest('hex');
+  assertSampleSize(`reported-${hash.slice(0, 12)}.eml`, content.byteLength);
+  await fs.mkdir(path.join(trainingDir, 'samples'), { recursive: true });
+  const absPath = samplePath(trainingDir, hash);
+
+  const learn = async (id: number): Promise<ReportedSampleResult> => {
+    try {
+      await learnBuffer(label, content, settings);
+      await updateTrainingSampleLearning(id, { status: 'learned' });
+      return { outcome: 'learned', sample: await getTrainingSample(id) };
+    } catch (error) {
+      // Kept as failed, so it can be learned again from the training page or by the next report of it.
+      const message = (error as Error).message;
+      await updateTrainingSampleLearning(id, { status: 'failed', error: message });
+      return { outcome: 'failed', sample: await getTrainingSample(id), error: message };
+    }
+  };
+  const known = async (existing: TrainingSample | null): Promise<ReportedSampleResult> => {
+    if (!existing) {
+      return { outcome: 'known', sample: null };
+    }
+    // The label of a kept sample is an administrator's to change, on the training page.
+    if (existing.label !== label) {
+      return { outcome: 'known', sample: existing, conflict: true };
+    }
+    if (existing.learnStatus === 'learned') {
+      return { outcome: 'known', sample: existing };
+    }
+    // Kept before but never learned, as when Rspamd was down for the first report.
+    await fs.writeFile(absPath, content, { mode: 0o600 });
+    return learn(existing.id);
+  };
+
+  const existing = await getTrainingSampleByHash(hash);
+  if (existing) {
+    return known(existing);
+  }
+
+  await fs.writeFile(absPath, content, { mode: 0o600 });
+  const created = await createTrainingSample({
+    importId: null,
+    filename: `reported-${hash.slice(0, 12)}.eml`,
+    contentHash: hash,
+    label,
+    sourceType: 'eml',
+    storedRelpath: path.relative(trainingDir, absPath),
+    sizeBytes: content.byteLength,
+    reportedBy: report.reportedBy,
+    reportAddress: report.reportAddress,
+  });
+  if (!created) {
+    // Another report of the same message was stored first, and is learning it.
+    return { outcome: 'known', sample: await getTrainingSampleByHash(hash) };
+  }
+  return learn(created.id);
 }
 
 export async function relearnTrainingSample(

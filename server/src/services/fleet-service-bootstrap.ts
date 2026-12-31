@@ -10,6 +10,13 @@
  * An entry may also be wiring-only (serviceId + an axis, no serviceType/name) to
  * bind an agent onto a service registered elsewhere (e.g. rspamd's config agent).
  *
+ * An Rspamd entry may also name its store and training directories and the files
+ * that hold its controller passwords (in the suite, secrets made by Robin's
+ * .suite/init-secrets.sh and mounted read-only), so that Rspamd's pages and the
+ * mail users report as spam or ham work from the first start. A directory fills
+ * a setting that is empty and never replaces one; a password file that can be
+ * read is the password, so rotating the file and recreating Robin Admin is enough.
+ *
  * Replaces the suite's one-shot db-seed container + seed-fleet-services.sql — and
  * seeds NO managed-config rows: an unset scope already resolves to the code
  * defaults, and per-instance overrides store only deltas, so seeding
@@ -25,6 +32,8 @@ import {
   updateFleetService,
 } from '../db/queries/fleet-services.js';
 import { getFleetAgentById } from '../db/queries/fleet-agents.js';
+import { getRspamdSettings, updateRspamdSettings, type RspamdSettings } from '../db/queries/rspamd.js';
+import { readFile } from 'fs/promises';
 import { FLEET_SERVICE_TYPES, type FleetServiceType } from './service-types.js';
 import { logger } from '../logger.js';
 
@@ -45,6 +54,14 @@ interface ServiceBootstrapEntry {
   logAgentId?: string | null;
   /** Config-applying agent. `null` clears it. */
   configAgentId?: string | null;
+  /** Rspamd only: Robin Admin's workspace for the service, used when none is set. */
+  storeDir?: string;
+  /** Rspamd only: where training samples are kept, used when none is set. */
+  trainingDir?: string;
+  /** Rspamd only: file holding the controller's read password. */
+  controllerPasswordFile?: string;
+  /** Rspamd only: file holding the controller's enable password. */
+  enablePasswordFile?: string;
 }
 
 const SERVICE_TYPES = new Set<string>(FLEET_SERVICE_TYPES);
@@ -90,6 +107,10 @@ function parseEntries(raw: string): ServiceBootstrapEntry[] {
       agentId: optStrOrNull(rec.agentId),
       logAgentId: optStrOrNull(rec.logAgentId),
       configAgentId: optStrOrNull(rec.configAgentId),
+      storeDir: optStr(rec.storeDir),
+      trainingDir: optStr(rec.trainingDir),
+      controllerPasswordFile: optStr(rec.controllerPasswordFile),
+      enablePasswordFile: optStr(rec.enablePasswordFile),
     });
   }
   return entries;
@@ -109,6 +130,43 @@ async function applyAxis(
     return;
   }
   await assign(serviceId, agentId);
+}
+
+// The one line a password file holds, or undefined when there is none to use.
+async function readPasswordFile(serviceId: string, file: string | undefined): Promise<string | undefined> {
+  if (!file) return undefined;
+  try {
+    const password = (await readFile(file, 'utf8')).trim();
+    if (password) return password;
+    logger.warn('Rspamd password file is empty; the stored password is kept', { serviceId, file });
+  } catch (error) {
+    // Also a directory, which Docker Desktop makes in place of a file missing when the container was created.
+    logger.warn('Rspamd password file cannot be read; the stored password is kept', {
+      serviceId, file, error: (error as Error).message,
+    });
+  }
+  return undefined;
+}
+
+async function applyRspamdSettings(entry: ServiceBootstrapEntry): Promise<void> {
+  if (!entry.storeDir && !entry.trainingDir && !entry.controllerPasswordFile && !entry.enablePasswordFile) return;
+  const service = await getFleetServiceById(entry.serviceId);
+  if (service?.serviceType !== 'rspamd') {
+    logger.warn('Skipping Rspamd settings of a fleet-service bootstrap entry; it is not a registered Rspamd service', { serviceId: entry.serviceId });
+    return;
+  }
+  const current = await getRspamdSettings(entry.serviceId);
+  const updates: Partial<RspamdSettings> = {};
+  if (entry.storeDir && !current.rspamdStoreDir) updates.rspamdStoreDir = entry.storeDir;
+  if (entry.trainingDir && !current.rspamdTrainingDir) updates.rspamdTrainingDir = entry.trainingDir;
+  const controllerPassword = await readPasswordFile(entry.serviceId, entry.controllerPasswordFile);
+  if (controllerPassword && controllerPassword !== current.rspamdControllerPassword) updates.rspamdControllerPassword = controllerPassword;
+  const enablePassword = await readPasswordFile(entry.serviceId, entry.enablePasswordFile);
+  if (enablePassword && enablePassword !== current.rspamdEnablePassword) updates.rspamdEnablePassword = enablePassword;
+  if (Object.keys(updates).length === 0) return;
+  await updateRspamdSettings({ ...updates, serviceId: entry.serviceId });
+  // The names of what changed, never a value.
+  logger.info('Applied Rspamd settings from bootstrap config', { serviceId: entry.serviceId, settings: Object.keys(updates) });
 }
 
 export async function bootstrapFleetServicesFromConfig(): Promise<void> {
@@ -155,6 +213,7 @@ export async function bootstrapFleetServicesFromConfig(): Promise<void> {
       await applyAxis(entry.serviceId, entry.agentId, assignFleetServiceAgent, 'metrics');
       await applyAxis(entry.serviceId, entry.logAgentId, assignFleetServiceLogAgent, 'log');
       await applyAxis(entry.serviceId, entry.configAgentId, assignFleetServiceConfigAgent, 'config');
+      await applyRspamdSettings(entry);
     } catch (error) {
       logger.error('Failed to bootstrap fleet service', { serviceId: entry.serviceId, error: (error as Error).message });
     }

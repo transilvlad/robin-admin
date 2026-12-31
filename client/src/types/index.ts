@@ -1626,6 +1626,10 @@ export interface RspamdTrainingSample {
   createdAt: string;
   learnedAt: string | null;
   relabeledAt: string | null;
+  /** Who sent the report, for a sample a user reported by mail. */
+  reportedBy: string | null;
+  /** The reporting address it was sent to; null for an imported sample. */
+  reportAddress: string | null;
 }
 
 export interface RspamdFuzzyPreset {

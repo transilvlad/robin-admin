@@ -871,6 +871,7 @@ export const rspamdApi = {
     limit?: number;
     label?: 'spam' | 'ham' | '';
     status?: 'pending' | 'learned' | 'failed' | '';
+    source?: 'report' | 'import' | '';
     search?: string;
   } = {}) => {
     const params = new URLSearchParams();
@@ -878,6 +879,7 @@ export const rspamdApi = {
     if (options.limit) params.set('limit', String(options.limit));
     if (options.label) params.set('label', options.label);
     if (options.status) params.set('status', options.status);
+    if (options.source) params.set('source', options.source);
     if (options.search) params.set('search', options.search);
     return request<PaginatedResponse<RspamdTrainingSample>>(`/rspamd/training/samples?${params.toString()}`);
   },

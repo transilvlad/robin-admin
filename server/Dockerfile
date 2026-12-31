@@ -32,6 +32,10 @@ COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_m
 COPY --chown=node:node package.json package-lock.json ./
 COPY --from=builder --chown=node:node /app/dist ./dist
 RUN mkdir /app/logs /app/module-identity && chown node:node /app/logs /app/module-identity
+# The Rspamd workspace of a suite (scan-lab messages, training samples, DKIM keys).
+# A new named volume mounted here takes this owner; without the folder Docker
+# makes the volume root's, which the server cannot write.
+RUN mkdir -p /mnt/rspamd/store && chown node:node /mnt/rspamd/store
 
 USER node
 

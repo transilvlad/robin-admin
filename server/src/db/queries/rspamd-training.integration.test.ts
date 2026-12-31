@@ -10,6 +10,7 @@ import {
   createTrainingImport,
   createTrainingSample,
   getTrainingSample,
+  listTrainingSamples,
   relabelTrainingSample,
   updateTrainingSampleLearning,
 } from './rspamd.js';
@@ -43,5 +44,28 @@ describe.skipIf(!RUN)('rspamd training queries (integration)', () => {
     expect(learned?.learnedAt).toBeInstanceOf(Date);
 
     expect(await relabelTrainingSample(sample!.id, 'spam')).toMatchObject({ label: 'spam', learnStatus: 'pending' });
+  });
+
+  it('keeps who reported a sample and tells reports from imports', async () => {
+    const reported = await createTrainingSample({
+      importId: null, filename: 'reported-bbbbbbbbbbbb.eml', contentHash: 'b'.repeat(64), label: 'spam',
+      sourceType: 'eml', storedRelpath: 'samples/b.eml', sizeBytes: 10,
+      reportedBy: 'Pepper@example.com', reportAddress: 'reportSpam@example.com',
+    });
+    expect(reported).toMatchObject({ reportedBy: 'Pepper@example.com', reportAddress: 'reportSpam@example.com' });
+    const unsigned = await createTrainingSample({
+      importId: null, filename: 'reported-cccccccccccc.eml', contentHash: 'c'.repeat(64), label: 'ham',
+      sourceType: 'eml', storedRelpath: 'samples/c.eml', sizeBytes: 10, reportAddress: 'reportHam@example.com',
+    });
+    expect(unsigned).toMatchObject({ reportedBy: null, reportAddress: 'reportHam@example.com' });
+
+    const reports = await listTrainingSamples({ source: 'report' });
+    expect(reports.samples.map(sample => sample.id).sort()).toEqual([reported!.id, unsigned!.id].sort());
+    const imports = await listTrainingSamples({ source: 'import' });
+    expect(imports.samples.every(sample => sample.reportAddress === null)).toBe(true);
+    expect(imports.total).toBeGreaterThan(0);
+    expect((await listTrainingSamples({ search: 'pepper@' })).samples.map(sample => sample.id)).toEqual([reported!.id]);
+    // A relabelled report is still a report.
+    expect(await relabelTrainingSample(reported!.id, 'ham')).toMatchObject({ label: 'ham', reportedBy: 'Pepper@example.com' });
   });
 });

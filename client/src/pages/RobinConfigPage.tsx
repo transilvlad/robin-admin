@@ -23,6 +23,7 @@ import {
   BarChart3,
   Gauge,
   AlertTriangle,
+  Archive,
   Layers,
   Send,
   Settings,
@@ -55,6 +56,7 @@ import ClientConfigForm from '../components/robin-config/ClientConfigForm';
 import PropertiesConfigForm from '../components/robin-config/PropertiesConfigForm';
 import { ProxyConfigForm } from '../components/robin-config/ProxyConfigForm';
 import { StalwartConfigForm } from '../components/robin-config/StalwartConfigForm';
+import { S3ConfigForm } from '../components/robin-config/S3ConfigForm';
 import { UsersConfigForm } from '../components/robin-config/UsersConfigForm';
 import { VaultConfigForm } from '../components/robin-config/VaultConfigForm';
 import { JsonConfigForm } from '../components/robin-config/JsonConfigForm';
@@ -69,6 +71,7 @@ const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   'server.json5': Server,
   'queue.json5': ListOrdered,
   'storage.json5': HardDrive,
+  's3.json5': Archive,
   'relay.json5': ArrowRightLeft,
   'dovecot.json5': Key,
   'client.json5': Send,
@@ -92,6 +95,7 @@ const LABELS: Record<string, string> = {
   'server.json5': 'Server',
   'queue.json5': 'Queue',
   'storage.json5': 'Storage',
+  's3.json5': 'S3 storage',
   'relay.json5': 'Relay',
   'dovecot.json5': 'Dovecot',
   'clamav.json5': 'ClamAV',
@@ -540,6 +544,8 @@ export function RobinConfigPage() {
         return <ProxyConfigForm {...commonProps} />;
       case 'stalwart.json5':
         return <StalwartConfigForm {...commonProps} />;
+      case 's3.json5':
+        return <S3ConfigForm {...commonProps} />;
       case 'vault.json5':
         return <VaultConfigForm {...commonProps} />;
       default:

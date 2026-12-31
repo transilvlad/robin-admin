@@ -760,7 +760,8 @@ router.get('/training/samples', async (req: Request, res: Response) => {
     ? req.query.status
     : undefined;
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
-  const result = await getTrainingCorpus({ page, limit, label, status, search });
+  const source = req.query.source === 'report' || req.query.source === 'import' ? req.query.source : undefined;
+  const result = await getTrainingCorpus({ page, limit, label, status, source, search });
   res.json({
     success: true,
     data: result.samples,

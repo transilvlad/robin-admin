@@ -67,6 +67,7 @@ describe('RobinConfigPage', () => {
         { fileName: 'proxy.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' },
         { fileName: 'server.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' },
         { fileName: 'stalwart.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' },
+        { fileName: 's3.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' },
         { fileName: 'vault.json5', serverIds: ['default'], updatedAt: '2024-01-01T00:00:00Z' },
       ],
     });
@@ -340,6 +341,9 @@ describe('RobinConfigPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stalwart' }));
     expect(await screen.findByText('Stalwart backend')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: 'S3 storage' }));
+    expect(await screen.findByText('Enable S3 storage')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: 'Vault' }));
     expect(await screen.findByText('Vault integration')).toBeInTheDocument();
     expect(screen.queryByText('Edit the raw JSON configuration below. Changes are validated in real-time.')).not.toBeInTheDocument();
@@ -348,6 +352,7 @@ describe('RobinConfigPage', () => {
       expect(getFile).toHaveBeenCalledWith('users.json5', 'default');
       expect(getFile).toHaveBeenCalledWith('proxy.json5', 'default');
       expect(getFile).toHaveBeenCalledWith('stalwart.json5', 'default');
+      expect(getFile).toHaveBeenCalledWith('s3.json5', 'default');
       expect(getFile).toHaveBeenCalledWith('vault.json5', 'default');
     });
   });
