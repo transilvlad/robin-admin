@@ -289,10 +289,11 @@ export async function autoAliasesTableExists(): Promise<boolean> {
  * and the catch-all apply only to an address that is no mailbox.
  */
 export async function listMailRoutes(addresses: string[]): Promise<Array<{ address: string; destination: string }>> {
-  const [hasAliases, hasAutoAliases, hasDomains] = await Promise.all([
+  const [hasAliases, hasAutoAliases, hasDomains, hasUsers] = await Promise.all([
     tableHasColumns('aliases', ['source', 'destination']),
     tableHasColumns('auto_aliases', ['source', 'destination']),
     tableHasColumns('mail_domains', ['domain', 'plus_addressing', 'catch_all']),
+    tableHasColumns('users', ['email']),
   ]);
   const routes: string[] = [];
   if (hasAliases) {
@@ -311,11 +312,13 @@ export async function listMailRoutes(addresses: string[]): Promise<Array<{ addre
       AND NOT k.aliased AND NOT k.mailbox AND NOT (d.plus_addressing AND strpos(k.local, '+') > 1)`);
   }
   if (!routes.length) return [];
+  // Robin's mailbox table is not there when mailboxes are kept elsewhere: no address is then a mailbox here.
+  const mailbox = hasUsers ? 'EXISTS (SELECT 1 FROM users WHERE lower(email) = address)' : 'false';
   const aliased = hasAliases ? "EXISTS (SELECT 1 FROM aliases WHERE lower(source) = address AND destination <> '')" : 'false';
   const result = await query<{ address: string; destination: string }>(
     `WITH known AS (
        SELECT address, regexp_replace(address, '@[^@]*$', '') AS local, substring(address from '[^@]*$') AS domain,
-         ${aliased} AS aliased, EXISTS (SELECT 1 FROM users WHERE lower(email) = address) AS mailbox
+         ${aliased} AS aliased, ${mailbox} AS mailbox
        FROM unnest($1::text[]) AS address
      )
      SELECT address, destination FROM (${routes.join(' UNION ')}) AS routes WHERE destination <> ''`,

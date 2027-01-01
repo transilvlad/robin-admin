@@ -91,8 +91,9 @@ services:
       - ROBIN_AGENT_PROBE=${ROBIN_AGENT_PROBE:-}
     volumes:
       - suite-admin-agent-dev-state:/var/lib/robin-agent
+    # No test here: the image brings the one its own agent understands, and an
+    # agent from before a newer one would run it as the agent itself.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/robin-agent", "health"]
       interval: 30s
       timeout: 3s
       retries: 3
@@ -147,8 +148,9 @@ services:
     volumes:
       - suite-admin-postfix-agent-dev-state:/var/lib/robin-agent
       - /var/run/docker.sock:/var/run/docker.sock
+    # No test here: the image brings the one its own agent understands, and an
+    # agent from before a newer one would run it as the agent itself.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/robin-agent", "health"]
       interval: 30s
       timeout: 3s
       retries: 3

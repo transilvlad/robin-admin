@@ -276,17 +276,37 @@ const ADMIN_GRANTED_SCOPES = new Set([
   'approvals:request', 'dkim:read-key', 'logs:write', 'module-alerts:publish', 'reports:ingest', 'telemetry:write',
 ]);
 
+function scopesCover(scopes: string[], scope: string): boolean {
+  const [area, action] = scope.split(':');
+  return scopes.includes('*') || scopes.includes(scope) || scopes.includes(`${area}:*`) || scopes.includes(`*:${action}`);
+}
+
+/** Whether the key was given the scope but may not use it, as its creator is no longer an admin. */
+function scopeWithheld(apiKey: ApiKeyWithHash, scope: string): boolean {
+  return Boolean(apiKey.creatorRole) && apiKey.creatorRole !== 'admin' && ADMIN_GRANTED_SCOPES.has(scope)
+    && scopesCover(apiKey.scopes, scope);
+}
+
 export function hasApiKeyScope(req: Request, scope: string): boolean {
   const apiKey = req.apiKey;
   if (!apiKey || apiKey.revokedAt || (apiKey.expiresAt && apiKey.expiresAt <= new Date())) {
     return false;
   }
-  if (apiKey.creatorRole && apiKey.creatorRole !== 'admin' && ADMIN_GRANTED_SCOPES.has(scope)) {
+  if (scopeWithheld(apiKey, scope)) {
     return false;
   }
-  const scopes = apiKey.scopes;
-  const [area, action] = scope.split(':');
-  return scopes.includes('*') || scopes.includes(scope) || scopes.includes(`${area}:*`) || scopes.includes(`*:${action}`);
+  return scopesCover(apiKey.scopes, scope);
+}
+
+/**
+ * What to answer a key refused for a scope. A key that was given the scope and
+ * lost its use is told so: "scope required" would send its owner to a key page
+ * that shows the scope.
+ */
+export function apiKeyScopeError(req: Request, scope: string): string {
+  return req.apiKey && scopeWithheld(req.apiKey, scope)
+    ? `API key scope ${scope} is withheld: the administrator who created this key is no longer an admin`
+    : `API key scope required: ${scope}`;
 }
 
 export function hasApiKeyRole(req: Request, minRole: AdminRole): boolean {
@@ -589,7 +609,12 @@ export async function enforceSessionPolicy(req: Request, res: Response, next: Ne
   }
 }
 
-export async function requireIngestionAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+/**
+ * Passes a bot that posts reports: one on an ingestion network, or with a
+ * reports:ingest API key or the ingestion secret. `always` asks for one of them
+ * even when the installation does not require ingestion authentication.
+ */
+async function checkIngestionAuth(req: Request, res: Response, next: NextFunction, always: boolean): Promise<void> {
   try {
     const cfg = await getConfig();
     const ip = await getTrustedClientIp(req);
@@ -599,7 +624,7 @@ export async function requireIngestionAuth(req: Request, res: Response, next: Ne
       return;
     }
 
-    if (!cfg.ingestionAuthRequired) {
+    if (!always && !cfg.ingestionAuthRequired) {
       next();
       return;
     }
@@ -621,10 +646,27 @@ export async function requireIngestionAuth(req: Request, res: Response, next: Ne
       }
     }
 
-    res.status(401).json({ success: false, error: 'Report ingestion authentication required' });
+    res.status(401).json({
+      success: false,
+      error: req.apiKey && scopeWithheld(req.apiKey, 'reports:ingest')
+        ? apiKeyScopeError(req, 'reports:ingest')
+        : 'Report ingestion authentication required',
+    });
   } catch (error) {
     next(error);
   }
+}
+
+export async function requireIngestionAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  await checkIngestionAuth(req, res, next, false);
+}
+
+/**
+ * For reports that change what the server does, as a spam or ham report trains
+ * the filter: the `ingestionAuthRequired` setting does not open these.
+ */
+export async function requireIngestionCredential(req: Request, res: Response, next: NextFunction): Promise<void> {
+  await checkIngestionAuth(req, res, next, true);
 }
 
 export function validateOutboundUrl(

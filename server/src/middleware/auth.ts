@@ -4,7 +4,7 @@
 
 import { Request, Response, NextFunction } from 'express';
 import type { SessionData } from '../types/index.js';
-import { hasApiKeyScope, requiredScopeForRequest } from './security.js';
+import { apiKeyScopeError, hasApiKeyScope, requiredScopeForRequest } from './security.js';
 
 // Extend Express session
 declare module 'express-session' {
@@ -35,7 +35,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     if (!requiredScope || !hasApiKeyScope(req, requiredScope)) {
       res.status(403).json({
         success: false,
-        error: requiredScope ? `API key scope required: ${requiredScope}` : 'API keys cannot be used for this path',
+        error: requiredScope ? apiKeyScopeError(req, requiredScope) : 'API keys cannot be used for this path',
       });
       return;
     }

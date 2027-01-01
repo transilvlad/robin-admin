@@ -273,8 +273,11 @@ class ApiError extends Error {
   }
 }
 
+/** A change refused because the browser's session is another account's. */
+class OtherAccountError extends ApiError {}
+
 function otherAccountError(): ApiError {
-  return new ApiError('Another account is now signed in to this browser. Reload the page to continue.', 403);
+  return new OtherAccountError('Another account is now signed in to this browser. Reload the page to continue.', 403);
 }
 
 /**
@@ -486,11 +489,19 @@ export const authApi = {
 
   logout: () =>
     request<ApiResponse>('/auth/logout', { method: 'POST' }).then(
-      (response) => {
+      (response): ApiResponse => {
         forgetAccount();
         return response;
       },
-      (error) => {
+      (error): ApiResponse => {
+        // The browser's session is another account's, and not this tab's to
+        // end. The tab's own account is signed out already, so it only lets go
+        // of it: the other account stays signed in.
+        if (error instanceof OtherAccountError) {
+          forgetAccount();
+          accountChanged = false;
+          return { success: true };
+        }
         if (error instanceof ApiError && error.status === 401) forgetAccount();
         throw error;
       },

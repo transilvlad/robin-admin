@@ -31,6 +31,8 @@ import {
 export const MODULE_CONFIG_BASE_OWNER = 'default';
 /** Revisions kept for one row; older ones are removed when a new one is written. */
 export const MODULE_CONFIG_REVISIONS_KEPT = 200;
+/** The largest settings document of one row, as JSON text. */
+export const MODULE_CONFIG_PAYLOAD_MAX_BYTES = 1024 * 1024;
 
 const TABLE_SUFFIX = '_config_store';
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -131,6 +133,25 @@ export function parseExpectedSha256(value: unknown): string | null {
   if (typeof value === 'string' && SHA256_RE.test(value)) return value;
   throw new ModuleConfigStoreError(
     'expectedSha256 is required: the hash of the row being replaced, or null when the row does not exist yet.', 400);
+}
+
+/**
+ * Refuses a document the store cannot keep: PostgreSQL's jsonb takes no NUL
+ * character in a string or a name, and each write is kept again as a revision,
+ * so a settings document has a size no module's settings come near.
+ */
+export function assertModuleConfigPayload(payload: Record<string, unknown>): void {
+  let nul = false;
+  const text = JSON.stringify(payload, (key, value: unknown) => {
+    nul ||= key.includes('\u0000') || (typeof value === 'string' && value.includes('\u0000'));
+    return value;
+  });
+  if (nul) {
+    throw new ModuleConfigStoreError('payload must not contain the NUL character (\\u0000).', 400);
+  }
+  if (Buffer.byteLength(text) > MODULE_CONFIG_PAYLOAD_MAX_BYTES) {
+    throw new ModuleConfigStoreError(`payload must not be larger than ${MODULE_CONFIG_PAYLOAD_MAX_BYTES / 1024} KiB.`, 413);
+  }
 }
 
 export function moduleConfigSha256(payload: Record<string, unknown>): string {
@@ -259,6 +280,7 @@ export async function writeModuleConfigRow(
   actor: ModuleConfigActor,
 ): Promise<ModuleConfigChange> {
   const table = moduleConfigStoreTable(slug);
+  assertModuleConfigPayload(payload);
   const sha256 = moduleConfigSha256(payload);
   const updatedEpoch = Math.floor(Date.now() / 1000);
   return inTransaction(async (client) => {

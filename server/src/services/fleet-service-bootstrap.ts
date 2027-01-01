@@ -180,7 +180,10 @@ export async function bootstrapFleetServicesFromConfig(): Promise<void> {
       // re-assert the infra-owned fields (name/urls/enabled). This only touches
       // registration columns — never the agent-axis columns (agent_id /
       // collection_mode / log_agent_id / config_agent_id) or the config store —
-      // so a UI-assigned agent or edited config is never clobbered.
+      // so a UI-assigned agent or edited config is never clobbered. Rspamd's
+      // normal worker URL is the exception among the URLs: installs had it set
+      // by hand before a bootstrap entry could name it, so it only fills an
+      // empty one, as the Rspamd directories do.
       if (entry.serviceType && entry.name) {
         const existing = await getFleetServiceById(entry.serviceId);
         if (!existing) {
@@ -205,7 +208,7 @@ export async function bootstrapFleetServicesFromConfig(): Promise<void> {
             healthUrl: entry.healthUrl,
             metricsUrl: entry.metricsUrl,
             controllerUrl: entry.controllerUrl,
-            normalUrl: entry.normalUrl,
+            normalUrl: existing.normalUrl ? undefined : entry.normalUrl,
             enabled: entry.enabled,
           });
         }

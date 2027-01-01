@@ -543,6 +543,8 @@ const UNMANAGED_RSPAMD_REASON = 'Robin Admin does not manage this Rspamd\'s dkim
 
 const NO_AGENT_ROBIN_REASON = 'A Robin signs with key files but has no config agent to place them. Give it one, set its dkimSigning.keySource to '
   + '"robin-admin", or put the key in place and promote it by hand.';
+const NO_AGENT_RSPAMD_REASON = 'An Rspamd has DKIM signing on in its managed dkim_signing.conf but no config agent to place key files. Give it one, '
+  + 'turn its DKIM signing off if it does not sign, or put the key in place and promote it by hand.';
 
 /** Whether the agent applied, without error and in place, the current manifest and it holds the file. */
 function agentPlacedFile(snapshot: ManagedServiceSnapshot, fileName: string): boolean {
@@ -587,10 +589,14 @@ export async function checkRobinDkimKeyDelivery(key: { domain: string; signDomai
     const snapshot = await loadManagedServiceSnapshot(service.serviceId);
     if (!snapshot) continue;
     const signing = snapshot.files.find((file) => file.fileName === DKIM_SIGNING_FILE && file.payloadKind === 'text');
-    if (signing ? /^\s*enabled\s*=\s*false\b/m.test(signing.payload as string) : robinSigns) continue;
+    // Rspamd reads no and off as false too, as a file edited by hand may say.
+    if (signing ? /^\s*enabled\s*=\s*(?:false|no|off)\b/m.test(signing.payload as string) : robinSigns) continue;
     signers += 1;
+    const hasAgent = commandAgentFor(service, 'config') !== null;
+    // Before Rspamd counted as a signer such a key was promoted at once: say why it now waits.
     if (!signing) reason = UNMANAGED_RSPAMD_REASON;
-    if (commandAgentFor(service, 'config') === null || !agentPlacedFile(snapshot, rspamdFileName)) {
+    else if (!hasAgent) reason ??= NO_AGENT_RSPAMD_REASON;
+    if (!hasAgent || !agentPlacedFile(snapshot, rspamdFileName)) {
       pending.push(service.name || service.serviceId);
     }
   }

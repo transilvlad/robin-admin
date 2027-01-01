@@ -100,6 +100,12 @@ config again in full when it starts, even when that is the config from before. I
 restarts a container that may still run on the earlier config, and removes only
 files it wrote: one that was there before and that it had not overwritten stays.
 
+A config file is written beside its place and then moved over it, so a service
+never reads half of one. A file that was there keeps its owner, group and mode,
+and a symbolic link keeps pointing to the file replaced. Mount the folder, not
+the single file, into a container that reads a config the agent writes on the
+host: a file mounted alone stays the one from before.
+
 The agent removes a withdrawn file from a container only where it knows it put the
 file there. After the service's container and the agent's container were both
 recreated, it cannot tell a file on a mounted config folder from one of the image,
@@ -112,6 +118,10 @@ files, private keys included, until a later apply puts them back.
 
 `robin-agent health` exits with an error when the agent has not tried to send a
 heartbeat for three minutes; the container image uses it as its health check.
+Leave the check's command to the image: a Compose file that names it would also
+give it to an image from before the command, whose agent took no notice of
+arguments and so started once more at every check. The agent now exits with an
+error when given arguments it does not know.
 
 ## Run
 

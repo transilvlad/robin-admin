@@ -271,7 +271,7 @@ describe('config route validation', () => {
   });
 
   it.each(['cleanup-reporting', 'cleanup-audit-log'])('refuses %s without the period the administrator confirmed', async (action) => {
-    for (const body of [{}, { retentionDays: 0 }, { retentionDays: '30' }, { retentionDays: 3651 }]) {
+    for (const body of [{ retentionDays: null }, { retentionDays: 0 }, { retentionDays: '30' }, { retentionDays: 1.5 }, { retentionDays: 3651 }]) {
       const response = await fetch(`${baseUrl}/config/${action}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -281,6 +281,24 @@ describe('config route validation', () => {
     }
     expect(vi.mocked(configQueries.cleanupOldReportingReports)).not.toHaveBeenCalled();
     expect(vi.mocked(configQueries.cleanupOldAuditLog)).not.toHaveBeenCalled();
+  });
+
+  // Callers written before the period could be given send none.
+  it('deletes by the saved period for a caller that names none', async () => {
+    vi.mocked(configQueries.cleanupOldReportingReports).mockResolvedValue({ dmarc: 2, tlsrpt: 0, forensic: 0, total: 2 });
+    vi.mocked(configQueries.cleanupOldAuditLog).mockResolvedValue(3);
+
+    const reporting = await fetch(`${baseUrl}/config/cleanup-reporting`, { method: 'POST' });
+    expect(reporting.status).toBe(200);
+    await expect(reporting.json()).resolves.toMatchObject({ data: { total: 2 } });
+    expect(vi.mocked(configQueries.cleanupOldReportingReports)).toHaveBeenCalledExactlyOnceWith(undefined);
+
+    const audit = await fetch(`${baseUrl}/config/cleanup-audit-log`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(audit.status).toBe(200);
+    await expect(audit.json()).resolves.toMatchObject({ data: { deleted: 3 } });
+    expect(vi.mocked(configQueries.cleanupOldAuditLog)).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
   it('deletes reports by the confirmed period', async () => {

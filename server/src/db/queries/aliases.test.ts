@@ -792,3 +792,43 @@ describe('Alias Queries - Edge Cases', () => {
     );
   });
 });
+
+describe('Alias Queries - Mail routes', () => {
+  // Which of the mail tables exist, as information_schema would say, then the routes query.
+  function tables(present: string[]) {
+    mockQuery.mockImplementation(async (sql: string, params?: unknown[]) => (
+      sql.includes('information_schema.columns')
+        ? { rows: [{ exists: present.includes(String(params?.[0])) }], rowCount: 1 }
+        : { rows: [{ address: 'boss@example.test', destination: 'team@example.test' }], rowCount: 1 }) as never);
+  }
+  const routesQuery = () => mockQuery.mock.calls.map(([sql]) => String(sql)).find((sql) => !sql.includes('information_schema.columns'));
+
+  it('reads the mailbox table when there is one', async () => {
+    tables(['aliases', 'auto_aliases', 'mail_domains', 'users']);
+    await expect(aliases.listMailRoutes(['boss@example.test'])).resolves.toEqual([{ address: 'boss@example.test', destination: 'team@example.test' }]);
+    expect(routesQuery()).toContain('EXISTS (SELECT 1 FROM users WHERE lower(email) = address) AS mailbox');
+    expect(mockQuery.mock.calls.at(-1)?.[1]).toEqual([['boss@example.test']]);
+  });
+
+  it('does not name the mailbox table where mailboxes are kept elsewhere', async () => {
+    tables(['aliases', 'auto_aliases', 'mail_domains']);
+    await expect(aliases.listMailRoutes(['boss@example.test'])).resolves.toHaveLength(1);
+    expect(routesQuery()).not.toMatch(/\busers\b/);
+    // No address is a mailbox then, so patterns and the catch-all still apply.
+    expect(routesQuery()).toContain('false AS mailbox');
+    expect(routesQuery()).toContain('auto_aliases');
+    expect(routesQuery()).toContain('mail_domains');
+  });
+
+  it('joins only the tables that exist, and asks nothing with none', async () => {
+    tables(['aliases']);
+    await aliases.listMailRoutes(['boss@example.test']);
+    expect(routesQuery()).toContain('JOIN aliases');
+    expect(routesQuery()).not.toMatch(/auto_aliases|mail_domains|\busers\b/);
+
+    mockQuery.mockClear();
+    tables(['users']);
+    await expect(aliases.listMailRoutes(['boss@example.test'])).resolves.toEqual([]);
+    expect(routesQuery()).toBeUndefined();
+  });
+});

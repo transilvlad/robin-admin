@@ -32,7 +32,7 @@ vi.mock('node:dns/promises', () => ({ default: { lookup: lookupMock } }));
 import { config } from '../config.js';
 import { logger } from '../logger.js';
 import {
-  attachApiKey, csrfProtection, enforceIpRestrictions, getClientRateKey, getTrustedClientIp, hasApiKeyRole, hasApiKeyScope, isLoopbackConnection, isTrustedProxy, refreshTrustedProxies,
+  apiKeyScopeError, attachApiKey, csrfProtection, enforceIpRestrictions, requireIngestionAuth, requireIngestionCredential, getClientRateKey, getTrustedClientIp, hasApiKeyRole, hasApiKeyScope, isLoopbackConnection, isTrustedProxy, refreshTrustedProxies,
   resetTrustedProxyState, startTrustedProxyRefresh,
 } from './security.js';
 
@@ -439,6 +439,16 @@ describe('API keys and CSRF', () => {
     }
     expect((await attach('admin', ['*'], 'admin')).apiKey.role).toBe('admin');
     expect((await attach('admin', ['*'], null)).apiKey.role).toBe('admin');
+
+    // A key told only "scope required" would send its owner to a page that shows the scope.
+    expect(apiKeyScopeError(demoted, 'reports:ingest')).toBe(
+      'API key scope reports:ingest is withheld: the administrator who created this key is no longer an admin');
+    expect(apiKeyScopeError(await attach('viewer', ['dkim:read-key'], 'viewer'), 'dkim:read-key')).toContain('withheld');
+    // Not said of a scope the key never had, one any role's key keeps, or a key that lost nothing.
+    expect(apiKeyScopeError(await attach('viewer', ['users:read'], 'viewer'), 'reports:ingest')).toBe('API key scope required: reports:ingest');
+    expect(apiKeyScopeError(await attach('viewer', ['users:read'], 'viewer'), 'users:write')).toBe('API key scope required: users:write');
+    expect(apiKeyScopeError(await attach('viewer', ['users:read'], 'admin'), 'logs:write')).toBe('API key scope required: logs:write');
+    expect(apiKeyScopeError({} as never, 'logs:write')).toBe('API key scope required: logs:write');
   });
 
   it('lets a signed-in browser sign in again without a token, and nothing else', async () => {
@@ -455,5 +465,74 @@ describe('API keys and CSRF', () => {
     expect(await passes('/setup')).toBe(true);
     expect(await passes('/users')).toBe(false);
     expect(await passes('/auth/login/other')).toBe(false);
+  });
+});
+
+describe('report ingestion authentication', () => {
+  const ingestKey = (creatorRole: string | null = 'admin') => ({
+    id: 1, role: 'viewer', scopes: ['reports:ingest'], revokedAt: null, expiresAt: null, allowedCidrs: [], creatorRole,
+  });
+  const ask = async (
+    check: typeof requireIngestionAuth,
+    cfg: Record<string, unknown>,
+    request: Record<string, unknown> = {},
+  ) => {
+    getConfigMock.mockResolvedValue({ trustedProxyCidrs: '', ingestionAllowedCidrs: '', ingestionAuthRequired: true, ...cfg });
+    const next = vi.fn();
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
+    await check({ headers: {}, socket: { remoteAddress: '203.0.113.9' }, ...request } as any, res, next);
+    return { passed: next.mock.calls.length === 1, status: res.status.mock.calls[0]?.[0], error: res.json.mock.calls[0]?.[0]?.error };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // hashSecret is the identity in this file.
+    getConfigValueMock.mockImplementation(async (key: string) => (key === 'ingestionSecretHash' ? 'right' : null));
+  });
+
+  it.each([
+    ['requireIngestionAuth', requireIngestionAuth],
+    ['requireIngestionCredential', requireIngestionCredential],
+  ])('%s takes an ingestion network, a reports:ingest key or the secret, and nothing else', async (_name, check) => {
+    expect(await ask(check, {})).toEqual({ passed: false, status: 401, error: 'Report ingestion authentication required' });
+    expect((await ask(check, { ingestionAllowedCidrs: '203.0.113.0/24' })).passed).toBe(true);
+    expect((await ask(check, { ingestionAllowedCidrs: '198.51.100.0/24' })).passed).toBe(false);
+    expect((await ask(check, {}, { apiKey: ingestKey() })).passed).toBe(true);
+    expect((await ask(check, {}, { apiKey: { ...ingestKey(), scopes: ['reports:read'] } })).passed).toBe(false);
+    expect((await ask(check, {}, { apiKey: { ...ingestKey(), revokedAt: new Date() } })).passed).toBe(false);
+    expect((await ask(check, {}, { headers: { 'x-robin-admin-ingest-secret': 'right' } })).passed).toBe(true);
+    expect((await ask(check, {}, { headers: { 'x-robin-admin-ingest-secret': 'wrong' } })).passed).toBe(false);
+    expect((await ask(check, {}, { headers: { 'x-robin-admin-ingest-secret': ['right'] } })).passed).toBe(false);
+  });
+
+  it('takes no secret while none is stored', async () => {
+    getConfigValueMock.mockResolvedValue(null);
+    expect((await ask(requireIngestionCredential, {}, { headers: { 'x-robin-admin-ingest-secret': '' } })).passed).toBe(false);
+    expect((await ask(requireIngestionAuth, {}, { headers: { 'x-robin-admin-ingest-secret': '' } })).passed).toBe(false);
+  });
+
+  it('opens the report routes, but not the ones that train the filter, when authentication is turned off', async () => {
+    const off = { ingestionAuthRequired: false };
+    expect((await ask(requireIngestionAuth, off)).passed).toBe(true);
+    expect(await ask(requireIngestionCredential, off)).toEqual({ passed: false, status: 401, error: 'Report ingestion authentication required' });
+    // What passes with it on still does.
+    expect((await ask(requireIngestionCredential, off, { apiKey: ingestKey() })).passed).toBe(true);
+    expect((await ask(requireIngestionCredential, off, { headers: { 'x-robin-admin-ingest-secret': 'right' } })).passed).toBe(true);
+    expect((await ask(requireIngestionCredential, { ...off, ingestionAllowedCidrs: '203.0.113.0/24' })).passed).toBe(true);
+  });
+
+  it('tells a key whose creator is no longer an admin why it is refused', async () => {
+    const refused = await ask(requireIngestionAuth, {}, { apiKey: ingestKey('editor') });
+    expect(refused).toMatchObject({ passed: false, status: 401 });
+    expect(refused.error).toContain('reports:ingest is withheld');
+    // Its secret still passes.
+    expect((await ask(requireIngestionAuth, {}, { apiKey: ingestKey('editor'), headers: { 'x-robin-admin-ingest-secret': 'right' } })).passed).toBe(true);
+  });
+
+  it('hands a failure to read the settings to the error handler', async () => {
+    getConfigMock.mockRejectedValue(new Error('database down'));
+    const next = vi.fn();
+    await requireIngestionCredential({ headers: {}, socket: { remoteAddress: '203.0.113.9' } } as any, {} as never, next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: 'database down' }));
   });
 });

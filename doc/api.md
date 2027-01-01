@@ -290,6 +290,7 @@ These endpoints are admin-only, and an API key needs the `admin:*` scope.
 | GET | `/module-config/:slug/:serviceId/:fileName/revisions/:id` | One revision with the document written |
 
 - `expectedSha256` is required: the `sha256` of the row the change is based on, or `null` for a row that does not exist yet. HTTP 409 means the row has changed since.
+- `payload` is a JSON object of at most 1 MiB as JSON text (HTTP 413 above that) without the NUL character (`\u0000`) in any string or name (HTTP 400), which the database cannot store.
 - After a write or delete Robin Admin asks the module to reload, unless `reload` is `false`. The answer is in `data.reload`: `ok`, `status`, `applied`, the module's own `sync` report, and `error`.
 - The write stands whatever the module answers. `applied: false` with an `error` means the module refused the rows and kept its previous settings. `ok: false` means the module could not be asked; it reads the rows when it next starts or polls.
 - HTTP 409 with a message about provisioning means the table is missing, has another shape, or is not writable by Robin Admin's database role.
@@ -299,8 +300,8 @@ These endpoints are admin-only, and an API key needs the `admin:*` scope.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/config/reporting-usage` | Return raw DMARC, TLSRPT, and forensic report counts, date ranges, and storage usage |
-| POST | `/config/cleanup-reporting` | Delete raw DMARC, TLSRPT, and forensic reports older than `retentionDays` (required, 1 to 3650) |
-| POST | `/config/cleanup-audit-log` | Delete audit log entries older than `retentionDays` (required, 1 to 3650) |
+| POST | `/config/cleanup-reporting` | Delete raw DMARC, TLSRPT, and forensic reports older than `retentionDays` (1 to 3650; the saved raw report retention when left out) |
+| POST | `/config/cleanup-audit-log` | Delete audit log entries older than `retentionDays` (1 to 3650; the saved audit log retention when left out, which deletes nothing while that is `0`) |
 
 ## Security settings endpoints
 
@@ -392,11 +393,20 @@ with **Mark Ham** / **Mark Spam** or **Delete**.
 - The answers are those of the Rspamd controller: `200` learned, `208` the message is already in the
   corpus (its label is left as it is, also when this report gives the other one; a sample kept but
   not yet learned is learned now), `502` kept but Rspamd did not learn it (it shows as failed and can
-  be relearned), `400` empty body, `413` over the size limit, `415` another content type, `500` the
-  message could not be kept, as when no training directory is set.
+  be relearned), `400` empty body, `413` over the size limit, `415` another content type, `429` the
+  reporter is over the day's allowance, `503` the Rspamd service has no training directory set, `500`
+  the message could not be kept.
+- One reporter's reports add at most 200 new samples in 24 hours
+  (`RSPAMD_REPORTED_SAMPLES_DAILY_PER_REPORTER`); reports from senders who were not signed in share
+  one allowance. A message already in the corpus does not count. The newest 20000 reported samples
+  are kept (`RSPAMD_REPORTED_SAMPLES_MAX`): older ones are removed with their files, and Rspamd keeps
+  what it learned from them. Imported samples are not counted or removed. `0` sets no limit.
 - Access is that of the other bot ingestion endpoints: a trusted source address, an API key with the
-  `reports:ingest` scope, or the ingestion secret. Whoever may post reports here can change what
-  Rspamd learns, so trust only the networks your mail servers post from.
+  `reports:ingest` scope, or the ingestion secret. One of them is always required here, also when
+  **Report ingestion authentication** is turned off, as whoever may post reports here can change
+  what Rspamd learns. Trust only the networks your mail servers post from.
+- Rspamd is asked to learn with the service's enable password. When Rspamd refuses it (`401` or
+  `403`), the controller password is tried.
 
 ### Rspamd training import example
 

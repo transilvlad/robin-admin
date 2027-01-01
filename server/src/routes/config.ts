@@ -688,9 +688,14 @@ router.get('/reporting-usage', requireAdmin, async (_req: Request, res: Response
   }
 });
 
-/** The retention period the administrator confirmed, or null after answering 400. */
-function confirmedRetentionDays(req: Request, res: Response): number | null {
+/**
+ * The retention period the administrator confirmed, or null after answering 400.
+ * A caller that names none, as every caller did before the period could be
+ * given, gets the saved one: undefined.
+ */
+function confirmedRetentionDays(req: Request, res: Response): number | undefined | null {
   const days = req.body?.retentionDays;
+  if (days === undefined) return undefined;
   if (!Number.isInteger(days) || days < 1 || days > 3650) {
     res.status(400).json({ success: false, error: 'retentionDays must be a whole number between 1 and 3650' });
     return null;
@@ -710,7 +715,7 @@ router.post('/cleanup-reporting', requireAdmin, async (req: Request, res: Respon
     
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'reporting',
-      newValues: { action: 'cleanup', retentionDays, deletedReports: result },
+      newValues: { action: 'cleanup', retentionDays: retentionDays ?? 'saved', deletedReports: result },
     });
     
     logger.info('Reporting cleanup triggered', {
@@ -744,7 +749,7 @@ router.post('/cleanup-audit-log', requireAdmin, async (req: Request, res: Respon
 
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'audit-log',
-      newValues: { action: 'cleanup', retentionDays, deleted },
+      newValues: { action: 'cleanup', retentionDays: retentionDays ?? 'saved', deleted },
     });
 
     logger.info('Audit log cleanup triggered', {

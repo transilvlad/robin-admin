@@ -32,13 +32,13 @@ export function RspamdTrainingPage() {
   const [classifierSummary, setClassifierSummary] = useState<RspamdClassifierSummary | null>(null);
   const [classifierOverride, setClassifierOverride] = useState('');
 
-  const load = async (nextPage = page) => {
+  const load = async (nextPage = page, nextSearch = search) => {
     setIsLoading(true);
     try {
       const response = await rspamdApi.listSamples({
         page: nextPage,
         limit,
-        search: search.trim() || undefined,
+        search: nextSearch.trim() || undefined,
         label: labelFilter,
         status: statusFilter,
         source: sourceFilter,
@@ -78,6 +78,19 @@ export function RspamdTrainingPage() {
       </div>
     );
   }
+
+  const handleReset = () => {
+    setSearch('');
+    setLabelFilter('');
+    setStatusFilter('');
+    setSourceFilter('');
+    setPage(1);
+    // Clearing a selected filter loads the list again by itself, with every
+    // filter cleared. Loading it here as well would ask with the old ones.
+    if (!labelFilter && !statusFilter && !sourceFilter) {
+      void load(1, '');
+    }
+  };
 
   const handleImport = async () => {
     if (files.length === 0) return;
@@ -309,7 +322,7 @@ export function RspamdTrainingPage() {
                 <RefreshCw className="h-4 w-4" />
                 Apply filters
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => { setSearch(''); setLabelFilter(''); setStatusFilter(''); setSourceFilter(''); setPage(1); void load(1); }}>
+              <Button variant="secondary" size="sm" onClick={handleReset}>
                 Reset
               </Button>
             </div>

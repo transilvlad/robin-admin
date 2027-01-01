@@ -57,8 +57,10 @@ import {
   getRspamdScanRun,
   getRspamdSettings,
   getTrainingImport,
+  countReportedSamplesSince,
   getTrainingSample,
   getTrainingSampleByHash,
+  listReportedSamplesOver,
   insertStagedSelector,
   listDkimSelectors,
   listRspamdScanRuns,
@@ -98,6 +100,16 @@ const TRAINING_ARCHIVE_MAX_INPUT_BYTES = Number.parseInt(process.env.RSPAMD_TRAI
 const TRAINING_ARCHIVE_MAX_UNPACKED_BYTES = Number.parseInt(process.env.RSPAMD_TRAINING_ARCHIVE_MAX_UNPACKED_BYTES || `${250 * 1024 * 1024}`, 10);
 const TRAINING_ARCHIVE_MAX_FILES = Number.parseInt(process.env.RSPAMD_TRAINING_ARCHIVE_MAX_FILES || '2000', 10);
 const TRAINING_SAMPLE_MAX_BYTES = Number.parseInt(process.env.RSPAMD_TRAINING_SAMPLE_MAX_BYTES || `${25 * 1024 * 1024}`, 10);
+// Samples users report by mail: how many one reporter may add in a day, and how
+// many are kept in all before the oldest go. 0 sets no limit.
+const REPORTED_SAMPLES_DAILY_PER_REPORTER = reportedSampleLimit(process.env.RSPAMD_REPORTED_SAMPLES_DAILY_PER_REPORTER, 200);
+const REPORTED_SAMPLES_MAX = reportedSampleLimit(process.env.RSPAMD_REPORTED_SAMPLES_MAX, 20000);
+const REPORTED_SAMPLES_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function reportedSampleLimit(raw: string | undefined, fallback: number): number {
+  const value = Number.parseInt(raw ?? '', 10);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
 const RSPAMD_SCAN_HISTORY_MAX_BYTES = Number.parseInt(process.env.RSPAMD_SCAN_HISTORY_MAX_BYTES || `${25 * 1024 * 1024}`, 10);
 
 export interface PathProbe {
@@ -250,6 +262,14 @@ export class RspamdNotConfiguredError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'RspamdNotConfiguredError';
+  }
+}
+
+/** A reporter sent more new samples in a day than one reporter may add. */
+export class ReportedSampleLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ReportedSampleLimitError';
   }
 }
 
@@ -593,16 +613,24 @@ async function postControllerMessage(
   // Learning and fuzzy storage are privileged: Rspamd asks for the enable
   // password when one is set, and takes the read password only when none is.
   const password = settings.rspamdEnablePassword || settings.rspamdControllerPassword;
-  const response = await fetch(`${controllerUrl}/${endpoint}`, {
+  const post = (value: string | null | undefined) => fetch(`${controllerUrl}/${endpoint}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'message/rfc822',
-      ...(password ? { Password: password } : {}),
+      ...(value ? { Password: value } : {}),
       ...headers,
     },
     body: content,
     signal: AbortSignal.timeout(RSPAMD_CONTROLLER_TIMEOUT_MS),
   });
+  let response = await post(password);
+  // An enable password kept here that Rspamd does not have, or has changed, is
+  // refused: the read password is the one Rspamd then takes.
+  const fallback = settings.rspamdControllerPassword;
+  if ((response.status === 401 || response.status === 403) && fallback && fallback !== password) {
+    await response.body?.cancel().catch(() => undefined);
+    response = await post(fallback);
+  }
   if (!response.ok) {
     const text = await response.text().catch(() => '');
     throw new Error(`Rspamd ${endpoint} failed (${response.status}): ${text || response.statusText}`);
@@ -1520,6 +1548,15 @@ export async function ingestReportedSample(
     return known(existing);
   }
 
+  // Counted over new samples only: a message already kept adds nothing to the corpus.
+  // Reports from senders who were not signed in share one allowance.
+  if (REPORTED_SAMPLES_DAILY_PER_REPORTER > 0) {
+    const since = new Date(Date.now() - REPORTED_SAMPLES_WINDOW_MS);
+    if (await countReportedSamplesSince(report.reportedBy, since) >= REPORTED_SAMPLES_DAILY_PER_REPORTER) {
+      throw new ReportedSampleLimitError(`${report.reportedBy ?? 'Senders who are not signed in'} reported more than ${REPORTED_SAMPLES_DAILY_PER_REPORTER} messages in a day`);
+    }
+  }
+
   await fs.writeFile(absPath, content, { mode: 0o600 });
   const created = await createTrainingSample({
     importId: null,
@@ -1536,7 +1573,39 @@ export async function ingestReportedSample(
     // Another report of the same message was stored first, and is learning it.
     return { outcome: 'known', sample: await getTrainingSampleByHash(hash) };
   }
-  return learn(created.id);
+  const result = await learn(created.id);
+  await pruneReportedSamples(trainingDir);
+  return result;
+}
+
+/**
+ * Removes the oldest reported samples over the number kept, with their files. Rspamd
+ * keeps what it learned from them. Samples an administrator imported are not counted
+ * or removed. A failure here is logged: the report itself was kept.
+ */
+async function pruneReportedSamples(trainingDir: string): Promise<void> {
+  if (REPORTED_SAMPLES_MAX <= 0) return;
+  try {
+    const surplus = await listReportedSamplesOver(REPORTED_SAMPLES_MAX);
+    const root = path.resolve(trainingDir) + path.sep;
+    let removed = 0;
+    for (const sample of surplus) {
+      const file = path.resolve(trainingDir, sample.storedRelpath);
+      // Nothing outside the training directory is removed, whatever a row names.
+      if (!file.startsWith(root)) {
+        logger.warn('A reported sample names a file outside the training directory; it is left', { id: sample.id });
+        continue;
+      }
+      await fs.rm(file, { force: true });
+      await deleteTrainingSample(sample.id);
+      removed += 1;
+    }
+    if (removed > 0) {
+      logger.info(`Removed ${removed} of the oldest reported samples, over the ${REPORTED_SAMPLES_MAX} kept`);
+    }
+  } catch (error) {
+    logger.warn('Could not remove the oldest reported samples', { error: (error as Error).message });
+  }
 }
 
 export async function relearnTrainingSample(

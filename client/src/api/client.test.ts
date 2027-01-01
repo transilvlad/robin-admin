@@ -81,15 +81,64 @@ describe('API client response handling', () => {
       await expect(change()).rejects.toMatchObject(refused);
       await expect(change()).rejects.toMatchObject(refused);
       await expect(change()).rejects.toMatchObject(refused);
-      // Asking who is signed in does not make this tab theirs, and it does not sign them out.
+      // Asking who is signed in does not make this tab theirs.
       await auth.me();
       await expect(change()).rejects.toMatchObject(refused);
-      await expect(auth.logout()).rejects.toMatchObject(refused);
       expect(sent).toEqual(['first', 'first']);
       // Signing in here does.
       await auth.login('b@example.test', 'b');
       await change();
       expect(sent[sent.length - 1]).toBe('signed-in-here');
+    });
+
+    it('lets the tab sign out of its own account without signing the other one out', async () => {
+      const { auth, session, sent, change } = await freshTab();
+      await change();
+      Object.assign(session, { account: 2, token: 'theirs' });
+      await expect(change()).rejects.toMatchObject(refused);
+
+      await expect(auth.logout()).resolves.toEqual({ success: true });
+      // Nothing was sent to end the session the other account holds.
+      expect(sent).toEqual(['first', 'first']);
+      expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) => String(input).endsWith('/auth/logout'))).toBe(false);
+      // The tab is no account's now: it takes the one the browser is signed in to, as a reload would.
+      await auth.me();
+      await change();
+      expect(sent).toEqual(['first', 'first', 'theirs']);
+    });
+
+    it('signs out without a request when the change of account shows only at sign-out', async () => {
+      const { auth, session, sent } = await freshTab();
+      Object.assign(session, { account: 2, token: 'theirs' });
+      await expect(auth.logout()).resolves.toEqual({ success: true });
+      expect(sent).toEqual([]);
+      // Signing out again ends the session the tab took over, as it is the tab's own now.
+      await auth.me();
+      await auth.logout();
+      expect(sent).toEqual(['theirs']);
+    });
+
+    it('signs the same account out with its own token', async () => {
+      const { auth, sent, change } = await freshTab();
+      await auth.logout();
+      expect(sent).toEqual(['first']);
+      // The token is asked for again after signing out.
+      await auth.me();
+      await change();
+      expect(vi.mocked(globalThis.fetch).mock.calls.filter(([input]) => String(input).endsWith('/auth/csrf'))).toHaveLength(2);
+    });
+
+    it('keeps the tab signed in when signing out fails for another reason', async () => {
+      const { auth, session, sent, change } = await freshTab();
+      const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input).endsWith('/auth/logout')
+        ? Response.json({ success: false, error: 'busy' }, { status: 503 }) : answer(input, init)));
+      await expect(auth.logout()).rejects.toMatchObject({ status: 503 });
+      // Still this tab's account: another one signing in is noticed as before.
+      Object.assign(session, { account: 2, token: 'theirs' });
+      await expect(change()).rejects.toMatchObject(refused);
+      await expect(change()).rejects.toMatchObject(refused);
+      expect(sent).toEqual(['first']);
     });
 
     it('refuses the first change of a tab too, and changes sent together', async () => {

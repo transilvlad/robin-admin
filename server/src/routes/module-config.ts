@@ -30,6 +30,7 @@ import {
   ModuleConfigStoreError,
   assertModuleConfigFile,
   assertModuleConfigOwner,
+  assertModuleConfigPayload,
   deleteModuleConfigRow,
   getModuleConfigRevision,
   getModuleConfigRow,
@@ -121,6 +122,12 @@ function fail(res: Response, next: NextFunction, error: unknown, slug: string): 
     res.status(409).json({ success: false, error: `Robin Admin's database role may not use the configuration store table of ${slug}. Run the module's database provisioning again.` });
     return;
   }
+  // untranslatable_character, program_limit_exceeded, statement_too_complex: a
+  // document PostgreSQL's jsonb does not take, as one nested too deeply.
+  if (code === '22P05' || code === '54000' || code === '54001') {
+    res.status(400).json({ success: false, error: 'payload cannot be stored as JSON by the database: it is too large, nested too deeply, or holds a character the database does not take.' });
+    return;
+  }
   next(error);
 }
 
@@ -203,6 +210,7 @@ router.put('/:slug/:serviceId/:fileName', async (req, res, next) => {
       return;
     }
     const expectedSha256 = parseExpectedSha256(body.expectedSha256);
+    assertModuleConfigPayload(body.payload);
     const change = await writeModuleConfigRow(slug, serviceId, fileName, body.payload, expectedSha256, actorOf(req));
     await logAudit(req, AuditActions.CONFIG_UPDATE, {
       entityType: 'module-config',

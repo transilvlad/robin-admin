@@ -88,6 +88,31 @@ export async function checkStagedSelector(
   return { dnsVerified, delivery };
 }
 
+// The reason each staged key was last logged as held for, so a key that waits
+// is named once and again only when what holds it changes.
+const loggedHolds = new Map<number, string>();
+
+/**
+ * A key whose DNS record is published but whose delivery gives a reason is not
+ * going to be promoted by waiting, as one staged before an upgrade that added a
+ * delivery rule. Nobody may be looking at its page, so the log says it too.
+ */
+function logHeldKey(staged: StagedDkimSelector, check: StagedSelectorCheck): void {
+  const reason = check.dnsVerified && !check.delivery.delivered ? check.delivery.reason : undefined;
+  if (!reason) {
+    loggedHolds.delete(staged.id);
+    return;
+  }
+  if (loggedHolds.get(staged.id) === reason) return;
+  loggedHolds.set(staged.id, reason);
+  logger.warn('DKIM key is not promoted: its DNS record is published, but a signer cannot be seen to have it', {
+    domain: staged.domain,
+    selector: staged.selector,
+    pending: check.delivery.pending,
+    reason,
+  });
+}
+
 /**
  * Promote a staged key once both checks pass. Returns the promoted selector,
  * or null while it waits.
@@ -97,6 +122,7 @@ export async function promoteIfReady(
   dependencies: StagingDependencies = {}
 ): Promise<{ check: StagedSelectorCheck; promoted: DkimSigningSelector | null }> {
   const check = await checkStagedSelector(staged, dependencies);
+  logHeldKey(staged, check);
   if (!check.dnsVerified || !check.delivery.delivered) {
     return { check, promoted: null };
   }

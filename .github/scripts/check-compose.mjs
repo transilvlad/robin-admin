@@ -41,6 +41,12 @@ for (const [layout, files] of LAYOUTS) {
     if ((!service.healthcheck || service.healthcheck.disable) && !HEALTHCHECK_EXEMPT.has(name)) {
       problems.push(`${where}: missing healthcheck`);
     }
+    // The agent image brings its own health command. One named here would reach
+    // an image built before that command existed, whose agent ignored arguments
+    // and so started again at every check.
+    if (/(^|[/\\])agent$/.test(service.build?.context ?? '') && service.healthcheck?.test) {
+      problems.push(`${where}: the agent's healthcheck must not set test; the image defines it`);
+    }
     for (const [network, settings] of Object.entries(service.networks ?? {})) {
       for (const alias of settings?.aliases ?? []) {
         if (!ROLE_ALIAS.test(alias)) problems.push(`${where}: alias "${alias}" on ${network} is not a role alias (<role>-backend|frontend|gateway)`);

@@ -3,16 +3,21 @@ import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import rspamdReportRoutes from './rspamd-reports.js';
-import { ingestReportedSample } from '../services/rspamd.js';
+import { ingestReportedSample, ReportedSampleLimitError, RspamdNotConfiguredError } from '../services/rspamd.js';
 import { logger } from '../logger.js';
 
+// The check that the ingestionAuthRequired setting does not open: only it is there to use.
 vi.mock('../middleware/security.js', () => ({
-  requireIngestionAuth: (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  requireIngestionCredential: (req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (req.headers['x-robin-admin-ingest-secret'] === 'right') { next(); return; }
     res.status(401).json({ success: false, error: 'Report ingestion authentication required' });
   },
 }));
-vi.mock('../services/rspamd.js', () => ({ ingestReportedSample: vi.fn() }));
+vi.mock('../services/rspamd.js', () => ({
+  ingestReportedSample: vi.fn(),
+  RspamdNotConfiguredError: class RspamdNotConfiguredError extends Error {},
+  ReportedSampleLimitError: class ReportedSampleLimitError extends Error {},
+}));
 vi.mock('../services/operations-settings.js', () => ({ operationsPolicy: () => ({ reportingIngestMaxMiB: 1 }) }));
 vi.mock('../logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -98,9 +103,43 @@ describe('spam and ham reports from Robin', () => {
   });
 
   it('answers a failure to store the message without its details', async () => {
-    ingest.mockRejectedValue(new Error('Rspamd training directory is not configured'));
+    ingest.mockRejectedValue(new Error('EACCES: permission denied, open /var/lib/rspamd-training/samples/a.eml'));
     const response = await fetch(`${url}/learnham`, { method: 'POST', headers, body: message });
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ success: false, error: 'Failed to keep the reported message' });
+    expect(logger.error).toHaveBeenCalledWith('Failed to keep a reported ham sample', { error: expect.stringContaining('EACCES') });
+  });
+
+  it('answers 503, and says what is missing, while the Rspamd service is not set up for training', async () => {
+    ingest.mockRejectedValue(new RspamdNotConfiguredError('Rspamd training directory is not configured for the selected Rspamd service'));
+    for (const route of ['learnspam', 'learnham']) {
+      const response = await fetch(`${url}/${route}`, { method: 'POST', headers, body: message });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        success: false, error: 'Rspamd training directory is not configured for the selected Rspamd service',
+      });
+    }
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('answers 429 to a reporter over the day\'s allowance, without naming them', async () => {
+    ingest.mockRejectedValue(new ReportedSampleLimitError('pepper@example.com reported more than 200 messages in a day'));
+    const response = await fetch(`${url}/learnspam`, { method: 'POST', headers, body: message });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ success: false, error: 'Too many messages reported today' });
+    expect(logger.warn).toHaveBeenCalledWith('Reported spam sample not kept', { error: expect.stringContaining('pepper@example.com') });
+  });
+
+  it('bounds who reported a message and the address it was sent to', async () => {
+    ingest.mockResolvedValue({ outcome: 'learned', sample: { id: 8 } as never });
+    const { 'x-robin-report-address': _address, ...noAddress } = headers;
+    await fetch(`${url}/learnspam`, { method: 'POST', headers: { ...noAddress, 'x-robin-reporter': `  ${'a'.repeat(400)}  ` }, body: message });
+    expect(ingest.mock.lastCall?.[2]).toEqual({ reportedBy: 'a'.repeat(320), reportAddress: 'unknown' });
+  });
+
+  it('takes no other method or path', async () => {
+    expect((await fetch(`${url}/learnspam`, { headers })).status).toBe(404);
+    expect((await fetch(`${url}/learn`, { method: 'POST', headers, body: message })).status).toBe(404);
+    expect(ingest).not.toHaveBeenCalled();
   });
 });

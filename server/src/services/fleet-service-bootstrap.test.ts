@@ -79,6 +79,34 @@ describe('bootstrapFleetServicesFromConfig', () => {
     expect(assignFleetServiceLogAgent).toHaveBeenCalledWith('suite-clamav', 'suite-log-agent');
   });
 
+  it('keeps a normal worker URL an operator set, and fills an empty one', async () => {
+    const entry = { serviceId: 'rspamd', serviceType: 'rspamd', name: 'Suite Rspamd',
+      controllerUrl: 'http://spam-backend:11334', normalUrl: 'http://spam-backend:11333' };
+    process.env.FLEET_SERVICES_BOOTSTRAP_JSON = JSON.stringify([entry]);
+
+    getFleetServiceById.mockResolvedValue({ serviceId: 'rspamd', normalUrl: 'http://rspamd.internal:11333', controllerUrl: 'http://old:11334' });
+    await bootstrapFleetServicesFromConfig();
+    const kept = updateFleetService.mock.calls[0][1];
+    expect(kept.normalUrl).toBeUndefined();
+    // The other URLs are the install's, and are set again as before.
+    expect(kept).toMatchObject({ name: 'Suite Rspamd', controllerUrl: 'http://spam-backend:11334' });
+
+    for (const empty of [null, '', undefined]) {
+      updateFleetService.mockClear();
+      getFleetServiceById.mockResolvedValue({ serviceId: 'rspamd', normalUrl: empty });
+      await bootstrapFleetServicesFromConfig();
+      expect(updateFleetService).toHaveBeenCalledWith('rspamd', expect.objectContaining({ normalUrl: 'http://spam-backend:11333' }));
+    }
+
+    // An entry that names none changes none.
+    updateFleetService.mockClear();
+    process.env.FLEET_SERVICES_BOOTSTRAP_JSON = JSON.stringify([{ ...entry, normalUrl: undefined }]);
+    getFleetServiceById.mockResolvedValue({ serviceId: 'rspamd', normalUrl: null });
+    await bootstrapFleetServicesFromConfig();
+    expect(updateFleetService.mock.calls[0][1].normalUrl).toBeUndefined();
+    expect(createFleetService).not.toHaveBeenCalled();
+  });
+
   it('supports wiring-only entries (no serviceType/name)', async () => {
     process.env.FLEET_SERVICES_BOOTSTRAP_JSON = JSON.stringify([
       { serviceId: 'rspamd', configAgentId: 'rspamd-agent' },

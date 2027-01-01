@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { getCurrentAdmin, requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/rbac.js';
 import { logAudit, AuditActions } from '../middleware/audit.js';
-import { hasApiKeyScope } from '../middleware/security.js';
+import { apiKeyScopeError, hasApiKeyScope } from '../middleware/security.js';
 import { config } from '../config.js';
 import { getServiceLogs } from '../services/service-logs.js';
 import { parseServiceType } from '../services/service-types.js';
@@ -116,7 +116,7 @@ router.post('/ingest', async (req: Request, res: Response) => {
     return res.status(401).json({ success: false, error: req.apiKeyAuthError ?? 'Logs ingest requires an API key' });
   }
   if (!hasApiKeyScope(req, 'logs:write')) {
-    return res.status(403).json({ success: false, error: 'API key scope required: logs:write' });
+    return res.status(403).json({ success: false, error: apiKeyScopeError(req, 'logs:write') });
   }
   try {
     if (!(await checkLogsEnabled(res))) return;

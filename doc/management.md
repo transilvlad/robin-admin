@@ -184,7 +184,7 @@ Configure Robin Admin behavior (requires Admin role).
 | **Administrator CIDR restrictions** | Optional per-admin CIDRs that add further limits on top of the global allowlist |
 | **Trusted proxy CIDRs** | Proxies whose forwarded client IP headers can be trusted, besides those `TRUSTED_PROXY_HOST` names |
 | **Allowed CORS origins** | Browser origins accepted in production |
-| **Report ingestion authentication** | Requires a shared secret or `reports:ingest` API key outside trusted CIDRs |
+| **Report ingestion authentication** | Requires a shared secret or `reports:ingest` API key outside trusted CIDRs. Spam and ham reports from mail users require one also when this is off |
 | **Trusted ingestion source CIDRs** | CIDRs allowed to submit report evidence directly |
 | **Shared ingestion secret** | Secret accepted via `X-Robin-Admin-Ingest-Secret` |
 | **IP jail** | Blocks IP/CIDR ranges from all API traffic (timed or infinite) |

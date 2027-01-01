@@ -50,8 +50,9 @@ services:
           create_host_path: false
       - suite-admin-agent-state:/var/lib/robin-agent
       - /var/run/docker.sock:/var/run/docker.sock
+    # No test here: the image brings the one its own agent understands, and an
+    # agent from before a newer one would run it as the agent itself.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/robin-agent", "health"]
       interval: 30s
       timeout: 3s
       retries: 3

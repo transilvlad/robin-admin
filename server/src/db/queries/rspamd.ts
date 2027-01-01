@@ -1498,6 +1498,34 @@ export async function relabelTrainingSample(id: number, label: 'spam' | 'ham'): 
   return result.rows[0] ? mapSample(result.rows[0]) : null;
 }
 
+/**
+ * How many samples one reporter's reports added since a time. A null reporter
+ * counts the reports of senders who were not signed in.
+ */
+export async function countReportedSamplesSince(reportedBy: string | null, since: Date): Promise<number> {
+  const result = await query<{ count: string }>(`
+    SELECT COUNT(*)::text AS count
+    FROM rspamd_training_samples
+    WHERE report_address IS NOT NULL
+      AND created_at >= $2
+      AND LOWER(reported_by) IS NOT DISTINCT FROM LOWER($1::text)
+  `, [reportedBy, since]);
+  return Number(result.rows[0]?.count ?? 0);
+}
+
+/** The reported samples past the newest `keep`, oldest last. */
+export async function listReportedSamplesOver(keep: number): Promise<Array<{ id: number; storedRelpath: string }>> {
+  const result = await query<{ id: string; stored_relpath: string }>(`
+    SELECT id, stored_relpath
+    FROM rspamd_training_samples
+    WHERE report_address IS NOT NULL
+    ORDER BY created_at DESC, id DESC
+    OFFSET $1
+    LIMIT 1000
+  `, [keep]);
+  return result.rows.map((row) => ({ id: Number(row.id), storedRelpath: row.stored_relpath }));
+}
+
 export async function deleteTrainingSample(id: number): Promise<TrainingSample | null> {
   const result = await query<TrainingSampleRow>(`
     DELETE FROM rspamd_training_samples

@@ -6,19 +6,21 @@
  * kept as a training sample, with who reported it, and Rspamd learns it. Reports then show on
  * the Rspamd training page, where a wrong one can be relabelled or removed.
  *
- * Endpoints (bot auth required, as for the DMARC, TLSRPT and forensic reports):
+ * Endpoints (bot auth as for the DMARC, TLSRPT and forensic reports, and always required: a
+ * report trains the filter, so turning ingestion authentication off does not open these):
  * - POST /learnspam - A message reported as spam
  * - POST /learnham - A message reported as wrongly marked spam
  *
  * The body is the raw message, sent as message/rfc822 or application/octet-stream: types a web
  * page cannot post across origins unasked. `serviceId` in the query names the Rspamd service
  * when there are several. The answers are those of Rspamd's controller, which the bots already
- * read: 200 learned, 208 already in the corpus.
+ * read: 200 learned, 208 already in the corpus. 503 says the Rspamd service has no training
+ * directory yet, and 429 that the reporter passed the day's allowance of new samples.
  */
 
 import express, { Router, Request, Response, NextFunction } from 'express';
-import { requireIngestionAuth } from '../middleware/security.js';
-import { ingestReportedSample } from '../services/rspamd.js';
+import { requireIngestionCredential } from '../middleware/security.js';
+import { ingestReportedSample, ReportedSampleLimitError, RspamdNotConfiguredError } from '../services/rspamd.js';
 import { operationsPolicy } from '../services/operations-settings.js';
 import { logger } from '../logger.js';
 
@@ -65,13 +67,22 @@ function learnRoute(label: 'spam' | 'ham') {
       logger.info(`Reported ${label} sample ${result.outcome}`, { id: data.id });
       return res.status(result.outcome === 'known' ? 208 : 200).json({ success: true, data });
     } catch (error) {
+      if (error instanceof RspamdNotConfiguredError) {
+        // Nothing is wrong with the report: the service is not set up to take it yet.
+        logger.warn(`Reported ${label} sample not kept`, { error: error.message });
+        return res.status(503).json({ success: false, error: error.message });
+      }
+      if (error instanceof ReportedSampleLimitError) {
+        logger.warn(`Reported ${label} sample not kept`, { error: error.message });
+        return res.status(429).json({ success: false, error: 'Too many messages reported today' });
+      }
       logger.error(`Failed to keep a reported ${label} sample`, { error: (error as Error).message });
       return res.status(500).json({ success: false, error: 'Failed to keep the reported message' });
     }
   };
 }
 
-router.post('/learnspam', requireIngestionAuth, messageBody, learnRoute('spam'));
-router.post('/learnham', requireIngestionAuth, messageBody, learnRoute('ham'));
+router.post('/learnspam', requireIngestionCredential, messageBody, learnRoute('spam'));
+router.post('/learnham', requireIngestionCredential, messageBody, learnRoute('ham'));
 
 export default router;

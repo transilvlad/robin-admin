@@ -55,12 +55,16 @@ describe.skipIf(process.env.ROLLUP_IT_DB !== '1')('mail routes (integration)', (
     expect(await reached()).toEqual(['boss@example.test', 'direct@corp.test']);
   });
 
-  it('survives a pattern with a backslash and an install without the optional tables', async () => {
+  it('survives a pattern with a backslash and an install without the optional tables or the mailbox table', async () => {
     await add('auto_aliases', 'boss\\', 'x@corp.test');
     expect(await listMailRoutes(['boss@example.test'])).toEqual([]);
     await query('DROP TABLE mail_domains; DROP TABLE auto_aliases;');
     await query("INSERT INTO aliases (source, destination) VALUES ('boss@example.test', 'a@corp.test')");
     expect(await listMailRoutes(['boss@example.test'])).toEqual([{ address: 'boss@example.test', destination: 'a@corp.test' }]);
+    // Mailboxes kept elsewhere: aliases are still followed, and no address is a mailbox.
+    await query('DROP TABLE users');
+    expect(await listMailRoutes(['boss@example.test'])).toEqual([{ address: 'boss@example.test', destination: 'a@corp.test' }]);
+    expect(await reached()).toEqual(['a@corp.test', 'boss@example.test']);
     await query('DROP TABLE aliases');
     expect(await listMailRoutes(['boss@example.test'])).toEqual([]);
   });

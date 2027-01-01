@@ -19,6 +19,7 @@
 # - Build and scan every Docker image, and Beacon with beacon-release.yml
 # - Build and scan Robin Agent and publish its image with agent-release.yml
 # - Publish and sign the other Docker images
+# - Move the latest tag of every image, once all of them are published
 # - Create a GitHub Release with a generated changelog and all files above, and
 #   publish it once they are attached
 
@@ -50,7 +51,7 @@ jobs:
     name: Robin Agent
     if: github.event_name == 'push'
     # Its image is the first thing published, so every other build and scan
-    # comes before it.
+    # comes before it. It is published by version only: see tag-latest.
     needs: [build, scan-images, beacon]
     permissions:
       contents: read
@@ -231,6 +232,42 @@ jobs:
           name: release-checksums
           path: SHA256SUMS
 
+  # Latest moves for every image together, and only once all of them are
+  # published: a release that fails part way leaves latest on the release
+  # before, not on a mix of two. Only a stable version becomes latest.
+  tag-latest:
+    name: Tag latest images
+    runs-on: ubuntu-latest
+    needs: [agent, build-and-push-client, build-and-push-server, build-and-push-installer]
+    if: github.event_name == 'push' && !contains(github.ref_name, '-')
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The tag is given to the image as published: nothing is built again, and
+      # its digest, and so its signature, stay the same.
+      - name: Point latest at this version
+        env:
+          AGENT_IMAGE: ghcr.io/${{ github.repository_owner }}/robin-admin-agent
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for image in "$CLIENT_IMAGE" "$SERVER_IMAGE" "$INSTALLER_IMAGE" "$AGENT_IMAGE"; do
+            docker buildx imagetools inspect "$image:$version" > /dev/null
+          done
+          for image in "$CLIENT_IMAGE" "$SERVER_IMAGE" "$INSTALLER_IMAGE" "$AGENT_IMAGE"; do
+            docker buildx imagetools create --tag "$image:latest" "$image:$version"
+          done
+
   # Create GitHub Release
   release:
     name: Create Release
@@ -386,15 +423,16 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.CLIENT_IMAGE }}
+          # Off: the action would add latest to a stable version by itself.
+          flavor: |
+            latest=false
           tags: |
             # Short SHA
             type=sha,prefix=
-            # Semver tags (v1.2.3 -> 1.2.3, 1.2, 1, latest)
+            # Semver tags (v1.2.3 -> 1.2.3, 1.2, 1); tag-latest moves latest
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            # Latest only for stable semver tags
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
       # buildx can't --load a multi-platform manifest, so the pre-push scan
       # builds only the runner's native platform (linux/amd64) and loads it
@@ -477,15 +515,16 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.SERVER_IMAGE }}
+          # Off: the action would add latest to a stable version by itself.
+          flavor: |
+            latest=false
           tags: |
             # Short SHA
             type=sha,prefix=
-            # Semver tags (v1.2.3 -> 1.2.3, 1.2, 1, latest)
+            # Semver tags (v1.2.3 -> 1.2.3, 1.2, 1); tag-latest moves latest
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            # Latest only for stable semver tags
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
       # buildx can't --load a multi-platform manifest, so the pre-push scan
       # builds only the runner's native platform (linux/amd64) and loads it
@@ -569,15 +608,16 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.INSTALLER_IMAGE }}
+          # Off: the action would add latest to a stable version by itself.
+          flavor: |
+            latest=false
           tags: |
             # Short SHA
             type=sha,prefix=
-            # Semver tags (v1.2.3 -> 1.2.3, 1.2, 1, latest)
+            # Semver tags (v1.2.3 -> 1.2.3, 1.2, 1); tag-latest moves latest
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            # Latest only for stable semver tags
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
       # buildx can't --load a multi-platform manifest, so the pre-push scan
       # builds only the runner's native platform (linux/amd64) and loads it

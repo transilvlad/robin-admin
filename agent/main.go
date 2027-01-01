@@ -1154,16 +1154,12 @@ func applyManifest(parent context.Context, client *http.Client, c config, s stat
 			if err := writePrivateKey(target, []byte(f.content), copyIn); err != nil {
 				return failed("write failed: " + err.Error())
 			}
-		} else if err := os.WriteFile(target, []byte(f.content), mode); err != nil {
+		} else if err := writeManagedFile(target, []byte(f.content), mode, !robinKey); err != nil {
 			return failed("write failed: " + err.Error())
 		}
 		tx.overwritten(f.rel, "")
 		switch {
 		case robinKey:
-			// WriteFile keeps the mode of a file that was there.
-			if err := os.Chmod(target, 0o600); err != nil {
-				return failed("restricting " + f.rel + " failed: " + err.Error())
-			}
 			// Staged files are the agent's own; copied ones are given to
 			// Robin's user as they go into its container.
 			if copyIn || stagesOnly {
@@ -2106,26 +2102,49 @@ func checkAlive(statePath string, now time.Time) error {
 	return nil
 }
 
+// subcommand is what the arguments ask for: "" is to run the agent. Arguments
+// it does not know are an error, so a command meant for another version of the
+// agent, such as a health check, does not start a second agent.
+func subcommand(args []string) (string, error) {
+	if len(args) >= 2 && args[0] == "logs" && args[1] == "preview" {
+		return "logs preview", nil
+	}
+	if len(args) == 1 && args[0] == "health" {
+		return "health", nil
+	}
+	for _, a := range args {
+		if a == "-version" || a == "--version" || a == "-v" {
+			return "version", nil
+		}
+	}
+	if len(args) > 0 {
+		return "", fmt.Errorf("unknown command %q: the agent takes no arguments, or health, logs preview or --version", strings.Join(args, " "))
+	}
+	return "", nil
+}
+
 func main() {
-	if len(os.Args) >= 3 && os.Args[1] == "logs" && os.Args[2] == "preview" {
+	command, err := subcommand(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "robin-agent:", err)
+		os.Exit(2)
+	}
+	switch command {
+	case "logs preview":
 		if err := runLogPreview(os.Args[3:]); err != nil {
 			fmt.Fprintln(os.Stderr, "robin-agent:", err)
 			os.Exit(1)
 		}
 		return
-	}
-	if len(os.Args) == 2 && os.Args[1] == "health" {
+	case "health":
 		if err := checkAlive(statePathFromEnv(), time.Now()); err != nil {
 			fmt.Fprintln(os.Stderr, "robin-agent:", err)
 			os.Exit(1)
 		}
 		return
-	}
-	for _, a := range os.Args[1:] {
-		if a == "-version" || a == "--version" || a == "-v" {
-			fmt.Println("robin-agent", agentVersion)
-			return
-		}
+	case "version":
+		fmt.Println("robin-agent", agentVersion)
+		return
 	}
 
 	log.SetFlags(log.LstdFlags | log.LUTC)

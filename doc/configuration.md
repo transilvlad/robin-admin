@@ -132,6 +132,8 @@ set their starting values.
 | `RSPAMD_TRAINING_ARCHIVE_MAX_INPUT_BYTES` | 100 MiB | Largest training archive. |
 | `RSPAMD_TRAINING_ARCHIVE_MAX_UNPACKED_BYTES` | 250 MiB | Most data a training archive may unpack to. |
 | `RSPAMD_TRAINING_ARCHIVE_MAX_FILES` | `2000` | Most files in a training archive. |
+| `RSPAMD_REPORTED_SAMPLES_DAILY_PER_REPORTER` | `200` | Most new training samples one mail user's spam and ham reports add in 24 hours; senders who were not signed in share one allowance. `0` sets no limit. |
+| `RSPAMD_REPORTED_SAMPLES_MAX` | `20000` | Most reported samples kept. The oldest are removed with their files; Rspamd keeps what it learned. `0` keeps all. |
 
 ## Agents
 
@@ -218,7 +220,7 @@ without clicking through the UI.
 | Variable | Purpose |
 |----------|---------|
 | `FLEET_AGENTS_BOOTSTRAP_JSON` | Agents to create at startup, with their credentials. |
-| `FLEET_SERVICES_BOOTSTRAP_JSON` | Fleet services to register at startup. An Rspamd entry may also give `storeDir` and `trainingDir`, used when the service has none set, and `controllerPasswordFile` and `enablePasswordFile`: files whose content becomes the stored controller passwords on every start, so a missing or unreadable file changes nothing. |
+| `FLEET_SERVICES_BOOTSTRAP_JSON` | Fleet services to register at startup. An entry's name and URLs are set again on every start, except `normalUrl`, which is used only when the service has none set. An Rspamd entry may also give `storeDir` and `trainingDir`, used when the service has none set, and `controllerPasswordFile` and `enablePasswordFile`: files whose content becomes the stored controller passwords on every start, so a missing or unreadable file changes nothing. |
 | `SUITE_AGENT_CREDENTIAL` | Credential of the agent bundled with the Docker suite. |
 | `ROBIN_DKIM_API_KEY_FILE` | File holding the API key Robin reads its DKIM keys with. On every start Robin Admin keeps one API key matching it, with only the `dkim:read-key` scope; a missing or unreadable file changes nothing. Set by the suite compose files, which mount only that file, from `ROBIN_DKIM_API_KEY_MOUNT` (default `${SUITE_LOG_MOUNT}/../.suite/secrets/robin_admin_dkim_api_key`); it must exist before the suite starts. See [DKIM keys](dkim-keys.md#the-suites-bootstrap-key). |
 | `ROBIN_INGEST_API_KEY_FILE` | File holding the API key Robin's bots post reports with. On every start Robin Admin keeps one API key matching it, with only the `reports:ingest` scope; a missing or unreadable file changes nothing. Set by Robin's suite, which mounts its `robin_admin_ingest_api_key` secret. See [Report bot authentication](getting-started.md#report-bot-authentication). |

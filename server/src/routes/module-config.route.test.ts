@@ -71,7 +71,8 @@ beforeAll(async () => {
   upstream = remote.listen(0, '127.0.0.1');
   await listening(upstream);
   const app = express();
-  app.use(express.json());
+  // Above the size a settings document may have, so the route's own check answers.
+  app.use(express.json({ limit: '4mb' }));
   app.use('/api/module-config', router);
   server = app.listen(0, '127.0.0.1');
   await listening(server);
@@ -158,6 +159,51 @@ it('requires the expected hash and an object payload', async () => {
   }
   expect((await send('PUT', '/example-module/has%20space/settings.json', { payload: {}, expectedSha256: null })).status).toBe(400);
   expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it('refuses a document the store cannot keep, before writing it', async () => {
+  const put = (payload: unknown) => send('PUT', '/example-module/default/settings.json', { payload, expectedSha256: null });
+
+  const nul = await put({ name: 'a\u0000b' });
+  expect(nul.status).toBe(400);
+  expect((await nul.json()).error).toContain('NUL');
+  expect((await put({ list: [{ 'ke\u0000y': 1 }] })).status).toBe(400);
+
+  const large = await put({ text: 'x'.repeat(1024 * 1024) });
+  expect(large.status).toBe(413);
+  expect((await large.json()).error).toContain('1024 KiB');
+
+  expect(mocks.write).not.toHaveBeenCalled();
+  expect(mocks.audit).not.toHaveBeenCalled();
+  expect(reloads).toHaveLength(0);
+
+  // Text that only spells the escape, and a document just under the size, are written.
+  mocks.write.mockResolvedValue({ previous: null, current: { serviceId: 'default', fileName: 'settings.json', sha256: HASH_A, updatedEpoch: 1, payload: {} }, revisionId: '1' });
+  expect((await put({ pattern: '\\u0000' })).status).toBe(200);
+  expect((await put({ text: 'x'.repeat(1024 * 1024 - 100) })).status).toBe(200);
+});
+
+it('answers 400, not 500, to a document the database refuses', async () => {
+  // untranslatable_character, program_limit_exceeded, statement_too_complex
+  for (const code of ['22P05', '54000', '54001']) {
+    mocks.write.mockRejectedValue(Object.assign(new Error('unsupported Unicode escape sequence'), { code }));
+    const response = await send('PUT', '/example-module/default/settings.json', { payload: { a: 1 }, expectedSha256: null });
+    expect(response.status, code).toBe(400);
+    const { error } = await response.json();
+    expect(error).toContain('cannot be stored');
+    expect(error).not.toContain('Unicode escape');
+  }
+  expect(reloads).toHaveLength(0);
+});
+
+it('answers 409 about provisioning when the table is missing or not Robin Admin\'s to write, and 500 to anything else', async () => {
+  const put = () => send('PUT', '/example-module/default/settings.json', { payload: { a: 1 }, expectedSha256: null });
+  mocks.write.mockRejectedValue(Object.assign(new Error('relation does not exist'), { code: '42P01' }));
+  expect((await put()).status).toBe(409);
+  mocks.write.mockRejectedValue(Object.assign(new Error('permission denied'), { code: '42501' }));
+  expect((await put()).status).toBe(409);
+  mocks.write.mockRejectedValue(new Error('connection lost'));
+  expect((await put()).status).toBe(500);
 });
 
 it('answers 409 when the row changed and does not reload the module', async () => {

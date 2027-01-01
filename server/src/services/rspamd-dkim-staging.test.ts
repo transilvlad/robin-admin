@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as rspamdQueries from '../db/queries/rspamd.js';
 import { createAuditEntry } from '../db/queries/audit.js';
 import { dkimDnsMatches, dkimRecordPublicKey, promoteIfReady, promoteReadyDkimSelectors } from './rspamd-dkim-staging.js';
+import { logger } from '../logger.js';
 
 vi.mock('../db/queries/rspamd.js', () => ({
   listStagedSelectors: vi.fn(),
@@ -97,6 +98,47 @@ describe('DKIM staged key promotion', () => {
     expect(result.promoted).toBeNull();
     expect(result.check.delivery.pending).toEqual(['Robin 1']);
     expect(mockPromote).not.toHaveBeenCalled();
+  });
+
+  describe('a key that waiting alone may not promote', () => {
+    const HELD = 'DKIM key is not promoted: its DNS record is published, but a signer cannot be seen to have it';
+    const held = (reason: string, pending = ['Rspamd 1']) => vi.fn(async () => ({ mode: 'agent' as const, delivered: false, pending, reason }));
+    let warn: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => { warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger); });
+    afterEach(() => warn.mockRestore());
+    const heldWarnings = () => warn.mock.calls.filter(([message]) => message === HELD);
+
+    it('is named in the log with what holds it, once', async () => {
+      const key = { ...staged, id: 21 };
+      for (let run = 0; run < 3; run += 1) {
+        expect((await promoteIfReady(key, { lookup: published, checkDelivery: held('no config agent') })).promoted).toBeNull();
+      }
+      expect(heldWarnings()).toEqual([[HELD, { domain: 'example.test', selector: '20261218', pending: ['Rspamd 1'], reason: 'no config agent' }]]);
+      expect(mockPromote).not.toHaveBeenCalled();
+    });
+
+    it('is named again when what holds it changes, or after it was free to go', async () => {
+      const key = { ...staged, id: 22 };
+      await promoteIfReady(key, { lookup: published, checkDelivery: held('first') });
+      await promoteIfReady(key, { lookup: published, checkDelivery: held('second') });
+      expect(heldWarnings()).toHaveLength(2);
+
+      await promoteIfReady(key, { lookup: published, checkDelivery: delivered });
+      await promoteIfReady(key, { lookup: published, checkDelivery: held('second') });
+      expect(heldWarnings()).toHaveLength(3);
+    });
+
+    it('is not logged while its record is unpublished, or while a signer is only catching up', async () => {
+      await promoteIfReady({ ...staged, id: 23 }, { lookup: async () => [], checkDelivery: held('no config agent') });
+      await promoteIfReady({ ...staged, id: 24 }, { lookup: published, checkDelivery: notDelivered });
+      expect(heldWarnings()).toEqual([]);
+    });
+
+    it('is logged by the maintenance run, for each such key', async () => {
+      mockListStaged.mockResolvedValue([{ ...staged, id: 25 }, { ...staged, id: 26, selector: 'other' }]);
+      await expect(promoteReadyDkimSelectors({ lookup: published, checkDelivery: held('no signer is known') })).resolves.toBe(0);
+      expect(heldWarnings().map(([, meta]) => (meta as { selector: string }).selector)).toEqual(['20261218', 'other']);
+    });
   });
 
   it('checks every staged key even when one fails', async () => {

@@ -8,7 +8,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { getActiveDkimSigningKeyForDomain } from '../db/queries/rspamd.js';
 import { decryptStoredSecret } from '../db/queries/secret-crypto.js';
-import { hasApiKeyScope } from '../middleware/security.js';
+import { apiKeyScopeError, hasApiKeyScope } from '../middleware/security.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
 import { isMailDomain } from '../db/queries/mail-policy.js';
 import { DKIM_KEY_READER_SCOPE } from '../services/dkim-key-reader-bootstrap.js';
@@ -22,7 +22,7 @@ function requireKeyReader(req: Request, res: Response, next: NextFunction): void
     return;
   }
   if (!hasApiKeyScope(req, DKIM_KEY_READER_SCOPE)) {
-    res.status(403).json({ success: false, error: `API key scope required: ${DKIM_KEY_READER_SCOPE}` });
+    res.status(403).json({ success: false, error: apiKeyScopeError(req, DKIM_KEY_READER_SCOPE) });
     return;
   }
   next();

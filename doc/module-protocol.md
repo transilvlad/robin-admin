@@ -379,7 +379,10 @@ to see that a row changed, and reports the hashes it applied.
 **What the module does.** It reads its rows when it starts, on its own timer,
 and when asked to reload. It checks the merged document before applying it. A
 document it refuses changes nothing: the module keeps the last settings it
-applied, also across a restart and while the table cannot be read.
+applied, also across a restart and while the table cannot be read. When a read
+shows that the base row is gone, the module returns to the settings it was
+deployed with, also across a restart, and reports no applied hash; a reload
+then answers `applied: false` without a `lastError`.
 
 **What the module serves**, below its backend URL, to requests signed as in
 [signed module identity](#signed-module-identity):

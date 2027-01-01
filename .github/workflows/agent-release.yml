@@ -142,13 +142,11 @@ jobs:
         run: |
           version="${GITHUB_REF#refs/tags/v}"
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER}/robin-admin-agent"
+          # Not latest: release.yml moves that for every image together, once
+          # all of them are published.
           {
             echo "version=$version"
-            echo "tags<<TAGS"
-            echo "$image:$version"
-            # Latest only for stable versions
-            if [[ "$version" != *-* ]]; then echo "$image:latest"; fi
-            echo "TAGS"
+            echo "tags=$image:$version"
           } >> "$GITHUB_OUTPUT"
       - name: Build & push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

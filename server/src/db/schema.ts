@@ -1562,6 +1562,12 @@ export async function initializeSchema(): Promise<void> {
       ADD COLUMN IF NOT EXISTS reported_by TEXT,
       ADD COLUMN IF NOT EXISTS report_address TEXT
     `);
+    // Counting a reporter's day and finding the oldest reports does not read the imported corpus.
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_rspamd_training_samples_reported_created_at
+      ON rspamd_training_samples(created_at DESC)
+      WHERE report_address IS NOT NULL
+    `);
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS rspamd_scan_runs (

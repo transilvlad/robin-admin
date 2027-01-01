@@ -67,8 +67,28 @@ if (!/^          pattern: release-\*\s*$/m.test(release)
 if (!/draft: true/.test(release) || !/--draft=false/.test(release) || !/prerelease: \$\{\{ contains\(needs\.build\.outputs\.version, '-'\) \}\}/.test(release)) {
   problems.push('The release must stay a draft until its files are attached, and be a prerelease for a version with a hyphen.');
 }
-if (!/if \[\[ "\$version" != \*-\* \]\]; then echo "\$image:latest"/.test(agentWorkflow)) {
-  problems.push('An agent prerelease must not become the latest image.');
+// Latest moves in one job, after every image is published: a job that pushed it
+// with its own image would leave latest on two releases when a later one fails.
+const tagLatest = jobs.get('tag-latest') ?? '';
+for (const name of ['agent', ...imageJobs]) {
+  if (!needsOf(tagLatest).includes(name)) problems.push(`tag-latest must not move latest before ${name} succeeded.`);
+}
+if (!/^    if: github\.event_name == 'push' && !contains\(github\.ref_name, '-'\)\s*$/m.test(tagLatest)) {
+  problems.push('A prerelease must not become the latest image.');
+}
+if (!/for image in "\$CLIENT_IMAGE" "\$SERVER_IMAGE" "\$INSTALLER_IMAGE" "\$AGENT_IMAGE"; do\r?\n\s+docker buildx imagetools create --tag "\$image:latest" "\$image:\$version"/.test(tagLatest)) {
+  problems.push('tag-latest must point latest of the client, server, installer and agent images at the released version.');
+}
+for (const name of imageJobs) {
+  // metadata-action adds latest to a stable semver tag unless told not to.
+  if (!/^          flavor: \|\r?\n\s+latest=false\s*$/m.test(jobs.get(name) ?? '')) {
+    problems.push(`${name} must turn off the latest tag metadata-action adds by itself.`);
+  }
+}
+for (const [name, text] of [['agent-release.yml', agentWorkflow], ...[...jobs].filter(([name]) => name !== 'tag-latest').map(([name, job]) => [`release.yml ${name}`, job])]) {
+  if (/^(?!\s*#).*(:latest\b|value=latest)/m.test(text)) {
+    problems.push(`${name} must not tag an image latest; tag-latest does, once all are published.`);
+  }
 }
 for (const name of imageJobs) {
   const job = jobs.get(name) ?? '';

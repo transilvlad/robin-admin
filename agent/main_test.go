@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -305,6 +306,200 @@ func TestApplyServiceReportsWrittenFileCount(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc", "postfix", "robin-tls.cf")); err != nil {
 		t.Fatalf("rendered file not written: %v", err)
+	}
+}
+
+func TestApplyServiceReplacesAManagedFileAsAWhole(t *testing.T) {
+	payload := "smtpd_tls_security_level = may\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/fleet/agent/services/pf1/manifest":
+			_, _ = w.Write([]byte(`{"success":true,"data":{"serviceId":"pf1","serviceType":"postfix","sha256":"abc","files":[{"fileName":"robin-tls.cf","payloadKind":"text"}]}}`))
+		case "/api/fleet/agent/services/pf1/files/robin-tls.cf":
+			body, _ := json.Marshal(map[string]any{"success": true, "data": map[string]string{"fileName": "robin-tls.cf", "payloadKind": "text", "payload": payload}})
+			_, _ = w.Write(body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc", "postfix")
+	target := filepath.Join(dir, "robin-tls.cf")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("smtpd_tls_security_level = none\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// A second name for the file that was there: written into in place, it
+	// would show the new content, and half of it to a reader in between.
+	before := filepath.Join(root, "before")
+	if err := os.Link(target, before); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+
+	c := config{adminURL: srv.URL, managedRoot: root, applyOnly: true, execPrefix: map[string]string{}}
+	s := state{AgentID: "a1", Credential: "cred", LastApplied: map[string]string{}}
+	if result := applyService(context.Background(), srv.Client(), c, s, ownedService{ServiceID: "pf1", ServiceType: "postfix"}); result.status != "succeeded" {
+		t.Fatalf("applyService = %+v; want succeeded", result)
+	}
+	if content, _ := os.ReadFile(target); string(content) != payload {
+		t.Fatalf("content = %q", content)
+	}
+	if content, _ := os.ReadFile(before); string(content) != "smtpd_tls_security_level = none\n" {
+		t.Fatalf("the file was written into in place: the one from before holds %q", content)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "robin-tls.cf" {
+		t.Fatalf("left beside the file: %v (%v)", entries, err)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o640 {
+			t.Fatalf("mode = %v (%v); want the 0640 it had", info.Mode().Perm(), err)
+		}
+	}
+}
+
+func TestWritingAManagedFileKeepsWhatAnOperatorSetOnIt(t *testing.T) {
+	dir := t.TempDir()
+	read := func(path string) string {
+		t.Helper()
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+	// A new file, in a directory that is there.
+	path := filepath.Join(dir, "main.cf")
+	if err := writeManagedFile(path, []byte("one"), 0o644, true); err != nil || read(path) != "one" {
+		t.Fatalf("new file: %q (%v)", read(path), err)
+	}
+	// An empty one takes the place of a longer one.
+	if err := writeManagedFile(path, nil, 0o644, true); err != nil || read(path) != "" {
+		t.Fatalf("emptied file: %q (%v)", read(path), err)
+	}
+	// A directory in the file's place fails, and stays.
+	if err := os.Mkdir(filepath.Join(dir, "taken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedFile(filepath.Join(dir, "taken"), []byte("x"), 0o644, true); err == nil {
+		t.Fatal("a directory was written as a file")
+	}
+	if info, err := os.Stat(filepath.Join(dir, "taken")); err != nil || !info.IsDir() {
+		t.Fatalf("the directory is gone (%v)", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("a temporary file was left: %v", entries)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	mode := func(path string) os.FileMode {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	if mode(path) != 0o644 {
+		t.Fatalf("new file mode = %v", mode(path))
+	}
+	// A mode set by hand stays, except on a file that must be closed.
+	if err := os.Chmod(path, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedFile(path, []byte("two"), 0o644, true); err != nil || mode(path) != 0o660 || read(path) != "two" {
+		t.Fatalf("kept mode: %v %q (%v)", mode(path), read(path), err)
+	}
+	if err := writeManagedFile(path, []byte("three"), 0o600, false); err != nil || mode(path) != 0o600 || read(path) != "three" {
+		t.Fatalf("closed mode: %v %q (%v)", mode(path), read(path), err)
+	}
+	// A link stays one, and what it points to is replaced.
+	link := filepath.Join(dir, "link.cf")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedFile(link, []byte("four"), 0o644, true); err != nil || read(path) != "four" || mode(path) != 0o600 {
+		t.Fatalf("through a link: %v %q (%v)", mode(path), read(path), err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the link was replaced by a file")
+	}
+	// A file that is the agent's own already is given to no one.
+	previous := chownFile
+	t.Cleanup(func() { chownFile = previous })
+	var asked [][2]int
+	chownFile = func(_ string, uid, gid int) error {
+		asked = append(asked, [2]int{uid, gid})
+		return nil
+	}
+	if err := writeManagedFile(path, []byte("five"), 0o644, true); err != nil || len(asked) != 0 {
+		t.Fatalf("a file that is the agent's own was given away: %v (%v)", asked, err)
+	}
+}
+
+func TestOnlyKnownArgumentsAreACommandAndTheRestStartNoAgent(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"health"}, "health"},
+		{[]string{"logs", "preview", "--service", "pf1"}, "logs preview"},
+		{[]string{"logs", "preview"}, "logs preview"},
+		{[]string{"--version"}, "version"},
+		{[]string{"-version"}, "version"},
+		{[]string{"-v"}, "version"},
+	} {
+		if got, err := subcommand(test.args); err != nil || got != test.want {
+			t.Errorf("subcommand(%q) = %q, %v; want %q", test.args, got, err, test.want)
+		}
+	}
+	// "health" is what an agent from before it would be asked by a newer health check.
+	for _, args := range [][]string{{"healthcheck"}, {"health", "now"}, {"status"}, {"logs"}, {"logs", "tail"}, {"run"}, {""}} {
+		if got, err := subcommand(args); err == nil {
+			t.Errorf("subcommand(%q) = %q; want an error", args, got)
+		} else if !strings.Contains(err.Error(), args[0]) {
+			t.Errorf("subcommand(%q): %v does not name the argument", args, err)
+		}
+	}
+}
+
+func TestHealthFailsOnceNoHeartbeatWasTriedForSeveralCycles(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	now := time.Now()
+	if err := checkAlive(statePath, now); err == nil {
+		t.Fatal("healthy before any heartbeat was tried")
+	}
+	recordAlive(config{statePath: statePath})
+	if err := checkAlive(statePath, now); err != nil {
+		t.Fatalf("unhealthy right after a heartbeat attempt: %v", err)
+	}
+	if err := checkAlive(statePath, now.Add(aliveLimit-time.Second)); err != nil {
+		t.Fatalf("unhealthy within the limit: %v", err)
+	}
+	if err := checkAlive(statePath, now.Add(aliveLimit+time.Minute)); err == nil || !strings.Contains(err.Error(), "no heartbeat attempt") {
+		t.Fatalf("healthy after the limit: %v", err)
+	}
+	// A later attempt makes it healthy again, and leaves the state file alone.
+	old := now.Add(-time.Hour)
+	if err := os.Chtimes(alivePath(statePath), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAlive(statePath, now); err == nil {
+		t.Fatal("healthy with an old attempt")
+	}
+	recordAlive(config{statePath: statePath})
+	if err := checkAlive(statePath, time.Now()); err != nil {
+		t.Fatalf("unhealthy after a new attempt: %v", err)
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("the state file was written: %v", err)
 	}
 }
 

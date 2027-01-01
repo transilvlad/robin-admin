@@ -1,0 +1,54 @@
+name: Image scan
+
+# Builds each image this repository ships and fails on a high or critical vulnerability. Runs weekly,
+# as a base image gains findings without any commit here; it also runs when
+# this file changes.
+# A finding with no fixed package yet is left out, as it is in the publishing workflows.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  push:
+    branches: [ "main" ]
+    paths:
+      - '.github/workflows/image-scan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned multi-arch index of aquasec/trivy:0.77.0; bump deliberately.
+  TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  scan:
+    name: Scan ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: robin-admin-server
+            build: --build-arg ROBIN_ADMIN_RELEASE=${{ github.sha }} ./server
+          - image: robin-admin-client
+            build: ./client
+          - image: robin-admin-installer
+            build: ./installer
+          - image: robin-admin-agent
+            build: ./agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --pull -t ${{ matrix.image }}:scan ${{ matrix.build }}
+
+      - name: Scan for high and critical vulnerabilities
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL \
+            --ignore-unfixed --exit-code 1 ${{ matrix.image }}:scan

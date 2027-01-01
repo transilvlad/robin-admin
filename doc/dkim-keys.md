@@ -100,7 +100,16 @@ A staged key's file goes out too, without being named in `dkim_signing.conf`, an
 counts as delivered once the agent reports the current manifest applied in
 place. An agent that only stages config does not count, nor does an Rspamd
 without a config agent: put the key in place by hand, then **Promote anyway**.
-A managed `dkim_signing.conf` with signing off needs no key.
+A managed `dkim_signing.conf` with signing off (`enabled = false`, `no` or `off`)
+needs no key.
+
+**After upgrading** from a release that did not count Rspamd as a signer, a
+staged key can wait where it was promoted at once before: an Rspamd whose managed
+`dkim_signing.conf` has signing on but which has no config agent holds it back.
+Give that Rspamd a config agent, turn its DKIM signing off if Robin is the one
+that signs, or use **Promote anyway**. The key's `delivery.reason` says this, and
+the server logs a warning, once for each key and reason, when a key whose DNS
+record is published waits for a reason that waiting alone may not clear.
 
 On a host, the agent gives the key files to the `_rspamd` or `rspamd` group with
 mode `0640`. With neither group, or no right to set it, a new file stays

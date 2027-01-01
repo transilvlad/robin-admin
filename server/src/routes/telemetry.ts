@@ -40,7 +40,7 @@
  */
 
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { hasApiKeyScope } from '../middleware/security.js';
+import { apiKeyScopeError, hasApiKeyScope } from '../middleware/security.js';
 import { getCurrentAdmin, requireAuth } from '../middleware/auth.js';
 import { requireAdmin, requireEditor } from '../middleware/rbac.js';
 import { AuditActions, logAudit } from '../middleware/audit.js';
@@ -90,7 +90,7 @@ function requireTelemetryWriter(req: Request, res: Response, next: NextFunction)
     return;
   }
   if (!hasApiKeyScope(req, 'telemetry:write')) {
-    res.status(403).json({ success: false, error: 'API key scope required: telemetry:write' });
+    res.status(403).json({ success: false, error: apiKeyScopeError(req, 'telemetry:write') });
     return;
   }
   next();

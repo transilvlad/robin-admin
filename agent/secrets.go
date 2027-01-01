@@ -62,6 +62,24 @@ func writePrivateKey(path string, content []byte, stagedOnly bool) error {
 	return nil
 }
 
+// writeManagedFile writes a managed file as a whole, so a service that reads it
+// during an apply, or after the agent was killed in one, never finds half of it.
+// A file that was there keeps its owner and group, and its mode when keepMode.
+func writeManagedFile(path string, content []byte, mode os.FileMode, keepMode bool) error {
+	var owner *fileOwner
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		owner = ownerOf(info)
+		if keepMode {
+			mode = info.Mode().Perm()
+		}
+	case !os.IsNotExist(err):
+		return err
+	}
+	return replaceFile(path, content, mode, owner)
+}
+
 // replaceFile writes a file as a whole with a mode and, when not nil, an owner.
 // An agent that may not give files away, or not replace this one, writes into
 // the file in place when that is the owner's already, so it stays so.

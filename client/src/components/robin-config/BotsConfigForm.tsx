@@ -24,6 +24,36 @@ interface BotsConfigFormProps {
 
 const REPORT_BOTS = new Set(['dmarc', 'tlsrpt', 'forensic']);
 const LEARN_BOTS = new Set(['learnspam', 'learnham']);
+const REPLY_BOTS = new Set(['session', 'email']);
+
+/**
+ * The bot as another type. Only what the new type uses for the same thing goes
+ * with it: an endpoint and its sign-in are another service's between report and
+ * learning bots, and would otherwise be saved, unseen, with a bot that shows none.
+ */
+function withBotName(bot: BotDefinition, botName: string): BotDefinition {
+  if (botName === bot.botName) return bot;
+  const sameKind = [REPORT_BOTS, LEARN_BOTS].some((kind) => kind.has(bot.botName) && kind.has(botName));
+  if (sameKind) return { ...bot, botName };
+  const next: BotDefinition = {
+    addressPattern: bot.addressPattern,
+    allowedIps: bot.allowedIps,
+    allowedTokens: bot.allowedTokens,
+    botName,
+  };
+  if (REPLY_BOTS.has(bot.botName) && REPLY_BOTS.has(botName) && bot.replyToEnvelope !== undefined) {
+    next.replyToEnvelope = bot.replyToEnvelope;
+  }
+  return next;
+}
+
+/** The bot signing in another way: the value entered for the way before is not one for this. */
+function withAuthType(bot: BotDefinition, authType: BotAuthType): BotDefinition {
+  if (authType === (bot.authType ?? 'none')) return bot;
+  const next = { ...bot, authType };
+  delete next.authValue;
+  return next;
+}
 
 type CheckKey = { [K in keyof EmailAnalysisBotOptions]-?: EmailAnalysisBotOptions[K] extends boolean | undefined ? K : never }[keyof EmailAnalysisBotOptions];
 
@@ -354,7 +384,7 @@ function BotEditor({
             <SelectField
               label="Bot name"
               value={bot.botName}
-              onChange={(v) => update('botName', v)}
+              onChange={(v) => onChange(withBotName(bot, v))}
               options={[
                 { value: 'session', label: 'Session - SMTP session diagnostic info' },
                 { value: 'email', label: 'Email - Comprehensive email security analysis' },
@@ -421,7 +451,7 @@ function BotEditor({
                 <SelectField
                   label="Authentication"
                   value={bot.authType ?? 'none'}
-                  onChange={(v) => update('authType', v as BotAuthType)}
+                  onChange={(v) => onChange(withAuthType(bot, v as BotAuthType))}
                   options={[
                     { value: 'none', label: 'None' },
                     { value: 'basic', label: 'Basic' },
@@ -472,7 +502,7 @@ function BotEditor({
                 <SelectField
                   label="Sign-in"
                   value={bot.authType ?? 'none'}
-                  onChange={(v) => update('authType', v as BotAuthType)}
+                  onChange={(v) => onChange(withAuthType(bot, v as BotAuthType))}
                   options={[
                     { value: 'none', label: 'Rspamd controller password' },
                     { value: 'bearer', label: 'Bearer token (Robin Admin API key)' },

@@ -189,7 +189,11 @@ gets its own role back if they are promoted again. Some scopes let a key do what
 no signed-in user can, so only an admin's key has them: `approvals:request`,
 `dkim:read-key`, `logs:write`, `module-alerts:publish`, `reports:ingest` and
 `telemetry:write`, also through `*`. A key whose creator is no longer an admin is
-refused there. The answer to the demotion names the keys in `limitedApiKeys`, and
+refused there, and the refusal says so: `API key scope <scope> is withheld: the
+administrator who created this key is no longer an admin`, where a key that was
+never given the scope is told `API key scope required: <scope>`. The scopes stay
+on the key, and work again when its creator is an admin again. The answer to the
+demotion names the keys in `limitedApiKeys`, and
 `GET /api/api-keys` gives such a key `limitedToRole`; the page marks it **Limited
 to viewer** or **editor**.
 
@@ -313,6 +317,10 @@ These endpoints do not require a browser admin session, but ingestion authentica
 
 Robin's suite needs no access method set by hand: it mounts a generated key that Robin Admin
 accepts with the `reports:ingest` scope (`ROBIN_INGEST_API_KEY_FILE`), and its bots send it.
+
+Turning **Report ingestion authentication** off opens the three report endpoints to every source.
+It does not open `learnspam` and `learnham`, which train the spam filter: they always need one of
+the access methods below.
 
 Accepted access methods:
 
